@@ -17,21 +17,21 @@ All projects have exactly two test phases. They are distinct in purpose, command
 | Phase | Command | What It Tests | Runs in | Invocation |
 |-------|---------|--------------|---------|------------|
 | **Phase 1 — Toolchain Gate** | `make test` | Source-code logic via the language toolchain (`go test`, `cargo test`, etc.) — unit coverage, validation, error paths | Docker — `casjaysdev/go:latest` or `casjaysdev/rust:latest` | Automatic — required before every commit |
-| **Phase 2 — Binary Validation** | `./tests/run_tests.sh` (basic tier, Docker only); `incus.sh`, optional `virt.sh` and `e2e.sh` are separate explicit runs | Compiled binary behavior — routes, auth flows, CLI/server interaction, service installs, container/Incus scenarios | Docker (`alpine:latest`), Incus containers (`debian/trixie` + `alpine`), optional Incus VMs | **Manual only** — developer-initiated |
+| **Phase 2 — Binary Validation** | `./tests/run_tests.sh` (basic tier, Docker only); `incus.sh`, optional `virt.sh` and `e2e.sh` are separate explicit runs | Compiled binary behavior — routes, auth flows, CLI/server interaction, service installs, container/Incus scenarios | Docker (`alpine:latest`), Incus containers (`debian/trixie` + `alpine`), optional Incus VMs | Basic tier: runs inside `make test` (which already runs `./tests/run_tests.sh`); `incus.sh`, `virt.sh` and `e2e.sh`: manual, developer-initiated |
 
 - **Phase 1 is the commit gate** — `make test` must pass before every `gitcommit`. No exceptions.
-- **Phase 2 is manual** — never run automatically; always developer-initiated after a binary is built (`make build`); the basic tier also runs as the binary checks at the end of `make test` in the Go and Rust templates.
+- **Phase 2 beyond the basic tier is manual** — `incus.sh`, `virt.sh` and `e2e.sh` are never run automatically; they are developer-initiated (Incus preferred for the explicit full-app check). The basic tier (`./tests/run_tests.sh`) already runs as the binary checks at the end of `make test` in the Go and Rust templates.
 - **Both phases run in containers.** Neither runs directly on the host.
 
 ### Binary Execution Rule
 
-**Never execute a built binary directly on the host, not even for `--help` or `--version`.** This applies to AI and to human-readable instructions alike; the Go and Rust templates list `binaries/{project_name}` and `$BUILD_DIR/{project_name}` as never run locally. The end-user install steps of a production README are the product's own install path and run the binary directly on the user's machine.
+**Never execute a built binary directly on the host, not even for `--help` or `--version`.** This applies to AI and to human-readable instructions alike; the Go and Rust templates list the build output (`$PROJECT_TMP_DIR/{go,rust}/bin/{project_name}`, `$PROJECT_TMP_DIR/{go,rust}/release/…`, `$BUILD_DIR/{project_name}`) as never run locally. The end-user install steps of a production README are the product's own install path and run the binary directly on the user's machine.
 
 | NEVER | ALWAYS |
 |-------|--------|
 | `/path/to/binary --flag` on the host | `docker run --rm -v "$BUILD_DIR:/app" alpine:latest /app/{project_name} --flag` |
-| `./binaries/{project_name}` on the host | Phase 2: `./tests/docker.sh` or `./tests/incus.sh` |
-| `{project_name} serve` on the host | `make build` → binary in `binaries/` → run inside Docker |
+| `$PROJECT_TMP_DIR/{go,rust}/bin/{project_name}` on the host | Phase 2: `./tests/docker.sh` or `./tests/incus.sh` |
+| `{project_name} serve` on the host | `make build` → binary in `$PROJECT_TMP_DIR/{go,rust}/bin` → run inside Docker |
 
 Run the binary in Docker (`alpine:latest`) for quick checks or in Incus (`debian/trixie` for systemd, `alpine/{latest_stable}` for OpenRC) for full systemd/service testing. The Phase 2 scripts (`./tests/run_tests.sh`, `./tests/docker.sh`, `./tests/incus.sh`) handle this correctly — prefer them over ad-hoc `docker run` invocations.
 
@@ -57,6 +57,8 @@ Test script tiers:
 | `tests/e2e.sh` | Browser E2E (Docker + Chromium), standalone |
 
 `incus.sh`, `virt.sh` and `e2e.sh` are explicit developer runs; fall back to `./tests/docker.sh` where Incus is unavailable. Every operator-token route is tested with five requests in `docker.sh` and `incus.sh` alike (no header `401`, wrong token `401`, owner token `403`, real token `200`, token in the query string `401`), the token is never echoed, and the CLI is tested against the running server with a linked token (exit `0` plus one bad-token failure case).
+
+**Test-script build contract:** the `tests/*.sh` scripts never call `make`. Each takes the binary directory from `BINDIR` (default `$PROJECT_TMP_DIR/{go,rust}/bin`) and builds its host-platform debug binary into it directly with a toolchain-container command (the one exception to "always use Makefile targets" for `go`/`cargo`), so a project that overrides `BINDIR` stays consistent. A developer or AI session uses `make build` as the prebuild when a Makefile exists. Everything a test WRITES (configs, databases, logs, volumes) stays in the temp directory; the toolchain container mounts the project at `/app` as source only (build output under `binaries/` and `releases/`, plus the generated Swagger source that `make test` regenerates and that is committed source).
 
 **Test copies:** `tests/*.sh` may push the binary into a Docker/Incus test container and copy it under another name there (rename test); that copy lives only inside the container, is removed when the test ends, and `binaries/` is never modified. Copying or symlinking a binary anywhere on the host (`/tmp`, `/usr/local/bin`, `releases/` by hand) stays prohibited.
 

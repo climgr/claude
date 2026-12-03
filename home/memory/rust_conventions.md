@@ -1,6 +1,6 @@
 ---
 name: Rust conventions
-description: Build system, project layout, Makefile targets, Cargo profile, and code rules for CasjaysDev Rust projects
+description: Build system, project layout, Makefile targets, Cargo profile, and code rules for Rust projects
 type: user
 ---
 
@@ -10,8 +10,6 @@ type: user
 {project_name}/
 ├── src/            # Rust source files
 ├── tests/          # integration and unit tests
-├── binaries/       # compiled output — gitignored
-├── releases/       # release archives — gitignored
 ├── build.rs        # build script (if needed)
 ├── Cargo.toml
 ├── Cargo.lock      # always committed (binary crate)
@@ -26,7 +24,7 @@ type: user
 
 ## Toolchain Image Capabilities — casjaysdev/rust:latest
 
-Source: `~/Projects/github/dockersrc/rust`. Alpine-based, rolling tag, stable + nightly toolchains.
+Source: the `dockersrc/rust` base-image repo. Alpine-based, rolling tag, stable + nightly toolchains.
 
 **Toolchain**: `rustc`, `cargo`, `rustfmt`, `clippy`, `rust-src`, `rust-analyzer`, `llvm-tools-preview` (stable); `miri`, `rust-src` (nightly, minimal profile — run via `cargo +nightly miri test`)
 
@@ -69,9 +67,14 @@ PROJECT_NAME  := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev
 ifeq ($(PROJECT_NAME),)
 PROJECT_NAME  := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
 endif
-ORGANIZATION  := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-ifeq ($(ORGANIZATION),)
-ORGANIZATION  := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
+PROJECT_ORG   := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(PROJECT_ORG),)
+PROJECT_ORG   := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+(\.git)?$$|\1|' || basename "$$(dirname "$$(pwd)")")
+endif
+# INTERNAL_NAME: the frozen identity from IDEA.md (internal_name), PROJECT_NAME on first run
+INTERNAL_NAME := $(shell sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(INTERNAL_NAME),)
+INTERNAL_NAME := $(PROJECT_NAME)
 endif
 # Local builds only: VERSION env (user override, AI never sets it) > non-empty release.txt > devel rule (short commit id, "devel" outside git)
 VERSION       ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || echo devel; fi)
@@ -79,15 +82,18 @@ COMMIT_ID     := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 BUILD_EPOCH   := $(shell date -u +%s)
 OFFICIAL_SITE := $(shell [ -f site.txt ] && cat site.txt || echo "$${OFFICIAL_SITE:-}")
 PLATFORMS     ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64
-BINARIES_DIR  := ./binaries
-RELEASES_DIR  := ./releases
+TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+BINDIR        = $(PROJECT_TMP_DIR)/rust/bin
+RELDIR        = $(PROJECT_TMP_DIR)/rust/release
 
-CARGO_CACHE   ?= $(HOME)/.cargo
-RUSTUP_CACHE  ?= $(HOME)/.rustup
-SCCACHE_CACHE ?= $(HOME)/.cache/sccache
-CARGO_TARGET  ?= $(HOME)/.cache/cargo-target/$(PROJECT_NAME)
+CARGO_CACHE   ?= $(PROJECT_TMP_DIR)/rust/cargo
+RUSTUP_CACHE  ?= $(PROJECT_TMP_DIR)/rust/rustup
+SCCACHE_CACHE ?= $(PROJECT_TMP_DIR)/rust/sccache
+CARGO_TARGET  ?= $(PROJECT_TMP_DIR)/rust/target
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
@@ -96,7 +102,9 @@ RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-e RUSTC_WRAPPER=sccache \
+	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
 	-v "$(PWD)":/app \
+	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v $(CARGO_CACHE):/usr/local/share/cargo \
 	-v $(RUSTUP_CACHE):/usr/local/share/rustup \
 	-v $(SCCACHE_CACHE):/root/.cache/sccache \
@@ -106,9 +114,9 @@ RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 ```
 
 - `casjaysdev/rust:latest` rolling tag — never pinned; Alpine-based with stable + nightly toolchains, 30 cross-compile targets, and every common Cargo tool pre-installed
-- `PROJECT_NAME` and `ORGANIZATION` resolve from IDEA.md project variables, then the git remote, then the directory path (never hardcoded); keep `Cargo.toml` in sync
-- `CARGO_CACHE`, `RUSTUP_CACHE`, and `SCCACHE_CACHE` use `?=` so host env vars (`CARGO_HOME`, `RUSTUP_HOME`, custom XDG paths) are honored; defaults are `~/.cargo`, `~/.rustup`, and `~/.cache/sccache`
-- `CARGO_TARGET ?= $(HOME)/.cache/cargo-target/$(PROJECT_NAME)` mounts the Cargo target dir at `/app/target` — scoped per project because target artifacts are not safe to share across projects, and it keeps `target/` out of the source tree
+- `PROJECT_NAME` and `PROJECT_ORG` resolve from IDEA.md project variables, then the git remote, then the directory path (never hardcoded); `INTERNAL_NAME` is the frozen `internal_name` from IDEA.md; keep `Cargo.toml` in sync
+- `CARGO_CACHE`, `RUSTUP_CACHE`, and `SCCACHE_CACHE` use `?=` so host env vars (`CARGO_HOME`, `RUSTUP_HOME`, custom XDG paths) are honored; defaults are `$PROJECT_TMP_DIR/rust/cargo`, `$PROJECT_TMP_DIR/rust/rustup` and `$PROJECT_TMP_DIR/rust/sccache` (outside the checkout, under the one stable project temp root)
+- `CARGO_TARGET ?= $(PROJECT_TMP_DIR)/rust/target` mounts the Cargo target dir at `/app/target` — scoped per project because target artifacts are not safe to share across projects, and it keeps `target/` out of the source tree
 - Every target that uses `RUST_DOCKER` must `@mkdir -p $(CARGO_CACHE) $(RUSTUP_CACHE) $(SCCACHE_CACHE) $(CARGO_TARGET)` first so host dirs exist before Docker mounts them and downloaded crates persist across runs
 - `CARGO_HOME` is `/usr/local/share/cargo` inside the image (not `/usr/local/cargo` as in the official `rust:alpine`)
 - `RUSTUP_HOME` is `/usr/local/share/rustup`; sccache cache is at `/root/.cache/sccache`
@@ -119,11 +127,11 @@ RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 
 | Target | What it does |
 |--------|-------------|
-| `build` | Debug binaries (symbols kept, no optimization) for all platforms inside Docker in ONE container (one `sh -c` loop, never a container per platform); outputs to `binaries/` |
-| `release` | Production binaries for all platforms (stripped, optimized), source archive and checksums into `releases/`; builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable `v{version}` tag, the beta and devel releases and all publishing are CI/CD's job |
+| `build` | Debug binaries (symbols kept, no optimization) for all platforms inside Docker in ONE container (one `sh -c` loop, never a container per platform); outputs to `$PROJECT_TMP_DIR/rust/bin/` (outside the checkout) |
+| `release` | Production binaries for all platforms (stripped, optimized), source archive and checksums into `$PROJECT_TMP_DIR/rust/release/` (outside the checkout); builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable `v{version}` tag, the beta and devel releases and all publishing are CI/CD's job |
 | `docker` | Builds the host-platform image locally (no push: CI/CD publishes) |
 | `test` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo audit`, `cargo deny`, then `cargo test --lib --no-fail-fast` inside Docker, then the binary checks (start, `--help`, `--version`, CLI) |
-| `clean` | Removes `binaries/`, `releases/`, and `target/` |
+| `clean` | Removes `$PROJECT_TMP_DIR/rust/bin/` and `$PROJECT_TMP_DIR/rust/release/` only |
 | `help` | Lists the targets; the default goal; builds nothing |
 
 Six targets (`build`, `test`, `release`, `docker`, `clean`, `help`) — DO NOT ADD MORE: no `dev`, `local`, `beta`, `release-check` or `all`. A CI job named `lint`, `secret-scan` or `vuln-scan` runs its tools directly in the toolchain container and adds no target.
@@ -134,12 +142,12 @@ All cargo invocations run inside Docker — never directly on host. Every target
 
 ```makefile
 build:
-	@mkdir -p $(BINARIES_DIR) $(CARGO_CACHE) $(RUSTUP_CACHE) $(SCCACHE_CACHE) $(CARGO_TARGET)
+	@mkdir -p $(BINDIR) $(CARGO_CACHE) $(RUSTUP_CACHE) $(SCCACHE_CACHE) $(CARGO_TARGET)
 	$(RUST_DOCKER) bash -c ' \
-	    cargo build --release && \
+	    cargo --config .cargo/release-paths.toml build --release && \
 	    strip target/release/$(PROJECT_NAME) 2>/dev/null || true && \
-	    cp target/release/$(PROJECT_NAME) /app/$(BINARIES_DIR)/$(PROJECT_NAME)-{os}-{arch} && \
-	    chmod 755 /app/$(BINARIES_DIR)/$(PROJECT_NAME)-{os}-{arch}'
+	    cp target/release/$(PROJECT_NAME) $(BINDIR)/$(PROJECT_NAME)-{os}-{arch} && \
+	    chmod 755 $(BINDIR)/$(PROJECT_NAME)-{os}-{arch}'
 ```
 
 Binary naming: `{project_name}-{os}-{arch}` (e.g. `cascolor-linux-amd64`).
@@ -240,7 +248,7 @@ repository  = "https://github.com/{project_org}/{project_name}"
 
 ## Exit Codes
 
-Use standard POSIX / sysexits codes — never invent custom schemes. Full table and the output-stream rules (errors to stderr, data to stdout) are in `~/.claude/memory/script_conventions.md`. `--help` and `--version` always exit `0`; usage errors exit `2` (`64` is not used); a missing capability exits `69`, bad config `78`; `--status` returns only `0` or `1`; signal exits are `128 + signal` (SIGINT=130, SIGTERM=143).
+Use standard POSIX / sysexits codes — never invent custom schemes. Full table and the output-stream rules (errors to stderr, data to stdout) are in `~/.claude/memory/script_conventions.md`. `--help` and `--version` always exit `0`; usage errors exit `2` (`64` is not used); a missing capability exits `69`, bad config `78`; `--status` returns only `0` or `1`, decided by the health endpoint alone (a stale or absent PID never changes it); signal exits are `128 + signal` (SIGINT=130, SIGTERM=143).
 
 For Rust, use the `sysexits` crate or define constants locally. `clap` exits `2` on parse errors automatically — do not override this. Use `std::process::ExitCode` (stable since 1.61) over `std::process::exit()` where possible to allow destructors to run.
 
@@ -429,7 +437,7 @@ Suppress all terminal styling (colors, cursor changes) when `NO_COLOR` is set or
 ## Dependency Rules
 
 - **No `*-sys` dynamic linkage** — vendored C deps must be statically linked; no `.so`/`.dylib`/`.dll` at runtime
-- **No GPL/AGPL/LGPL without exception** — static linking would relicense the binary; requires explicit `{project_dir}/IDEA.md` exception
+- **GPL-family code dependencies denied by default** — they need the documented license review and an explicit `{project_dir}/IDEA.md` exception; LGPL may stay compatible with MIT when all LGPL conditions are met, GPL/AGPL integration may require broader copyleft obligations
 - **No `dlopen` or runtime extension loading** — unless `{project_dir}/IDEA.md` defines a hardened plugin contract
 - **No CDN/network fetch on first run** — all assets embedded at build time; binary works air-gapped
 - **`ring` is pre-approved** as a C-vendored exception (crypto)
@@ -485,9 +493,10 @@ thiserror = "2"
 ## Code Rules
 
 - **No bare `cargo` on host** — all cargo invocations run inside Docker
+- **Release path remapping** — every release or CI artifact build loads the release-only `.cargo/release-paths.toml` with `cargo --config .cargo/release-paths.toml build --release …` (also with `zigbuild`); it remaps `/app`, `/work`, `src/` and `./` to `/workspace/project…` so no build path leaks into the binary. Static-link settings stay in `.cargo/config.toml`; never use the `RUSTFLAGS` environment variable for release builds (it overrides configured target flags); debug and test builds omit the remap
 - **Strip release binaries** — `strip = true` in `[profile.release]` (handled by Cargo) plus an explicit `strip {binary} 2>/dev/null || true` in the Makefile after copy, for toolchains that ignore the profile flag. Debug/dev builds (`cargo build` without `--release`) are never stripped — debug symbols are preserved intentionally
 - **No `-musl` suffix** — never include `-musl` in the output binary name; schema is `{name}-{os}-{arch}` regardless of target triple (e.g. `x86_64-unknown-linux-musl` still outputs `{name}-linux-amd64`)
 - **Rust-only source** — no C/C++ in the binary (ring is the pre-approved exception)
 - **Embed assets at build time** — use `include_bytes!`, `include_str!`, or the `built` crate; never load from filesystem at runtime
-- **No hardcoded temp paths** — use `std::env::temp_dir()` and always prefix with `{project_org}/{internal_name}-XXXXXX` (`{internal_name}` is the stable on-disk identifier; never `{project_name}` which may change). See `tempdir_conventions.md`.
+- **No hardcoded temp paths** — use the `$TMPDIR` env var (fallback `$HOME/.local/tmp`) and always nest under `{project_org}/{internal_name}/runs/` (`{internal_name}` is the stable on-disk identifier; never `{project_name}` which may change). See `tempdir_conventions.md`.
 - **No external cron** — never depend on host cron or systemd timers for application-level scheduling. Use in-process scheduling only: `tokio::time::interval` / `tokio::time::sleep` for async periodic tasks; a `std::thread::sleep` loop for sync periodic tasks; the `cron` crate for cron-expression parsing. Never `std::process::Command::new("cron")` or similar.

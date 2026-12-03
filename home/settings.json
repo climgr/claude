@@ -179,9 +179,7 @@
       "WebFetch(domain:reddit.com)",
       "WebFetch(domain:www.reddit.com)",
       "WebFetch(domain:old.reddit.com)",
-      "WebFetch(domain:lobste.rs)",
-      "WebFetch(domain:casjay.cc)",
-      "WebFetch(domain:dockersrc.us)"
+      "WebFetch(domain:lobste.rs)"
     ],
     "additionalDirectories": [
       "~/Projects"

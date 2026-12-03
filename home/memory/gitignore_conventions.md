@@ -1,6 +1,6 @@
 ---
 name: .gitignore conventions
-description: Format, structure, and standard entries for .gitignore files in CasjaysDev projects
+description: Format, structure, and standard entries for .gitignore files in projects
 type: user
 ---
 

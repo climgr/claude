@@ -35,7 +35,7 @@ Always fall back gracefully — the absence of a tool is not a blocking error.
 
 When asked to view an image or screenshot at a URL:
 
-1. **Create a tempdir** — follow `~/.claude/memory/tempdir_conventions.md` (`{project_org}/{internal_name}-XXXXXX` pattern).
+1. **Create a tempdir** — follow `~/.claude/memory/tempdir_conventions.md` (`{project_org}/{internal_name}/runs/{internal_name}-XXXXXX` pattern).
 2. **curl the URL** — use curl defaults: `curl -q -LSsf {url} -o {tempdir}/original.{ext}`
 3. **Convert** — apply the fallback chain above; output to `{tempdir}/view.webp` (or `.jpg`/`.png` as determined by the chain).
 4. **Read the converted file** — use the Read tool on the converted path.
@@ -43,8 +43,8 @@ When asked to view an image or screenshot at a URL:
 
 ```bash
 # Full example — substitute {project_org}/{internal_name} from IDEA.md; never hardcode
-mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-XXXXXX")
+mkdir -p "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs"
+_tmpdir=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs/${INTERNAL_NAME}-XXXXXX")
 curl -q -LSsf "https://example.com/screenshot.png" -o "${_tmpdir}/original.png"
 convert "${_tmpdir}/original.png" -resize '1280x1280>' -quality 80 "${_tmpdir}/view.webp" 2>/dev/null \
   || ffmpeg -i "${_tmpdir}/original.png" -vf "scale='if(gt(iw,ih),1280,-1)':'if(gt(ih,iw),1280,-1)'" -quality 80 "${_tmpdir}/view.webp" 2>/dev/null \

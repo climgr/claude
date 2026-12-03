@@ -1,6 +1,6 @@
 ---
 name: Swift conventions
-description: Build system, project layout, Swift Package Manager targets, and code rules for CasjaysDev Swift projects
+description: Build system, project layout, Swift Package Manager targets, and code rules for Swift projects
 type: user
 ---
 
@@ -45,7 +45,8 @@ COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 SWIFT_CACHE ?= $(HOME)/.cache/swiftpm-docker
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 SWIFT_DOCKER := docker run --rm \

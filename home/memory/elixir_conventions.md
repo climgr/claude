@@ -1,6 +1,6 @@
 ---
 name: Elixir conventions
-description: Build system, project layout, Mix targets, and code rules for CasjaysDev Elixir projects
+description: Build system, project layout, Mix targets, and code rules for Elixir projects
 type: user
 ---
 
@@ -47,7 +47,8 @@ COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 MIX_CACHE ?= $(HOME)/.cache/mix-docker
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 ELIXIR_DOCKER := docker run --rm \

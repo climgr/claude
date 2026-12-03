@@ -415,9 +415,9 @@ def is_docker_root_project(root):
     # no docker/ subdirectory convention to conflict with, so its Dockerfile/
     # compose files legitimately live at the repo root. This covers any repo
     # whose entire purpose is a Docker image/compose build living at root —
-    # dockersrc/casjaysdevdocker/composemgr-style repos and any third-party
-    # equivalent — without hardcoding org or repo names, so it holds for any
-    # user of this public convention, not just this machine's own repos.
+    # base-image and app-image repos of any org —
+    # without hardcoding org or repo names, so it holds for any user of this
+    # public convention.
     return not is_language_project(root)
 
 def is_language_project(root):

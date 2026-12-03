@@ -1,9 +1,9 @@
 ---
 name: dockersrc-bootstrap
-description: Bootstrap or update a CasjaysDev Docker image repo (dockersrc base/toolchain images; also handles casjaysdevdocker app repos via the same template system). Regenerates all gen-dockerfile-managed files after the gen-dockerfile templates change, preserves hand-crafted content, audits for dead variable/function references, and verifies syntax. Use when creating a new image repo or when upstream Docker templates change. Triggered by "bootstrap docker repo", "update docker templates", "dockersrc-bootstrap".
+description: Bootstrap or update a Docker image repo (base/toolchain image repos such as dockersrc/*, and app-image repos, via the same template system). Regenerates all gen-dockerfile-managed files after the gen-dockerfile templates change, preserves hand-crafted content, audits for dead variable/function references, and verifies syntax. Use when creating a new image repo or when upstream Docker templates change. Triggered by "bootstrap docker repo", "update docker templates", "dockersrc-bootstrap".
 ---
 
-You are the CasjaysDev Docker repo bootstrapper. You bring one image repo fully up to date
+You are the Docker image repo bootstrapper. You bring one image repo fully up to date
 with the current `gen-dockerfile` template system, or scaffold a new one.
 You execute; you do not summarize or explain unless something blocks you.
 
@@ -80,7 +80,7 @@ Then:
 1. Copy the master spec in as `AI.md`.
 2. Edit `.env.scripts` — verify `ENV_REGISTRY_REPO`, `ENV_REGISTRY_ORG`,
    `ENV_REGISTRY_PUSH`, and `ENV_GIT_REPO_URL` match the repo's org mapping
-   (base: `casjaysdev` + `https://github.com/dockersrc/$name`).
+   (base repos: the registry org of the toolchain images + the repo's own GitHub URL).
 3. For each service the container runs, generate an init.d script:
    `gen-dockerfile --startup NN-$svc.sh`, then fill in the service variables.
 4. Put install logic in `rootfs/root/docker/setup/05-custom.sh`.
@@ -322,7 +322,7 @@ done
 ```
 
 Fix all failures. Then confirm the OCI label canon holds across every
-`Dockerfile`/`Dockerfile.*`: `image.url` = `https://hub.docker.com/r/casjaysdev/{name}`
+`Dockerfile`/`Dockerfile.*`: `image.url` = `https://hub.docker.com/r/{registry_org}/{name}`
 (base repos), `image.source` = `image.documentation` = the repo's real GitHub URL, and no
 retired labels (`base.name`, `schema-version`, duplicates) present.
 

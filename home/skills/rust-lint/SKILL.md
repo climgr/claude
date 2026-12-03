@@ -1,6 +1,6 @@
 ---
 name: rust-lint
-description: Lint the current Rust project for CasjaysDev convention violations. Invokes the rust-lint agent on the project in the current working directory.
+description: Lint the current Rust project for convention violations. Invokes the rust-lint agent on the project in the current working directory.
 argument-hint: [path]
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: Java conventions
-description: Build system, project layout, Maven targets, and code rules for CasjaysDev Java projects (non-Android)
+description: Build system, project layout, Maven targets, and code rules for Java projects (non-Android)
 type: user
 ---
 
@@ -25,7 +25,7 @@ type: user
 └── AI.md
 ```
 
-Source always under `src/main/java/{package}/` — package path mirrors reverse-domain org (e.g. `pro.casjaysdev.{project_name}`). Maven's standard layout (`src/main`, `src/test`) is mandatory — never a flattened `src/` without the `main`/`test` split.
+Source always under `src/main/java/{package}/` — package path mirrors reverse-domain org (e.g. `com.example.{project_name}`). Maven's standard layout (`src/main`, `src/test`) is mandatory — never a flattened `src/` without the `main`/`test` split.
 
 ## Makefile — Standard Variables
 
@@ -46,7 +46,8 @@ COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 MAVEN_CACHE ?= $(HOME)/.cache/m2-docker
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 JAVA_DOCKER := docker run --rm \
@@ -110,7 +111,7 @@ lint:
 ```xml
 <project>
   <modelVersion>4.0.0</modelVersion>
-  <groupId>pro.casjaysdev</groupId>
+  <groupId>com.example</groupId>
   <artifactId>{project_name}</artifactId>
   <version>${env.BUILD_VERSION}</version>
   <packaging>jar</packaging>

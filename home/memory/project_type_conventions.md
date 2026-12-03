@@ -152,7 +152,7 @@ Never hand-roll a parser.
 
 ## Type: `script-collection`
 
-Applies to: repos that are a collection of standalone bash/sh/zsh/fish scripts with no compiled or interpreted-language build target — e.g. `casjay-dotfiles/scripts` and the `*mgr` repo family. Distinct from a single-script `cli` project: a `script-collection` has multiple entrypoints under `bin/` plus supporting `functions/`/`helpers/`/`sources/`, driven by one `install.sh`.
+Applies to: repos that are a collection of standalone bash/sh/zsh/fish scripts with no compiled or interpreted-language build target — e.g. a dotfiles `scripts/` repo or a family of installer repos. Distinct from a single-script `cli` project: a `script-collection` has multiple entrypoints under `bin/` plus supporting `functions/`/`helpers/`/`sources/`, driven by one `install.sh`.
 
 ### Detection signals
 - No `go.mod`, `Cargo.toml`, `package.json`, `pyproject.toml`, `build.gradle(.kts)`, `pom.xml`, `Gemfile`, `composer.json`, `Package.swift`, `pubspec.yaml`, `CMakeLists.txt`, `mix.exs`, or `*.csproj`/`*.sln` at the project root.
@@ -211,8 +211,8 @@ Two repo shapes, both valid:
   format itself mandates one (`debian/`, `snap/`).
 - **Package collection** — an org or monorepo of many packages, one repo/dir
   per package in a flat, distro-native layout, plus ONE central tooling repo
-  carrying the shared build scripts, build image, and any CI. Reference:
-  `~/Projects/github/rpm-devel/` — per-package repos are spec-at-root with no
+  carrying the shared build scripts, build image, and any CI. Example
+  layout: per-package repos are spec-at-root with no
   wrapper infrastructure (its `tools/LAYOUT.md` codifies this: no `SPEC/`,
   `SOURCES/`, Makefile, or `.github/` per package); the driver script, build
   image, and image-build workflow live in `tools/` and `.github/`. Never add
@@ -226,7 +226,7 @@ Two repo shapes, both valid:
 | Format | Metadata | Build tool | Lint gate | Build container |
 |--------|----------|------------|-----------|-----------------|
 | deb (apt) | `debian/` (`control`, `rules`, `changelog`, `copyright`) | `dpkg-buildpackage` / `sbuild` | `lintian` | `debian:latest` / `ubuntu:latest` |
-| rpm | `{name}.spec` at root | `rpmbuild -bs` → `mock` per target | `rpmlint` | `ghcr.io/rpm-devel/build:latest` (mock inside; fallback `fedora:latest`) |
+| rpm | `{name}.spec` at root | `rpmbuild -bs` → `mock` per target | `rpmlint` | `{registry}/{org}/build:latest` (mock inside; fallback `fedora:latest`) |
 | arch | `PKGBUILD` | `makepkg` | `namcap` | `archlinux:latest` |
 | alpine (apk) | `APKBUILD` | `abuild` | `apkbuild-lint` (atools) | `alpine:latest` |
 | homebrew | `Formula/{name}.rb` | `brew install --build-from-source` | `brew audit --strict` + `brew style` | `homebrew/brew:latest` |

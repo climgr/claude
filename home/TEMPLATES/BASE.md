@@ -45,11 +45,11 @@ IDEA.md is the project PLAN. AI.md (this file) is the SOURCE OF TRUTH.
 Example:
 
     project_name:  mytool
-    project_org:   casjay
+    project_org:   acme
     # STABLE — set at first-time setup; change only on an explicit rename or fork reset
     internal_name: mytool
     # STABLE — set at first-time setup; change only on an explicit rename or fork reset
-    internal_org:  casjay
+    internal_org:  acme
     # primary implementation language
     language:      go
     # OPTIONAL — only when the user supplies the real URL; omit the key otherwise
@@ -142,7 +142,7 @@ Update these when their subject changes:
 |------|-------------|
 | **MIT License** | All project code is MIT licensed unless IDEA.md explicitly states an additional compatible license policy |
 | **3rd party attribution** | All third-party licenses are listed in `LICENSE.md` |
-| **GPL / AGPL / LGPL denied by default** | Static linking would relicense the binary away from MIT; allowed only via a documented IDEA.md exception |
+| **GPL-family code dependencies denied by default** | Denied by default for an MIT app; they need the documented license review and an IDEA.md exception path. LGPL use may leave the application code under MIT when all LGPL conditions are met; GPL/AGPL integration may require broader copyleft obligations. Separate manuals, datasets and assets under their own licenses are allowed when redistribution is permitted and every condition is met (record source, version, license, notices and modifications) |
 | **Free & open source** | No paid tiers, enterprise gating, or artificial feature segmentation |
 | **No activation gates** | No license keys, phone-home unlocks, or paywalled code paths |
 

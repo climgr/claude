@@ -40,7 +40,7 @@ Full key reference (fetch `https://config.travis-ci.com/` or `https://docs.travi
 
 ### The install-smoke-test pattern (common in this fleet)
 
-A large fraction of the repos under `~/Projects/github/{dfmgr,desktopmgr,systemmgr,fontmgr,casjay-base}/*` use a shape like:
+A large fraction of shell-script and dotfile-style repos use a shape like:
 
 ```yaml
 language: bash

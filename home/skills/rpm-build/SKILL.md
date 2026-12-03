@@ -1,6 +1,6 @@
 ---
 name: rpm-build
-description: Author an RPM spec file and run the full build workflow for a CasjaysDev package — own binaries (Go/Rust), own scripts, own services, and third-party repackaging. Generates spec file, Docker build command, signing steps, and createrepo_c invocation.
+description: Author an RPM spec file and run the full build workflow for a package — own binaries (Go/Rust), own scripts, own services, and third-party repackaging. Generates spec file, Docker build command, signing steps, and createrepo_c invocation.
 argument-hint: [package-name|spec-file]
 ---
 

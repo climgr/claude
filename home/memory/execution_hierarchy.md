@@ -159,7 +159,7 @@ If the image is not in the registry, do not build it inline — stop and tell th
 ## Docker Run Conventions
 
 - **`docker run` must use `--rm --name {project_name}-XXXX`** — every batch build/one-off/unit-test container must self-remove on exit AND carry a name for targeted cleanup. `XXXX` = random 8-character lowercase hex suffix (`$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`; in Makefiles: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`). The random suffix makes concurrent runs collision-free, and `docker stop {project_name}-XXXX` / `docker ps --filter name={project_name}-` gives precise cleanup without broad sweeps. Never use `-it` for batch commands (breaks CI — no TTY); `-it` is only for interactive shells. **Exception:** a detached (`-d`/`--detach`) container in a multi-container integration test may omit `--rm` (see "Container / Instance Lifetime" above) — `--name` is still required.
-- **Resource limits on all toolchain containers** — always pass `--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS)` where both vars default to `4g` and `2` respectively (overrideable per project or per machine), plus `--cpu-shares=$(DOCKER_CPU_SHARES)` (default `256`, so a build never starves the host's other work), `--no-healthcheck` (a one-shot build container must not poll the image's service HEALTHCHECK), and a `timeout -k 30 $(DOCKER_TIMEOUT)` prefix (default `3600` seconds) so a hung step never holds a container for hours. One container per Makefile target: the whole sequence runs in one `sh -c`, never a container per step or platform. When many Claude Code instances each spawn multiple agents that each launch containers, the machine runs out of CPU/memory without per-container caps.
+- **Resource limits on all toolchain containers** — always pass `--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS)` where both vars default to `6g` and `2` respectively (`6g` because a full test run is killed at `4g`; overrideable per project or per machine), plus `--cpu-shares=$(DOCKER_CPU_SHARES)` (default `256`, so a build never starves the host's other work), `--no-healthcheck` (a one-shot build container must not poll the image's service HEALTHCHECK), and a `timeout -k 30 $(DOCKER_TIMEOUT)` prefix (default `3600` seconds) so a hung step never holds a container for hours. One container per Makefile target: the whole sequence runs in one `sh -c`, never a container per step or platform. When many Claude Code instances each spawn multiple agents that each launch containers, the machine runs out of CPU/memory without per-container caps.
 - **Go build cache must be project-scoped** — `GO_BUILD ?= $(HOME)/.cache/go-build/$(PROJECTNAME)`. The Go compile cache (`~/.cache/go-build`) is NOT safe for concurrent writes from separate `go` processes; a shared path across projects causes corruption and stalls. The module download cache (`GO_CACHE = ~/go/pkg/mod`) IS safe to share (Go uses file locking for writes). Rust's sccache and cargo registry are also safe to share; the Cargo target dir is NOT — scope it per project (`CARGO_TARGET ?= $(HOME)/.cache/cargo-target/$(PROJECTNAME)`).
 - **Dev images: rolling tags** — never pinned
 - **Target `linux/amd64` + `linux/arm64`** by default
@@ -169,7 +169,7 @@ If the image is not in the registry, do not build it inline — stop and tell th
 
 ## Compose Test Stacks
 
-- A compose stack for testing runs from a COPY of the compose file in the project temp directory (`${TMPDIR:-/tmp}/{project_org}/{internal_name}-XXXXXX/`, volumes under that directory's `volumes/`), then `docker compose down` and removing the directory; see `tempdir_conventions.md`
+- A compose stack for testing runs from a COPY of the compose file in the project temp directory (`${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX/`, volumes under that directory's `volumes/`), then `docker compose down` and removing the directory; see `tempdir_conventions.md`
 - Never run docker compose in the project directory, never with `--project-directory` pointing at the project root, and never mount volumes under `{project_root}/volumes/`
 - AI never runs the project's `docker-compose.yml` or `docker-compose.dev.yml` themselves: those are human-only (the temp-dir copy is the test form)
 
@@ -190,7 +190,7 @@ When a service needs a host-level nginx reverse proxy, generate the vhost at `/e
 
 ## Temp Dirs
 
-Never hardcode `/tmp`; use `$TMPDIR` / `os.TempDir()` / `std::env::temp_dir()`; always org-prefixed — see `tempdir_conventions.md`.
+Never hardcode `/tmp`; use `${TMPDIR:-$HOME/.local/tmp}`; always `{project_org}/{internal_name}/` rooted (runs under `runs/`) — see `tempdir_conventions.md`.
 
 ## Image Cleanup
 

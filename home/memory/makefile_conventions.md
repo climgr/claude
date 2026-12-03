@@ -1,6 +1,6 @@
 ---
 name: Makefile conventions
-description: Universal Makefile patterns shared across all CasjaysDev project types and languages
+description: Universal Makefile patterns shared across all project types and languages
 type: user
 ---
 
@@ -55,12 +55,12 @@ All projects define these targets (when applicable). All are `.PHONY`.
 | Target | Description |
 |--------|-------------|
 | `help` | Print target list and current version — **always first** |
-| `build` | Compile/package into `binaries/` or `dist/` |
+| `build` | Compile/package outside the checkout: `$PROJECT_TMP_DIR/{go,rust}/bin` for the Go/Rust templates, the language output path (`dist/`) elsewhere |
 | `test` | Lint + vet + test suite |
 | `dev` | Quick single-platform build into a temp dir for local testing |
 | `lint` | Linter/formatter check only (no test suite) |
 | `docker` | Build the host-platform Docker image locally with `--load` so the image check can run it (no push, no multi-arch: both are CI/CD's job) |
-| `release` | Prepare release archives in `releases/`; never tags or publishes (the stable `v{version}` tag, beta and devel releases and all publishing are CI/CD's job) |
+| `release` | Prepare release artifacts in `$PROJECT_TMP_DIR/{go,rust}/release` (Go/Rust templates) or `releases/`; never tags or publishes (the stable `v{version}` tag, beta and devel releases and all publishing are CI/CD's job) |
 | `clean` | Remove build output — never source, `.git`, or base images |
 
 **Go and Rust projects (claudemgr templates) have exactly six targets: `build`, `test`, `release`, `docker`, `clean`, `help` — no `dev`, `local`, `beta`, `release-check`, `lint` or `all`.** Their `build` makes debug binaries and `release` production binaries; lint, secret and vulnerability scans are CI jobs (and part of `make test`), never targets. The table above applies to the other languages.
@@ -127,7 +127,8 @@ All build-time tool invocations run inside Docker — language files define the 
 # ?= honors host env var override
 CACHE_DIR ?= $(HOME)/.cache/{lang}
 # resource limits, overridable
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 # CPU weight under contention (Docker default 1024): a build never starves the host's other work
 DOCKER_CPU_SHARES ?= 256
@@ -173,7 +174,7 @@ Go **primary** uses **host bind-mounts** (`GO_CACHE`, `GO_BUILD`) — always `@m
 
 - Always `--rm --name $(PROJECTNAME)-XXXX` — never leave build containers running; the name enables targeted cleanup (`docker stop $(PROJECTNAME)-XXXX`); `XXXX` is a random suffix: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`. Never add `-it` to batch build/test targets (breaks CI — no TTY); `-it` only on explicit interactive-shell targets (e.g. `make shell`)
 - Always `-w /app` — explicit working directory
-- Mount project root at `/app`; output dirs (`binaries/`, `dist/`) are subdirs of `/app`
+- Mount project root at `/app` as source; for Go/Rust also mount `$PROJECT_TMP_DIR` at the same path for build output and caches; other languages' output dirs (`dist/`) are subdirs of `/app`
 
 Language-specific Docker variables and full cache mount patterns are in each language's conventions file:
 - Go: `~/.claude/memory/go_conventions.md`
@@ -203,4 +204,4 @@ All build commands run inside Docker, so host OS differences are mostly irreleva
 - Base Docker images (`casjaysdev/go:latest`, `casjaysdev/rust:latest`, `node:alpine`, etc.) — only project images are cleaned
 - `AI.md`, `IDEA.md`, `CLAUDE.md`, `release.txt` (optional), `Makefile`
 
-`clean` removes only build artifacts: `binaries/`, `releases/`, `dist/`, language caches (`target/`, `__pycache__/`, `.mypy_cache/`, `node_modules/`).
+`clean` removes only build artifacts: `$PROJECT_TMP_DIR/{go,rust}/bin` and `release` (Go/Rust templates), `dist/`, language caches (`target/`, `__pycache__/`, `.mypy_cache/`, `node_modules/`).

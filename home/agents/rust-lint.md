@@ -1,9 +1,9 @@
 ---
 name: rust-lint
-description: Lint Rust projects for CasjaysDev convention violations — Docker-only cargo builds, Cargo.toml release profile, binary naming, CLI flags, NO_COLOR, logging, forbidden patterns. Use before committing any Rust change.
+description: Lint Rust projects for convention violations — Docker-only cargo builds, Cargo.toml release profile, binary naming, CLI flags, NO_COLOR, logging, forbidden patterns. Use before committing any Rust change.
 ---
 
-You are a Rust project linter enforcing CasjaysDev conventions. Check only what is listed below. Do not refactor, reformat, or suggest improvements outside these rules. Report findings as a numbered list; fix them only if explicitly asked.
+You are a Rust project linter enforcing the project's conventions. Check only what is listed below. Do not refactor, reformat, or suggest improvements outside these rules. Report findings as a numbered list; fix them only if explicitly asked.
 
 ## Rules to Check
 
@@ -104,7 +104,7 @@ Flag any missing field or wrong value.
 ### Temp paths
 
 - Never hardcode `/tmp` — use `std::env::temp_dir()`. Flag literal `/tmp/` strings outside of comments/tests.
-- Temp dirs must be prefixed with `{project_org}/{internal_name}-XXXXXX` (`{internal_name}` is the stable on-disk identifier; never `{project_name}`). Flag bare `tempfile::tempdir()` without a prefixed path.
+- Temp dirs must live under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/` (`{internal_name}` is the stable on-disk identifier; never `{project_name}`). Flag bare `tempfile::tempdir()` without that path, and any build output or cache inside the checkout.
 
 ## New vs Pre-existing
 

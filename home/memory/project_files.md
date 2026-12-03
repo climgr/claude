@@ -80,9 +80,9 @@ Writing any of these requires explicit user confirmation first, regardless of di
 | `config/` in root | Config is embedded, runtime-generated in OS dirs |
 | `data/` in root | Data goes to OS data directory at runtime |
 | `logs/` in root | Logs go to OS log directory at runtime |
-| `tmp/`, `temp/` in root | Use `/tmp/{project_org}/{internal_name}-XXXXXX/` |
+| `tmp/`, `temp/` in root | Use `$PROJECT_TMP_DIR/runs/{run-id}/` under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` |
 | `test-data/` in root | Test data goes to temp directories |
-| `build/`, `dist/`, `out/` | Use `binaries/` (gitignored) |
+| `build/`, `dist/`, `out/` | Use `$PROJECT_TMP_DIR/{language}/build/` or the language output path; never create generated output in the checkout (Go/Rust: `$PROJECT_TMP_DIR/{go,rust}/bin` and `release`) |
 | `vendor/` | Use language module system (Go modules, Cargo.lock) |
 | `node_modules/` | Never committed |
 | `lib/`, `libs/` at repo root | Use proper language package structure; `lib/` nested under `src/` or similar is acceptable |

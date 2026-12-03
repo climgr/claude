@@ -13,8 +13,8 @@ Detect first, infer only as a fallback. Run
 
 - `github.com` → `github`
 - `gitlab.com` → `gitlab`
-- a host matching the `$GIT_PRIVATE_URL` env var (this machine's own
-  self-hosted git instance, e.g. `https://casjay.work`) when it's set →
+- a host matching the `$GIT_PRIVATE_URL` env var (your own
+  self-hosted git instance, e.g. `https://git.example.com`) when it's set →
   `private`
 - otherwise match the host against the known Gitea/Forgejo instance for
   `gitea`/`forgejo`

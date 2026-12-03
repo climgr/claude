@@ -1,6 +1,6 @@
 ---
 name: Go conventions
-description: Build system, project layout, Makefile targets, and code rules for CasjaysDev Go projects
+description: Build system, project layout, Makefile targets, and code rules for Go projects
 type: user
 ---
 
@@ -9,8 +9,6 @@ type: user
 ```
 {project_name}/
 ├── src/            # all Go source files (package main lives here)
-├── binaries/       # compiled output — gitignored
-├── releases/       # release archives — gitignored
 ├── docker/
 │   ├── Dockerfile
 │   └── rootfs/
@@ -29,13 +27,19 @@ Source always under `src/` — never at repo root. `package main` entry point is
 
 ```makefile
 # IDEA.md project variables first (the same source as {project_name}), then the git remote, then the directory path - NEVER hardcode
-PROJECTNAME := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-ifeq ($(PROJECTNAME),)
-PROJECTNAME := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
+PROJECT_NAME := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(PROJECT_NAME),)
+PROJECT_NAME := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
 endif
-PROJECTORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-ifeq ($(PROJECTORG),)
-PROJECTORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
+PROJECT_ORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(PROJECT_ORG),)
+PROJECT_ORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+(\.git)?$$|\1|' || basename "$$(dirname "$$(pwd)")")
+endif
+
+# INTERNAL_NAME: the frozen identity from IDEA.md (internal_name), PROJECT_NAME on first run
+INTERNAL_NAME := $(shell sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(INTERNAL_NAME),)
+INTERNAL_NAME := $(PROJECT_NAME)
 endif
 
 # Local builds only: VERSION env (user override, AI never sets it) > non-empty release.txt > devel rule (short commit id, "devel" outside git)
@@ -52,25 +56,33 @@ LDFLAGS := -s -w \
 	-X 'main.BuildEpoch=$(BUILD_EPOCH)' \
 	-X 'main.OfficialSite=$(OFFICIAL_SITE)'
 
-BINDIR    := binaries
-RELDIR    := releases
-REGISTRY  := ghcr.io/$(PROJECTORG)/$(PROJECTNAME)
+REGISTRY  ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
 
-GO_CACHE  ?= $(HOME)/go/pkg/mod
-GO_BUILD  ?= $(HOME)/.cache/go-build/$(PROJECTNAME)
+# Everything generated lives outside the checkout under one stable project temp root
+TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+BINDIR    = $(PROJECT_TMP_DIR)/go/bin
+RELDIR    = $(PROJECT_TMP_DIR)/go/release
+GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
+GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
 
 GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-	--name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
+	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app \
+	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
+	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
+	-e GOCACHE=/usr/local/share/go/cache \
 	-e CGO_ENABLED=0 \
 	-e GOFLAGS=-buildvcs=false \
 	casjaysdev/go:latest
@@ -80,11 +92,11 @@ GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 
 | Target | What it does |
 |--------|-------------|
-| `build` | Debug binaries (symbols kept, no optimization) for all 8 platforms into `binaries/`; tidy, download and every platform run in ONE container (one `sh -c` loop, never a container per platform) |
-| `release` | Production binaries for all 8 platforms (stripped, optimized), source archive and checksums into `releases/`; builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable `v{version}` tag, the beta and devel releases and all publishing are CI/CD's job |
+| `build` | Debug binaries (symbols kept, no optimization) for all 8 platforms into `$PROJECT_TMP_DIR/go/bin/` (outside the checkout); tidy, download and every platform run in ONE container (one `sh -c` loop, never a container per platform) |
+| `release` | Production binaries for all 8 platforms (stripped, optimized), source archive and checksums into `$PROJECT_TMP_DIR/go/release/` (outside the checkout); builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable `v{version}` tag, the beta and devel releases and all publishing are CI/CD's job |
 | `docker` | Builds the host platform only via `docker buildx build --load` (no push, no multi-arch: multi-arch publishing is CI/CD's job) |
 | `test` | Runs lints, `go vet ./...`, `govulncheck ./...`, the CSS lint test, then `TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"` inside Docker; the total comes from `go tool covdata textfmt` then `go tool cover -func` (never `-coverprofile`), gate at 60% |
-| `clean` | Removes `binaries/` and `releases/` |
+| `clean` | Removes `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` only |
 | `help` | Lists the targets; the default goal; builds nothing |
 
 Six targets (`build`, `test`, `release`, `docker`, `clean`, `help`) — DO NOT ADD MORE: no `dev`, `local`, `beta`, `release-check` or `all`. A CI job named `lint`, `secret-scan` or `vuln-scan` runs its tools directly in the toolchain container and adds no target.
@@ -108,7 +120,7 @@ Schema: **`{project_name}-{GOOS}-{GOARCH}`** — windows appends `.exe`. macOS i
 
 ## Toolchain Image Capabilities — `casjaysdev/go:latest`
 
-Source: `~/Projects/github/dockersrc/go`. Image defaults (Docker `ENV`, already set — never re-declare in templates except as a safety net): `CGO_ENABLED=0`, `GOFLAGS=-buildvcs=false`, `GOTOOLCHAIN=auto`, `GOTELEMETRY=off`, `GOPROXY=https://proxy.golang.org,direct`.
+Source: the `dockersrc/go` base-image repo. Image defaults (Docker `ENV`, already set — never re-declare in templates except as a safety net): `CGO_ENABLED=0`, `GOFLAGS=-buildvcs=false`, `GOTOOLCHAIN=auto`, `GOTELEMETRY=off`, `GOPROXY=https://proxy.golang.org,direct`.
 
 Pre-installed tools:
 
@@ -138,16 +150,22 @@ Pre-installed tools:
 **Go projects default to NO `docker/Dockerfile.build` or `build-toolchain.yml`** — `casjaysdev/go:latest` is a comprehensive maintained image. Exceptions: an image declared in IDEA.md/SPEC.md/AI.md wins; a genuine custom need (proprietary SDK, vendor toolchain, exotic system libraries) allows a `Dockerfile.build`, and then it MUST be `FROM casjaysdev/go:latest` — extend, never replace.
 
 ```makefile
-GO_CACHE  ?= $(HOME)/go/pkg/mod
-GO_BUILD  ?= $(HOME)/.cache/go-build/$(PROJECTNAME)
+TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
+GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 
 GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-	--name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
+	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app \
+	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
+	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
+	-e GOCACHE=/usr/local/share/go/cache \
 	-e CGO_ENABLED=0 \
 	-e GOFLAGS=-buildvcs=false \
 	casjaysdev/go:latest
@@ -157,9 +175,9 @@ GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 - Always `casjaysdev/go:latest` (rolling tag — never pinned)
 - `CGO_ENABLED=0` and `GOFLAGS=-buildvcs=false` are `casjaysdev/go:latest` image defaults (Docker `ENV`); set explicitly in `GO_DOCKER` for clarity and as a safety net if the image ever changes. `GOTELEMETRY=off`, `GOTOOLCHAIN=auto`, and `GOPROXY=https://proxy.golang.org,direct` are also image defaults — do not set them in templates.
 - `-e GOFLAGS=-buildvcs=false` — **required reason**: when `-v $PWD:/app` mounts `.git` into the container, Git 2.35.2+ rejects it as an "unsafe directory" because the host file owner (UID 1000) differs from the container user (root, UID 0). `go build` calls git internally to stamp VCS info and fails with "exit status 128". `GOFLAGS=-buildvcs=false` suppresses VCS stamping globally for all `go build` and `go test` calls inside the container. This is safe because version info is already embedded via `-X main.Version=...` LDFLAGS.
-- `GO_CACHE` and `GO_BUILD` use `?=` so a host-set `GO_CACHE`/`GO_BUILD` (custom XDG or toolchain path) overrides the defaults; defaults are `~/go/pkg/mod` and `~/.cache/go-build/$(PROJECTNAME)` — the compile cache is project-scoped because it is not safe for concurrent writes across projects (see `execution_hierarchy.md`)
+- `GO_CACHE` and `GO_BUILD` use `?=` so a host-set `GO_CACHE`/`GO_BUILD` (custom XDG or toolchain path) overrides the defaults; defaults are `$PROJECT_TMP_DIR/go/mod` and `$PROJECT_TMP_DIR/go/build` (outside the checkout, under the one stable project temp root) — the compile cache is project-scoped because it is not safe for concurrent writes across projects (see `execution_hierarchy.md`)
 - Every target that uses `GO_DOCKER` must `@mkdir -p $(GO_CACHE) $(GO_BUILD)` first so host dirs exist before Docker mounts them
-- Project source is mounted at `/app`; output dirs (`binaries/`) are subdirs of `/app` and land on the host automatically
+- Project source is mounted at `/app`; build output goes to `$PROJECT_TMP_DIR/go/bin` and `$PROJECT_TMP_DIR/go/release`, which `GO_DOCKER` mounts at the same path (the mount is the project temp root, never the checkout)
 - See **Module Cache** section for the named-volume fallback (`go-state`) when bind-mounting is not desired
 
 **Timeout sizing for dockerized builds/tests** (full rules: `shell_lifetime_conventions.md`):
@@ -174,21 +192,13 @@ Every target that uses `GO_DOCKER` must create the cache dirs as its first step:
 ```makefile
 build:
 	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
-	$(GO_DOCKER) go build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/$(PROJECTNAME) ./src
+	$(GO_DOCKER) go build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/$(PROJECT_NAME) ./src
 
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
 	$(GO_DOCKER) go vet ./...
 	$(GO_DOCKER) govulncheck ./...
 	$(GO_DOCKER) go test -v -cover ./...
-
-dev:
-	@mkdir -p $(GO_CACHE) $(GO_BUILD) "$${TMPDIR:-/tmp}/$(PROJECTORG)" && \
-		BUILD_DIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECTORG)/$(PROJECTNAME)-XXXXXX") && \
-		echo "Quick dev build..." && \
-		$(GO_DOCKER) go build -buildvcs=false -o $$BUILD_DIR/$(PROJECTNAME) ./src && \
-		echo "Built: $$BUILD_DIR/$(PROJECTNAME)" && \
-		echo "Test:  docker run --rm --name $(PROJECTNAME)-test -v $$BUILD_DIR:/app alpine:latest /app/$(PROJECTNAME) --help"
 ```
 
 
@@ -198,7 +208,7 @@ dev:
 some-target:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
 	@timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-		--name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+		--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 		-v $(PWD):/app \
 		-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 		-v $(GO_BUILD):/usr/local/share/go/cache \
@@ -229,7 +239,7 @@ Never use `VCS_REF` as an alias — `CommitID` is the canonical name.
 
 ## Registry
 
-Always `ghcr.io/{PROJECTORG}/{PROJECTNAME}` — a release is tagged `:{VERSION}`, `:latest`, `:YYMM` and `:{commit_id}`; a push to `main` gets `:{commit_id}` only, a `*-beta` tag adds `:beta`, and `:devel` comes from the separate `build-devel` job in `docker.yml` (built from `Dockerfile.dev`).
+Always `ghcr.io/{PROJECT_ORG}/{PROJECT_NAME}` — a release is tagged `:{VERSION}`, `:latest`, `:YYMM` and `:{commit_id}`; a push to `main` gets `:{commit_id}` only, a `*-beta` tag adds `:beta`, and `:devel` comes from the separate `build-devel` job in `docker.yml` (built from `Dockerfile.dev`).
 
 Docker target uses `docker buildx build --load` for the host platform only — no `--push`, no multi-arch; pushing and multi-arch publishing are CI/CD's responsibility, not the Makefile's. `PLATFORMS` (space-separated, all 8 OS/arch pairs: linux, darwin, windows, freebsd x amd64, arm64) drives the binary `build` target, not `docker`.
 
@@ -289,7 +299,7 @@ A GUI client (`src/client/gui/`) is a separate, dynamically linked artifact buil
 
 ## Exit Codes
 
-Use standard POSIX / sysexits codes via `os.Exit(N)` — never invent custom schemes. Full table and the output-stream rules (errors to stderr, data to stdout) are in `~/.claude/memory/script_conventions.md`. `--help` and `--version` always exit `0`; usage errors exit `2` (`64` is not used); a missing capability exits `69`, bad config `78`; signal exits are `128 + signal` (SIGINT=130, SIGTERM=143). `--status` returns only `0` or `1`.
+Use standard POSIX / sysexits codes via `os.Exit(N)` — never invent custom schemes. Full table and the output-stream rules (errors to stderr, data to stdout) are in `~/.claude/memory/script_conventions.md`. `--help` and `--version` always exit `0`; usage errors exit `2` (`64` is not used); a missing capability exits `69`, bad config `78`; signal exits are `128 + signal` (SIGINT=130, SIGTERM=143). `--status` returns only `0` or `1`, and the code follows the health endpoint alone (a stale or absent PID never changes it).
 
 For Go, import `golang.org/x/sys/unix` or define sysexits constants locally — the stdlib does not export them. Never use `log.Fatal` as a substitute for a proper exit code.
 
@@ -458,16 +468,22 @@ Suppress all ANSI output (colors, cursor sequences) when `NO_COLOR` is set or `-
 **Prefer host env vars over the named volume** — if `GOMODCACHE` or `GOCACHE` are set in the host environment, bind-mount those host paths instead of using the `go-state` named volume. This lets the user's existing cache be reused and respects custom XDG or toolchain layouts:
 
 ```makefile
-GO_CACHE  ?= $(HOME)/go/pkg/mod
-GO_BUILD  ?= $(HOME)/.cache/go-build/$(PROJECTNAME)
+TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
+GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 
 GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-	--name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
+	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app \
+	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
+	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
+	-e GOCACHE=/usr/local/share/go/cache \
 	-e CGO_ENABLED=0 \
 	-e GOFLAGS=-buildvcs=false \
 	casjaysdev/go:latest
@@ -481,7 +497,7 @@ Use `?=` so a host-set `GO_CACHE` or `GO_BUILD` env var (pointing at custom `GOM
 GO_VOL := go-state
 
 GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-	--name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	-v $(PWD):/app \
 	-v $(GO_VOL):/usr/local/share/go \
 	-w /app \
@@ -497,7 +513,7 @@ go-state (named volume)  →  /usr/local/share/go  in container
                               └── bin/             (installed tools)
 ```
 
-The named volume is shared across all Go projects on the same machine — this is intentional. The module cache is content-addressed and safe to share. If isolation per project is needed, use `go-state-$(PROJECTNAME)` as the volume name instead.
+The named volume is shared across all Go projects on the same machine — this is intentional. The module cache is content-addressed and safe to share. If isolation per project is needed, use `go-state-$(PROJECT_NAME)` as the volume name instead.
 
 ## Version Source
 

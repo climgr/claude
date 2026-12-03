@@ -1,6 +1,6 @@
 ---
 name: Dockerfile conventions
-description: Structure, annotations, and patterns for CasjaysDev Dockerfiles
+description: Structure, annotations, and patterns for Dockerfiles
 type: user
 ---
 
@@ -157,9 +157,9 @@ All image metadata uses OCI annotations applied via `--annotation` flags on `doc
 
 Split into static (names, URLs) and dynamic (version, date, revision) — pass both sets to every `docker buildx build` invocation:
 
-**Static annotations** (substituted from build-time variables — never hardcoded):
+**Static annotations** (substituted from build-time variables — never hardcoded; `maintainer` is `{maintainer_name}` (default `{project_org}`) and omits the ` <{maintainer_email}>` part when no email is set):
 ```
---annotation "maintainer={project_org} <{project_org}@casjay.pro>"
+--annotation "maintainer={maintainer_name} <{maintainer_email}>"
 --annotation "org.opencontainers.image.vendor={project_org}"
 --annotation "org.opencontainers.image.authors={project_org}"
 --annotation "org.opencontainers.image.title={project_name}"
@@ -189,7 +189,7 @@ Split into static (names, URLs) and dynamic (version, date, revision) — pass b
   with:
     images: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}
     annotations: |
-      maintainer=${{ github.repository_owner }} <${{ github.repository_owner }}@casjay.pro>
+      maintainer={maintainer_name} <{maintainer_email}>
       org.opencontainers.image.vendor=${{ github.repository_owner }}
       org.opencontainers.image.authors=${{ github.repository_owner }}
       org.opencontainers.image.title=${{ github.event.repository.name }}
@@ -530,7 +530,7 @@ networks:
 
 - **Name for the app, not the role** — VMs, containers, and compose project names use the application name: `ci` → `jenkins`, `rpm` → `albs`.
 - **Compose dirs follow the app** — `/srv/root/compose/{app}`, e.g. `/srv/root/compose/stats` → `/srv/root/compose/umami`; the `name:`, network, and volume paths use the same name.
-- **Vhost files are `{fqdn}.conf` with the full extension** — non-wildcard: `ci.casjay.cc.conf`; wildcard (`*.{domain}`, `*.{fqdn}`): `rpm-devel.cc.conf`. Never drop the TLD.
+- **Vhost files are `{fqdn}.conf` with the full extension** — non-wildcard: `ci.example.com.conf`; wildcard (`*.{domain}`, `*.{fqdn}`): `example.com.conf`. Never drop the TLD.
 - **Compose file name is `compose.yml`** — always `compose.yml` (and `compose.dev.yml`, `compose.test.yml`, `compose.traefik.yml`, `compose.tunnel.yml` for variants), never `docker-compose.yml` or `docker-compose.yaml`, on hosts under `/srv/root/compose/{app}/` and in tracked copies
 - **IPv6 networks** — a compose network whose stack publishes ports to the internet sets `enable_ipv6: true` with a unique ULA `ipam` subnet (`fd00:5a:{n}::/64`) so Docker NATs IPv6 with ip6tables and remote clients keep their real address (the userland proxy otherwise shows every IPv6 client as the bridge gateway); the service inside must listen on IPv6 too (MongoDB `--ipv6 --bind_ip_all`, CouchDB `bind_address = ::`)
 - **Admin accounts** — the admin user is `administrator`, with email `administrator@{fqdn}` (or `administrator@{domain}` if the fqdn is not appropriate); `APP_ADMIN_USER` defaults to `administrator`
@@ -673,8 +673,6 @@ Rules:
 Testing the built binary/server. `DEBUG` on, `MODE: dev`, `172.17.0.1:` bind, valkey included.
 
 ```yaml
-# nginx proxy address - http://172.17.0.1:{port}
-
 name: {name}
 
 x-logging: &default-logging
@@ -702,7 +700,8 @@ services:
       - ./volumes/config:/config:z
       - ./volumes/data:/data:z
     ports:
-      - "172.17.0.1:{port}:80"
+      # host port is chosen at run time by the test script (a free port in 64xxx exported as TEST_HOST_PORT), never a fixed number
+      - "172.17.0.1:${TEST_HOST_PORT}:80"
     healthcheck:
       test: ["CMD", "/usr/local/bin/{name}", "--status"]
       interval: 10s
@@ -740,6 +739,7 @@ networks:
 ```
 
 Test Compose rules:
+- The test script picks a free port in `64xxx` at run time and exports it as `TEST_HOST_PORT` before `compose up`; the test compose file never fixes a host port
 - AI copies `compose.test.yml` to a temp dir before running — `./volumes` resolves to `{tempdir}/volumes/`
 - Named bridge network for all test services — never `--network host` or default bridge
 - The valkey cache service uses `tmpfs` — no persistent volume, always starts clean

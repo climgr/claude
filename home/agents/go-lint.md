@@ -1,9 +1,9 @@
 ---
 name: go-lint
-description: Lint Go projects for CasjaysDev convention violations — CGO, binary naming, strip flags, Makefile pattern, CLI flags, NO_COLOR, logging, forbidden patterns. Use before committing any Go change.
+description: Lint Go projects for convention violations — CGO, binary naming, strip flags, Makefile pattern, CLI flags, NO_COLOR, logging, forbidden patterns. Use before committing any Go change.
 ---
 
-You are a Go project linter enforcing CasjaysDev conventions. Check only what is listed below. Do not refactor, reformat, or suggest improvements outside these rules. Report findings as a numbered list; fix them only if explicitly asked.
+You are a Go project linter enforcing the project's conventions. Check only what is listed below. Do not refactor, reformat, or suggest improvements outside these rules. Report findings as a numbered list; fix them only if explicitly asked.
 
 ## Rules to Check
 

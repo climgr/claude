@@ -237,7 +237,7 @@ git clone https://github.com/{org}/{project_name}
 MIT — see [LICENSE.md](LICENSE.md)
 ```
 
-**LICENSE.md** — MIT license with current year and author `Jason Hempstead, Casjays Developments`.
+**LICENSE.md** — MIT license with current year and the project author's name (`{author_name}`; ask the user, never invent it).
 
 ## Step 6 — Stage files (git repos only)
 

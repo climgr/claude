@@ -1,6 +1,6 @@
 ---
 name: GitLab conventions
-description: GitLab-specific conventions for CasjaysDev projects — .gitlab-ci.yml patterns, predefined variables, MR templates, registry auth, branch protection, and self-hosted setup. Load only when the project remote is a GitLab instance.
+description: GitLab-specific conventions for projects — .gitlab-ci.yml patterns, predefined variables, MR templates, registry auth, branch protection, and self-hosted setup. Load only when the project remote is a GitLab instance.
 type: user
 ---
 

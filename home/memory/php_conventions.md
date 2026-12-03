@@ -1,6 +1,6 @@
 ---
 name: PHP conventions
-description: Build system, project layout, Composer targets, and code rules for CasjaysDev PHP projects
+description: Build system, project layout, Composer targets, and code rules for PHP projects
 type: user
 ---
 
@@ -50,7 +50,8 @@ COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 COMPOSER_CACHE ?= $(HOME)/.cache/composer-docker
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 PHP_DOCKER := docker run --rm \

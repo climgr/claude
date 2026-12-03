@@ -1,6 +1,6 @@
 ---
 name: Kotlin conventions
-description: Build system, project layout, Gradle targets, and code rules for CasjaysDev Kotlin projects (non-Android; Android-specific layout stays in the claudemgr/android template repo)
+description: Build system, project layout, Gradle targets, and code rules for Kotlin projects (non-Android; Android-specific layout stays in the claudemgr/android template repo)
 type: user
 ---
 
@@ -28,7 +28,7 @@ type: user
 └── AI.md
 ```
 
-Source always under `src/main/kotlin/{package}/` — package path mirrors reverse-domain org (e.g. `pro.casjaysdev.{project_name}`).
+Source always under `src/main/kotlin/{package}/` — package path mirrors reverse-domain org (e.g. `com.example.{project_name}`).
 
 ## Makefile — Standard Variables
 
@@ -49,7 +49,8 @@ COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 GRADLE_CACHE ?= $(HOME)/.cache/gradle-docker
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 KOTLIN_DOCKER := docker run --rm \
@@ -118,7 +119,7 @@ plugins {
     id("io.gitlab.arturbosch.detekt") version "1.23.6"
 }
 
-group = "pro.casjaysdev"
+group = "com.example"
 version = System.getenv("BUILD_VERSION") ?: "0.1.0"
 
 repositories { mavenCentral() }
@@ -128,7 +129,7 @@ dependencies {
 }
 
 application {
-    mainClass.set("pro.casjaysdev.{project_name}.MainKt")
+    mainClass.set("com.example.{project_name}.MainKt")
 }
 
 tasks.test {

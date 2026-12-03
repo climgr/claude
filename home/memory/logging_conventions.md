@@ -1,6 +1,6 @@
 ---
 name: Logging conventions
-description: Log file format, content rules, and log-type standards for all CasjaysDev projects (scripts, Go, Rust)
+description: Log file format, content rules, and log-type standards for all projects (scripts, Go, Rust)
 type: user
 ---
 
@@ -133,7 +133,7 @@ Follow XDG / OS conventions:
 | System service | `/var/log/{project_org}/{project_name}/` |
 | User-mode / XDG | `${XDG_STATE_HOME:-~/.local/state}/{project_name}/` |
 | Docker container | stdout/stderr (no file) — let the container runtime collect logs |
-| Scripts (one-off) | `/tmp/{project_org}/{internal_name}-XXXXXX/` (temp, not committed) |
+| Scripts (one-off) | `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX/` (temp, not committed) |
 
 In Docker: write to stdout (access, app) and stderr (errors) — never to a file inside the container. The runtime collects and rotates.
 

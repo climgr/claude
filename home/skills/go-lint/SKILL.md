@@ -1,6 +1,6 @@
 ---
 name: go-lint
-description: Lint the current Go project for CasjaysDev convention violations. Invokes the go-lint agent on the project in the current working directory.
+description: Lint the current Go project for convention violations. Invokes the go-lint agent on the project in the current working directory.
 argument-hint: [path]
 ---
 

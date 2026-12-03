@@ -1,6 +1,6 @@
 ---
 name: Standards reference
-description: Authoritative standards (RFCs, ISO, semver, POSIX) applicable to CasjaysDev projects — HTTP, dates, versions, errors, auth, security headers, MIME, UUIDs
+description: Authoritative standards (RFCs, ISO, semver, POSIX) applicable to projects — HTTP, dates, versions, errors, auth, security headers, MIME, UUIDs
 type: user
 ---
 

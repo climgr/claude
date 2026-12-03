@@ -64,11 +64,11 @@ No bare `@` handles and no AI attribution trailers (see above). In a GitLab or J
 | Step | Requirement |
 |------|-------------|
 | 1. Review | The main instance reads the full diff, so the commit says what the diff really does |
-| 2. Gates | The project's test and lint gates run once, after the full diff is reviewed (never by a subagent). A failing gate is fixed, never skipped or overridden |
+| 2. Gates | For every unit of work, run all project-defined local test and lint/quality gates after reviewing the full diff and before any commit, regardless of task type (`gitcommit spec` commits only Markdown spec files and is not gated; never by a subagent). Fix every failure and rerun until all gates pass. CI path filters, `[skip ci]` and absent CI only affect provider workflows; they never waive the gates for `all` commits. A failing gate is fixed, never skipped or overridden |
 | 3. TODO | `TODO.AI.md` is made true in the same change (TODO.AI.md Completion below) |
 | 4. Message | `.git/COMMIT_MESS` is written and re-read |
 | 5. Commit | `gitcommit --dir {project_dir} all`, after the branch gate passes (the repo is on `main`; branches and stashes are local scratch and work lands on `main` before any commit) |
-| 6. Verify | The committed scope is clean in `git status --porcelain`, the push succeeded, and CI for the pushed commit is green. Never report done while it is red or still running |
+| 6. Verify | The committed scope is clean in `git status --porcelain` and the push succeeded. If CI ran, it must be green (never report done while it is red or still running); if CI was filtered or skipped, confirm that fact. A skipped workflow never substitutes for the local gates in step 2 |
 
 **Subagents.** A subagent's report is a hand-back, never completion. The main instance runs steps 1-6 right after the report arrives, without waiting for the user to ask. An instance that was itself started as an agent is the main instance for this purpose and runs the steps too.
 

@@ -1,6 +1,6 @@
 ---
 name: C/C++ conventions
-description: Build system, project layout, CMake targets, and code rules for CasjaysDev C and C++ projects
+description: Build system, project layout, CMake targets, and code rules for C and C++ projects
 type: user
 ---
 
@@ -46,7 +46,8 @@ COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 CCACHE_DIR ?= $(HOME)/.cache/ccache-docker
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 CPP_DOCKER := docker run --rm \

@@ -1,6 +1,6 @@
 ---
 name: GitHub conventions
-description: CODEOWNERS, branch protection, workflow patterns, issue/PR templates, release automation, and container registry conventions for CasjaysDev GitHub projects
+description: CODEOWNERS, branch protection, workflow patterns, issue/PR templates, release automation, and container registry conventions for GitHub projects
 type: user
 ---
 

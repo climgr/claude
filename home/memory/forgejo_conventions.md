@@ -1,6 +1,6 @@
 ---
 name: Forgejo conventions
-description: Forgejo-specific conventions for CasjaysDev projects — .forgejo/workflows/ patterns, act runner, predefined variables, package registry, federation, branch protection, and self-hosted setup. Load only when the project remote resolves to a Forgejo instance.
+description: Forgejo-specific conventions for projects — .forgejo/workflows/ patterns, act runner, predefined variables, package registry, federation, branch protection, and self-hosted setup. Load only when the project remote resolves to a Forgejo instance.
 type: user
 ---
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611261400-git
+##@Version           :  202612021200-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, May 14, 2026 00:00 EDT
 # @@File             :  block-host-toolchain.sh
 # @@Description      :  Claude Code PreToolUse hook — block direct host toolchain invocations and suggest the Docker equivalent
-# @@Changelog        :  The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
+# @@Changelog        :  Suggested docker runs default to --memory=6g (the Go and Rust templates raised DOCKER_MEM from 4g). Earlier: Binary execution and copy rules also cover the new out-of-checkout build output ($PROJECT_TMP_DIR, $BINDIR/$RELDIR and {go,rust}/{bin,release} under the project temp root). Earlier: The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
 #                        docker run; gradle/gradlew and the Android SDK tools now dispatch to
 #                        casjaysdev/android:latest; suggested commands now honor the toolchain-image decision tree
 #                        (project-declared image, then docker/Dockerfile.build, then the language default); the
@@ -40,7 +40,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202611261400-git"
+VERSION="202612021200-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -106,7 +106,7 @@ __require_cmd python3
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
 # Resource limits applied to every suggested docker run (execution_hierarchy.md).
-BLOCK_HOST_TOOLCHAIN_DOCKER_MEM="${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM:-4g}"
+BLOCK_HOST_TOOLCHAIN_DOCKER_MEM="${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM:-6g}"
 BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS="${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS:-2}"
 BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES="${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES:-256}"
 BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT="${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT:-3600}"
@@ -453,7 +453,9 @@ BLOCK_HOST_TOOLCHAIN_FIRST_NORM="${BLOCK_HOST_TOOLCHAIN_FIRST_NORM//\'/}"
 BLOCK_HOST_TOOLCHAIN_FIRST_NORM="${BLOCK_HOST_TOOLCHAIN_FIRST_NORM//\{/}"
 BLOCK_HOST_TOOLCHAIN_FIRST_NORM="${BLOCK_HOST_TOOLCHAIN_FIRST_NORM//\}/}"
 case "$BLOCK_HOST_TOOLCHAIN_FIRST_NORM" in
-  ./binaries/*|binaries/*|*/binaries/*|./releases/*|releases/*|\$BUILD_DIR/*|\$TMPDIR*/*-??????/*|/tmp/*/*-??????/*|/var/tmp/*/*-??????/*)
+  ./binaries/*|binaries/*|*/binaries/*|./releases/*|releases/*|\$BUILD_DIR/*|\$TMPDIR*/*-??????/*|/tmp/*/*-??????/*|/var/tmp/*/*-??????/*|\
+  \$PROJECT_TMP_DIR/*|\$BINDIR/*|\$RELDIR/*|*/*/*/go/bin/*|*/*/*/go/release/*|*/*/*/rust/bin/*|\
+  */*/*/rust/release/*)
     BLOCK_HOST_TOOLCHAIN_DOCKER_CMD="  timeout -k 30 ${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT} docker run --rm --no-healthcheck \\
     --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
     --memory=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM}\" --cpus=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS}\" --cpu-shares=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES}\" \\
@@ -483,7 +485,7 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
       BLOCK_HOST_TOOLCHAIN_ARG_NORM="${BLOCK_HOST_TOOLCHAIN_ARG_NORM//\{/}"
       BLOCK_HOST_TOOLCHAIN_ARG_NORM="${BLOCK_HOST_TOOLCHAIN_ARG_NORM//\}/}"
       case "$BLOCK_HOST_TOOLCHAIN_ARG_NORM" in
-        binaries/*|./binaries/*|*/binaries/*|\$BUILD_DIR/*)
+        binaries/*|./binaries/*|*/binaries/*|\$BUILD_DIR/*|\$PROJECT_TMP_DIR/*|\$BINDIR/*|\$RELDIR/*|*/*/*/go/bin/*|*/*/*/go/release/*|*/*/*/rust/bin/*|*/*/*/rust/release/*)
           # for ln, any binaries/ argument; for cp/mv/install, the source (not the last argument)
           BLOCK_HOST_TOOLCHAIN_HIT=$BLOCK_HOST_TOOLCHAIN_NARGS
           BLOCK_HOST_TOOLCHAIN_HIT_ARG="$BLOCK_HOST_TOOLCHAIN_ARG"
@@ -492,7 +494,7 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
     done
     if [[ "$BLOCK_HOST_TOOLCHAIN_HIT" -gt 0 ]] \
       && { [[ "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" = "ln" ]] || [[ "$BLOCK_HOST_TOOLCHAIN_HIT" -lt "$BLOCK_HOST_TOOLCHAIN_NARGS" ]]; }; then
-      BLOCK_HOST_TOOLCHAIN_COPY_MSG="  Binaries are never copied, moved, installed or symlinked; they stay in binaries/ (build output)
+      BLOCK_HOST_TOOLCHAIN_COPY_MSG="  Binaries are never copied, moved, installed or symlinked; they stay in \$PROJECT_TMP_DIR/{go,rust}/bin and release (build output)
   until CI/CD or make release stages them. Run the binary inside a container or use the Phase 2 scripts:
   ./tests/run_tests.sh, ./tests/incus.sh, ./tests/docker.sh"
       __block "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" "$BLOCK_HOST_TOOLCHAIN_COPY_MSG" "~/.claude/memory/testing_conventions.md (Binary Execution Rule)"

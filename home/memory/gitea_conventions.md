@@ -1,6 +1,6 @@
 ---
 name: Gitea conventions
-description: Gitea-specific conventions for CasjaysDev projects — .gitea/workflows/ patterns, act runner, predefined variables, package registry, branch protection, and self-hosted setup. Load only when the project remote resolves to a Gitea instance.
+description: Gitea-specific conventions for projects — .gitea/workflows/ patterns, act runner, predefined variables, package registry, branch protection, and self-hosted setup. Load only when the project remote resolves to a Gitea instance.
 type: user
 ---
 

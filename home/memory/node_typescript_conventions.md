@@ -1,6 +1,6 @@
 ---
 name: Node/TypeScript conventions
-description: Build system, project layout, Makefile targets, and code rules for CasjaysDev Node/TypeScript projects
+description: Build system, project layout, Makefile targets, and code rules for Node/TypeScript projects
 type: user
 ---
 
@@ -48,7 +48,8 @@ PLATFORMS  ?= linux/amd64,linux/arm64
 
 NPM_CACHE ?= $(HOME)/.npm
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 NODE_DOCKER := docker run --rm \
@@ -76,7 +77,8 @@ NODE_DOCKER := docker run --rm \
 ```makefile
 NPM_CACHE ?= $(HOME)/.npm
 
-DOCKER_MEM  ?= 4g
+# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
+DOCKER_MEM  ?= 6g
 DOCKER_CPUS ?= 2
 
 NODE_DOCKER := docker run --rm \
@@ -109,8 +111,8 @@ test:
 
 dev:
 	@mkdir -p $(NPM_CACHE)
-	@mkdir -p "$${TMPDIR:-/tmp}/$(PROJECTORG)" && \
-		BUILD_DIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECTORG)/$(PROJECTNAME)-XXXXXX") && \
+	@mkdir -p "$${TMPDIR:-$(HOME)/.local/tmp}/$(PROJECTORG)/$(PROJECTNAME)/runs" && \
+		BUILD_DIR=$$(mktemp -d "$${TMPDIR:-$(HOME)/.local/tmp}/$(PROJECTORG)/$(PROJECTNAME)/runs/$(PROJECTNAME)-XXXXXX") && \
 		echo "Quick dev build..." && \
 		$(NODE_DOCKER) sh -c 'npm ci && npm run build' && \
 		cp -r dist "$$BUILD_DIR/" && \

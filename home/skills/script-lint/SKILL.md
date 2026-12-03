@@ -1,6 +1,6 @@
 ---
 name: script-lint
-description: Lint bash/sh scripts in the current project for CasjaysDev convention violations. Invokes the script-lint agent on the project in the current working directory.
+description: Lint bash/sh scripts in the current project for convention violations. Invokes the script-lint agent on the project in the current working directory.
 argument-hint: [path|file]
 ---
 

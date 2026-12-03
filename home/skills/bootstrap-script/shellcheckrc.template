@@ -1,13 +1,13 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 ##@Version           :  202208241731-git
-# @@Author           :  Jason Hempstead
-# @@Contact          :  git-admin@casjaysdev.pro
+# @@Author           :  {author_name}
+# @@Contact          :  {author_email}
 # @@License          :  LICENSE.md
 # @@ReadME           :  shellcheck --help
-# @@Copyright        :  Copyright: (c) 2022 Jason Hempstead, Casjays Developments
+# @@Copyright        :  Copyright: (c) 2022 {author_name}
 # @@Created          :  Wednesday, Aug 24, 2022 19:03 EDT
 # @@File             :  shellcheckrc
-# @@Description      :  My default shellcheckrc file
+# @@Description      :  Default shellcheckrc file
 # @@Changelog        :  newScript
 # @@TODO             :  Refactor code
 # @@Other            :
