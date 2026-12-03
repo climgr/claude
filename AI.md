@@ -368,7 +368,7 @@ Controls Claude Code permissions and hook wiring. Structure:
 - Validate memory file frontmatter: must have `name`, `description`, `type` fields
 - Run `install.sh` after committing to deploy — never deploy uncommitted changes
 - Changes here affect every Claude Code session on the machine — test carefully
-- Everything in `home/**` is designed for anyone to use, not one person: no new personal names, emails, machine-specific absolute paths or private-repo references; use placeholders (`{maintainer_name}`, `{project_org}`, `$HOME`) and make personal setups an optional override, never a default
+- Everything in `home/**` is designed for anyone to use, not one person: no new personal names, emails, machine-specific absolute paths or private-repo references; use placeholders (`{maintainer_name}`, `{project_org}`, `$HOME`) and make personal setups an optional override, never a default. Exception: a file whose purpose is tied to an external tool or repo type (for example `agents/dockersrc-bootstrap.md` needs `gen-dockerfile` and its scripts dir, `dockersrc/*` base-image repos) may name that dependency; state it plainly rather than abstracting it away
 
 ---
 
