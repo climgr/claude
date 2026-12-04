@@ -73,7 +73,7 @@ From this, determine:
 - `FRAMEWORK` — web framework
 - `DB_TYPE` — database type
 - `TEMPLATE_ENGINE` — email/HTML template engine
-- `QUEUE_SYSTEM` — background job mechanism (or "none")
+- `QUEUE_SYSTEM` — the host template's built-in scheduler and in-process workers (never cron, systemd timers or an external scheduler)
 - `USER_MODEL_FILE` — where the user/account model is defined
 
 ---
@@ -141,7 +141,7 @@ Translate the spec's data models into the project's database idioms.
 - `webhook_endpoints` — user-configured outbound webhook URLs, HMAC secret, event filter, retry state
 - `webhook_deliveries` — per-delivery log: endpoint_id, payload_hash, response_status, attempt_count, next_retry_at
 - `notification_dedup_log` — deduplication tracking: key (event_type + source + recipient + time_window), expires_at
-- `audit_log` — immutable append-only log: notification sent, channel changed, preference updated, actor, result
+- No audit table of your own: channel and preference changes go through the host template's audit pipeline (the append-only, hash-chained `audit.log` is authoritative; the `audit_log` table is its queryable mirror); delivery attempts are operational records in the delivery table, not audit rows
 
 **Rules:**
 - All timestamps stored as UTC integers (Unix epoch) or the project's native timestamp type
@@ -151,7 +151,7 @@ Translate the spec's data models into the project's database idioms.
 - Channel credentials follow the host template's secrets rules (`secrets.yml`; the host's key list is closed, so declare each channel credential key in `SPEC.md` first; per-user personal credentials are user-owned encrypted rows in `users.db`, never `secrets.yml`): the key name is referenced, the value is never plaintext in the database, code, logs or committed files
 - User preferences default to opt-in for transactional, opt-out for marketing — never invert this default
 - Webhook secrets stored encrypted; never logged, never returned in full after creation
-- `audit_log` rows are never updated or deleted — write-only service layer
+- Never write raw credentials or message bodies into an audit event
 
 ---
 
@@ -398,7 +398,7 @@ Failed deliveries retry with exponential backoff (strategy: Exponential Backoff,
 - After attempt 5: move to dead letter; never silently drop
 - Retry only on: network errors, timeout, 5xx responses (4xx responses are not retried by default, configurable)
 
-Queue workers are idempotent — a notification ID processed twice produces exactly one delivery.
+Retries, batching and retention run as host scheduler tasks, and queue workers are idempotent — a notification ID processed twice produces exactly one delivery.
 
 ### Inter-channel failover
 
@@ -541,7 +541,7 @@ Write tests covering:
 - Retry logic: failed delivery retried with backoff; dead letter after max attempts
 - Inter-channel failover: primary DEGRADED/FAILED → fallback channel attempted automatically
 - Webhook signature: valid signature accepted; invalid rejected
-- Audit log: every delivery attempt and config change creates an immutable audit_log entry
+- Audit: every configuration and preference change emits an audit event through the host template's audit pipeline; every delivery attempt is recorded in the delivery table
 - CAN-SPAM: marketing email includes physical address; unsubscribe link works within 10 days
 - GDPR: erasure request deletes delivery logs; legal basis documented per user in preference record
 - Localization: template renders correct locale for user preference; falls back to `en`
@@ -576,7 +576,7 @@ Non-negotiable rules — must not be changed or removed:
 - User-supplied values are always escaped before template rendering
 - Unsubscribe tokens are signed and time-limited — never use user ID or email as token
 - Marketing email requires explicit opt-in; transactional email cannot be fully disabled
-- All configuration changes and delivery attempts recorded in append-only audit_log
+- All configuration changes emitted as audit events through the host's audit pipeline; delivery attempts recorded in the delivery table
 - CAN-SPAM and GDPR compliance required for all email channels (unsubscribe, physical address, legal basis)
 - Templates are locale-aware; locale resolution: user preference → account → Accept-Language → en
 - Inter-channel failover configured per notification type; automatic on channel failure
@@ -598,7 +598,7 @@ Non-negotiable rules — must not be changed or removed:
 - **Deduplication is required** — spec defines exact time windows per priority; implement them
 - **Never silently drop** — dead letter queue for exhausted retries; always recoverable
 - **Idempotent delivery** — every delivery path must be safe to execute twice
-- **Audit everything** — every configuration change, every delivery attempt, every delivery result goes into the append-only audit_log; no operation is silent
+- **Audit everything** — every configuration change emits a host audit event, and every delivery attempt and result is recorded in the delivery table; no operation is silent
 - **Privacy compliance** — CAN-SPAM: physical address + working unsubscribe on all marketing email; GDPR: send only with legal basis, honor erasure requests, document consent
 - **Localization ready** — templates are locale-driven; no hardcoded English strings in template logic; translation mechanism required from day one
 - **Inter-channel failover** — primary channel failure triggers automatic attempt on configured fallback channels; admin configures fallback chains per notification type

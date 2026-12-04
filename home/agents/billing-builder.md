@@ -140,7 +140,7 @@ Use the spec's state machine definitions (Section 5 "Billing Lifecycle") as the 
 - `usage_records` — per-meter usage data with aggregation period
 - `usage_meters` — meter definitions: type (Counter/Gauge/Histogram), reset policy, limit enforcement strategy
 - `tax_records` — tax calculation results per invoice: jurisdiction, rate, amount, exemption status
-- `audit_log` — immutable append-only log: every financial operation, actor, provider used, result, IP address
+- No audit table of your own: financial audit events go through the host template's audit pipeline (the append-only, hash-chained `audit.log` is authoritative; the `audit_log` table is its queryable mirror)
 
 **Rules:**
 - All state values stored as strings matching the spec's enumeration names exactly
@@ -148,7 +148,7 @@ Use the spec's state machine definitions (Section 5 "Billing Lifecycle") as the 
 - All monetary amounts stored as integers in the smallest currency unit (cents, pence, etc.) — never floats
 - Provider credentials stored encrypted; key name stored, value never plaintext
 - Invoice records are immutable once ISSUED — adjustments go through credit notes only
-- `audit_log` rows are never updated or deleted — write-only service layer
+- Never write raw card, payment or credential data into an audit event
 
 ---
 
@@ -241,7 +241,7 @@ Implement the auto-renewal process from the spec:
 - Days +1 through +grace: retry daily with available providers; send failure notices
 - Day +grace+1: suspend service; send final suspension notice
 
-This runs as a background job/scheduler. Implement using the project's idiomatic background task mechanism (cron, worker, goroutine, Celery task, etc.).
+This runs as a task in the host template's built-in scheduler (persistent state, catch-up, cluster-aware, panic-isolated); never cron, systemd timers or any external scheduler.
 
 ### Grace periods
 
@@ -380,9 +380,9 @@ Key configuration:
 
 ---
 
-## Step 16 — Audit log
+## Step 16 — Audit events
 
-Every financial operation writes an immutable audit log entry containing:
+Every financial operation emits an audit event through the host template's audit pipeline (the append-only, hash-chained `audit.log` is authoritative; the `audit_log` table is its queryable mirror), with a `billing.` event name; the feature never creates a separate audit table or write path. Each event carries:
 - Timestamp (UTC)
 - Actor (user ID, admin ID, or "system")
 - Action (event type)
@@ -391,18 +391,18 @@ Every financial operation writes an immutable audit log entry containing:
 - Result (success/failure + code)
 - IP address
 
-The audit log is append-only — no UPDATE or DELETE ever touches it. Implement as a separate table/collection with a write-only service layer.
+The host's audit log is append-only; never bypass it or write a parallel one.
 
 ---
 
 ## Step 16b — Daily reconciliation
 
-Implement daily reconciliation per provider per the spec's Reconciliation section. Reconciliation runs as a scheduled background job:
+Implement daily reconciliation per provider per the spec's Reconciliation section. Reconciliation runs as a task in the host template's built-in scheduler:
 
 1. For each enabled provider, fetch the provider's transaction list for the previous day via their API
 2. Compare against the local `payment_attempts` and `invoices` tables
 3. Flag discrepancies: amounts that differ, transactions in provider but not locally, transactions locally but not in provider
-4. Write reconciliation results to `audit_log` with actor="reconciliation-job"
+4. Emit reconciliation results as audit events with actor="reconciliation-job"
 5. If discrepancies exceed a configurable threshold, alert the admin immediately
 6. Produce a daily reconciliation report accessible in the admin billing dashboard
 
@@ -478,7 +478,7 @@ Non-negotiable rules — must not be changed or removed:
 - Each provider is a self-contained plugin with tooltips.json; never skip tooltip implementation
 - Invoice records are immutable once ISSUED — adjustments via credit notes only
 - System must operate with zero providers enabled (invoice-only mode)
-- Audit log is append-only — no UPDATE or DELETE ever
+- Audit events go through the host template's audit pipeline — never a parallel audit table
 - Grace period required before any service suspension — never immediate termination on payment failure
 - Idempotency enforced on all payment operations — duplicate attempts are no-ops
 - Webhook signature validation required before processing any provider event
@@ -502,7 +502,7 @@ Non-negotiable rules — must not be changed or removed:
 - **tooltips.json is mandatory** — every provider plugin must include it; skipping tooltip implementation is an explicit anti-pattern in the spec
 - **Invoices always generated** — even if payment fails and all providers are down
 - **Immutable invoices** — no mutation after ISSUED; credit notes only
-- **Append-only audit** — the audit log never has rows updated or deleted
+- **Host audit pipeline** — financial audit events use the host template's append-only audit log; no feature-owned audit store
 - **Idempotency everywhere** — payment attempts, webhooks, and renewal events must be idempotent
 - **Grace before suspend** — never immediately terminate on payment failure; grace period is mandatory
 - **Reconciliation daily** — every enabled provider requires a daily reconciliation job; discrepancies are flagged and reported; unresolved discrepancies alert the admin

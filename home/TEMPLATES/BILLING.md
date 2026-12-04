@@ -29,7 +29,7 @@
 This is a feature template: the billing domain specification (plans, subscription and invoice state machines, payment providers, usage metering, tax, invoicing, provider failover and reconciliation) applied INTO an existing project by the `billing-builder` agent. It is an optional, machine-level reference that informs the project's `SPEC.md` billing contract.
 
 ### Precedence
-The project's own `AI.md` (its project template) and `SPEC.md` win every conflict. This file never redefines what the host template already owns: configuration and `secrets.yml` handling, database and migration rules, API conventions, authentication and roles, i18n, notifications delivery, UI and theming, logging and audit, testing, CI/CD and release. Where this file and the host template overlap, follow the host template and do not copy its text here, so there is one place to maintain each rule.
+The project's own `AI.md` (its project template) and `SPEC.md` win every conflict. This file never redefines what the host template already owns: configuration and `secrets.yml` handling, database and migration rules, API conventions, authentication and roles, i18n, notifications delivery, UI and theming, logging and audit, testing, CI/CD and release. Where this file and the host template overlap, follow the host template and do not copy its text here, so there is one place to maintain each rule. Periodic work (renewals, dunning, reconciliation, usage rollups, retention) runs as tasks in the host template's built-in scheduler (persistent state, catch-up after downtime, one node per task in a cluster, each task isolated so a panic cannot crash the server, all visible in the admin panel); never cron, systemd timers, Kubernetes CronJobs or any external scheduler. Audit follows the host template: feature events (named with a `support.` / `billing.` / `notifications.` prefix, never carrying raw credentials, card or payment data, message bodies or other PII) go through its audit pipeline, where the append-only, hash-chained `audit.log` is authoritative and the `audit_log` table is the queryable mirror; this file never defines a separate audit store. Backup and restore are the host's (including its encryption), so this file defines none. Progressive enhancement is the host template's rule: forms, pages and every core path work server-rendered without JavaScript, and a script (live updates, WebSocket streams, auto-save, keyboard shortcuts) only decorates a path that already works without it. Card entry therefore uses provider-hosted pages or redirects; there is no JavaScript-only payment path, and inbound provider webhooks are public API routes recorded in the `IDEA.md` inventory, signature-verified, never sessions.
 
 Billing is the project owner's product feature, defined by `IDEA.md` and contracted in `SPEC.md`; the claudemgr project templates (`SERVER.md`, `API.md`, `HYBRID.md`) have no billing contract of their own. Their "Free & open source" and "No artificial limits" rules bar the template itself from paid tiers, an enterprise edition and monetization quotas on its own features, so a billing feature built from this file never gates a template feature and never turns a rate limit into a usage limit. It never loosens a baseline rule (security, authentication, database, API, configuration, audit, i18n); a baseline rule it cannot meet is a `SPEC.md` exception. The billing roles (Account Owner, Billing Administrator, Billing Viewer, Finance Auditor) are permissions inside the host template's user and organization model, never a parallel account system, and exist only when the project's `SPEC.md` activates the optional multi-user and organization parts; "administrator" access means the host's Server Admin. Billing routes are not defined here: the project's `IDEA.md` `### API routes` inventory defines them under the host's route conventions (user routes under `/api/{api_version}/users/...`, admin routes under `/api/{api_version}/server/{admin_path}/...`).
 
@@ -1855,15 +1855,12 @@ Real-time:
   - Critical events
   
 Daily:
-  - Full database
-  - Configuration
-  - Provider settings
-  - Audit logs
+  - The host template's scheduled backup covers the billing data, configuration, provider settings and audit logs (this file defines no backup of its own)
   
 Retention:
   - Transactions: 7 years
   - Provider logs: 1 year
-  - Backups: 90 days
+  - Backups: the host template's backup retention
 ```
 
 ### Reconciliation

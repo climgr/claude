@@ -28,7 +28,7 @@
 This is a feature template: the notification domain specification (channel catalog, SMTP behavior, delivery lifecycle, templates, routing, user preferences, failure handling) applied INTO an existing project by the `notifications-builder` agent. It is an optional, machine-level reference that informs the project's `SPEC.md` notification contract.
 
 ### Precedence
-The project's own `AI.md` (its project template) and `SPEC.md` win every conflict. This file never redefines what the host template already owns: configuration and `secrets.yml` handling, database and migration rules, API conventions, authentication and roles, i18n, UI and theming, logging and audit storage, testing, CI/CD and release. Where this file and the host template overlap, follow the host template and do not copy its text here, so there is one place to maintain each rule.
+The project's own `AI.md` (its project template) and `SPEC.md` win every conflict. This file never redefines what the host template already owns: configuration and `secrets.yml` handling, database and migration rules, API conventions, authentication and roles, i18n, UI and theming, logging and audit storage, testing, CI/CD and release. Where this file and the host template overlap, follow the host template and do not copy its text here, so there is one place to maintain each rule. Periodic work (retries, batching, retention, health checks) runs as tasks in the host template's built-in scheduler (persistent state, catch-up after downtime, one node per task in a cluster, each task isolated so a panic cannot crash the server, all visible in the admin panel); never cron, systemd timers, Kubernetes CronJobs or any external scheduler. Audit follows the host template: feature events (named with a `support.` / `billing.` / `notifications.` prefix, never carrying raw credentials, card or payment data, message bodies or other PII) go through its audit pipeline, where the append-only, hash-chained `audit.log` is authoritative and the `audit_log` table is the queryable mirror; this file never defines a separate audit store. Security notifications (login alerts, 2FA and password changes) can never be disabled by a preference, WebUI notifications and user and admin preferences live in the host's notification and preferences tables (`admin_notifications`, `user_notifications`, `admin_preferences`, `user_preferences`) and routes, and email templates follow the host's embedded-default plus `{config_dir}/template/email/` override model. Progressive enhancement is the host template's rule: forms, pages and every core path work server-rendered without JavaScript, and a script (live updates, WebSocket streams, auto-save, keyboard shortcuts) only decorates a path that already works without it.
 
 ### What This Specification Defines
 - Notification channels, their states and configuration surface
@@ -1249,10 +1249,8 @@ Token Validation:
 #### Encryption
 ```yaml
 Storage:
-  - AES-256 encryption at rest
-  - Unique key per credential
-  - Key rotation support
-  - Hardware security module (optional)
+  - AES-256-GCM with the host template's single encryption key (`server.security.encryption_key`, stored values in the `enc:v1:` form)
+  - No per-credential keys: rotation is the host's `--maintenance secret rotate encryption_key`
   
 Access:
   - Role-based access control

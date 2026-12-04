@@ -155,7 +155,7 @@ Specifically: data model → user roles → bot engine → ticket lifecycle → 
 
 ## Step 6 — Data model
 
-Translate the spec's data models into the project's database idioms. Schemas, migrations and column types follow the host template; the spec (Implementation Guidelines) defines a minimum of 11 entities (Users, Tickets, Messages/Replies, Attachments, Categories, Agent_Assignments, Audit_Logs, Configuration, Knowledge_Articles, Chat_Sessions, Canned_Responses). Implement all of them, plus a `support_agents` table for agent-profile fields (not a separate spec entity — an extension of Users needed to support the role/display-name system in Step 7), for 12 tables total. Support settings are NOT a table: they are configuration, written by the admin UI into the host template's owning config file area (credentials in `secrets.yml`, mode `0600`), with no environment-variable reading.
+Translate the spec's data models into the project's database idioms. Schemas, migrations and column types follow the host template; the spec (Implementation Guidelines) defines a minimum of 11 entities (Users, Tickets, Messages/Replies, Attachments, Categories, Agent_Assignments, Audit_Logs, Configuration, Knowledge_Articles, Chat_Sessions, Canned_Responses). Implement all of them except Audit_Logs (the host's audit log) and Configuration (the host's config files, below), plus a `support_agents` table for agent-profile fields (not a separate spec entity — an extension of Users needed to support the role/display-name system in Step 7), for 10 tables. Support settings are NOT a table: they are configuration, written by the admin UI into the host template's owning config file area (any credential per the host's secrets rules), with no environment-variable reading.
 
 ### Core tables / collections to create
 
@@ -166,7 +166,7 @@ Translate the spec's data models into the project's database idioms. Schemas, mi
 - `ticket_attachments` — file attachments with metadata; never store directly in ticket record
 - `ticket_categories` — hierarchical category tree (parent_id self-reference); admin-managed
 - `agent_assignments` — ticket-to-agent assignment log with timestamps (who assigned, when, previous assignee)
-- `audit_logs` — immutable append-only log: every ticket state change, assignment change, config change, actor, timestamp
+- No audit table of your own: ticket state changes, assignment changes and config changes are emitted as audit events through the host template's audit pipeline (the append-only, hash-chained `audit.log` is authoritative; the `audit_log` table is its queryable mirror)
 - `knowledge_articles` — articles with lifecycle states (DRAFT, REVIEW, PUBLISHED, ARCHIVED); full-text indexable
 - `chat_sessions` — live chat sessions with state and participant tracking
 - `canned_responses` — 3-tier hierarchy: scope (SYSTEM, DEPARTMENT, PERSONAL), department_id (null for system-wide), agent_id (null for non-personal), title, body, tags, usage_count
@@ -390,11 +390,11 @@ REOPENED → OPEN           (system automatically transitions; agent re-assigns)
 - Auto-save the DRAFT every 30 seconds so users don't lose work
 - OPEN state is set only on explicit user Submit action — never automatically
 - Invalid state transitions are rejected with an appropriate error response
-- Every state transition is recorded in `agent_assignments` and `audit_logs`
+- Every state transition is recorded in `agent_assignments` and emitted as an audit event through the host template's audit pipeline
 
 ### SLA tracking
 
-SLA timers start when a ticket transitions to OPEN. Track against the configured SLA policy:
+SLA checks, reminders, auto-close and chat timeouts run as tasks in the host template's built-in scheduler (never cron or an external scheduler). SLA timers start when a ticket transitions to OPEN. Track against the configured SLA policy:
 - URGENT: 1 hour first response, 4 hours resolution
 - HIGH: 4 hours first response, 1 day resolution
 - NORMAL: 1 day first response, 3 days resolution
@@ -718,7 +718,7 @@ Non-negotiable rules — must not be changed or removed:
 - Touch targets minimum 44×44px on mobile
 - Breakpoints are the host template's named sizes (base, sm 640, md 768, lg 1024, xl 1280), mobile-first
 - Chat availability requires: available agent + capacity + business hours + feature enabled
-- All state changes and config changes recorded in append-only audit_logs
+- All state changes and config changes emitted as audit events through the host template's audit pipeline
 ```
 
 **SPEC.md** — append a `## Support overrides (support-builder)` section recording which features were installed and the non-negotiable rules above.
@@ -753,7 +753,7 @@ Support deployment checklist:
 - **44×44px touch targets** — minimum on all interactive elements for mobile
 - **Static banner** — the support mode banner scrolls with the page at every size; never sticky
 - **Auto-save drafts** — ticket DRAFT auto-saved every 30 seconds
-- **Append-only audit log** — every state change, assignment, config change logged; no updates or deletes
+- **Host audit pipeline** — every state change, assignment and config change is emitted as an audit event; no feature-owned audit store
 - **No partial implementation** — no stubs, no TODOs in logic, no calls to non-existent functions
 - **Discover before creating** — check whether files already exist; extend rather than overwrite
 - **Adapt to the stack** — translate spec concepts to the project's language, framework, and DB idioms
