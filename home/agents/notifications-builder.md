@@ -148,7 +148,7 @@ Translate the spec's data models into the project's database idioms.
 - Priority stored as string enum: CRITICAL, HIGH, NORMAL, LOW (exactly these names from the spec)
 - Channel state stored as string enum: DISABLED, CONFIGURING, TESTING, ACTIVE, DEGRADED, FAILED, MAINTENANCE (exactly these names)
 - Notification status stored as string enum: CREATED, QUEUED, SCHEDULED, SENDING, DELIVERED, FAILED, RETRYING, EXPIRED, CANCELLED (exactly these names from the spec)
-- Channel credentials follow the host template's secrets rules (`secrets.yml`): the key name is referenced, the value is never plaintext in the database, code, logs or committed files
+- Channel credentials follow the host template's secrets rules (`secrets.yml`; the host's key list is closed, so declare each channel credential key in `SPEC.md` first; per-user personal credentials are user-owned encrypted rows in `users.db`, never `secrets.yml`): the key name is referenced, the value is never plaintext in the database, code, logs or committed files
 - User preferences default to opt-in for transactional, opt-out for marketing — never invert this default
 - Webhook secrets stored encrypted; never logged, never returned in full after creation
 - `audit_log` rows are never updated or deleted — write-only service layer
@@ -503,7 +503,7 @@ The configuration hierarchy is exactly this (from the spec):
 This hierarchy is enforced in code:
 - Other channels never read env vars for their configuration
 - Env vars are never the active source for any channel — they only influence the form's default display values
-- Configuration storage follows the host template (area files plus `secrets.yml` for credentials), written via the admin UI
+- Configuration storage follows the host template (area files plus `secrets.yml` for credentials declared in `SPEC.md`), written via the admin UI
 
 ---
 
@@ -565,7 +565,7 @@ Non-negotiable rules — must not be changed or removed:
 - All channels default to DISABLED; only SMTP auto-enables on successful test
 - SMTP env vars (SMTP_HOST, etc.) are initial form values only — never the active config source
 - No other channel reads environment variables for its configuration
-- Channel credentials follow the host template's secrets rules (`secrets.yml`) — never in code or committed files
+- Channel credentials follow the host template's secrets rules (`secrets.yml`, keys declared in `SPEC.md`) — never in code or committed files
 - Channel state machine is enforced — no channel activates without going through CONFIGURING and TESTING
 - Integrated help system is mandatory — [?] tooltips on every field, channel help.md for every channel
 - Configuration hierarchy: config files / Web UI (env vars only seed them on the first run, SMTP only) > auto-detection (SMTP only, in memory)

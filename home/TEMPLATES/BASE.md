@@ -415,7 +415,7 @@ The artifact embeds version, commit id, and build epoch. Version strings follow 
 - **Defense in depth** — layer authentication, authorization, input validation, output encoding, rate limiting independently
 - **Parameterized queries** — never interpolate user input into SQL, shell commands, or template strings
 - **Constant-time comparison** — for all credential/token comparison operations
-- **No hardcoded secrets** — credentials live in `secrets.yml` (mode `0600`, never committed); init-only environment variables seed it once on first run, then are ignored
+- **No hardcoded secrets** — credentials live in `secrets.yml` (mode `0600`, never committed), whose key list is closed: a project's SPEC.md declares any credential key it adds beyond that list; init-only environment variables seed it once on first run, then are ignored
 - **API tokens** — API credentials live in a single `tokens` table, hashed at rest, one prefix per holder, presented only as `Authorization: Bearer {token}`; the operator token is the built-in admin token kept in `secrets.yml`
 - **Database and cache connections** — connection strings arrive via the init-only `DATABASE_URL` / `CACHE_URL` variables; mechanics are in the shape template
 - **Internationalization** — all user-facing text is translated; no hardcoded strings

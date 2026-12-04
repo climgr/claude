@@ -51,9 +51,9 @@ The project's own `AI.md` (its project template) and `SPEC.md` win every conflic
 ### 1. Secure by Default
 **Principle**: All channels start disabled. Credentials are never exposed.
 - All notification channels disabled on installation (except SMTP on test success)
-- Settings live in `server.yml` / `yaml.d/` (`yaml.d/` area files are synced through the database in cluster mode; `server.yml` and `secrets.yml` are node-local); credentials live in `secrets.yml` (mode `0600`); the admin UI writes the owning area file
+- Settings live in `server.yml` / `yaml.d/` (`yaml.d/` area files are synced through the database in cluster mode; `server.yml` and `secrets.yml` are node-local); credentials follow the host template's secrets rules (see "Credentials" below); the admin UI writes the owning area file
 - All user-facing strings are translated; keys follow the `errors.*` / `notifications.*` pattern
-- Credentials kept only in `secrets.yml` (mode `0600`), never in `server.yml` or `yaml.d/`
+- Credentials (per the host template's secrets rules): never in `server.yml` or `yaml.d/`: the SMTP password lives in `secrets.yml` (mode `0600`); the host template's `secrets.yml` key list is closed (SMTP password, cache and database credentials, the contact webhooks and the like), so every credential key this feature adds (provider keys, channel tokens, webhook secrets) is declared in the project's `SPEC.md` first, then stored per the host's secrets rules: `secrets.yml`, `0600`, encrypted `enc:v1:`, never in `server.yml`, drop-ins, code or committed files
 - No sensitive data in logs
 - Automatic credential rotation support
 
@@ -527,7 +527,7 @@ Projects must choose who configures notifications:
 #### Model A: Admin-Only Configuration
 ```
 Location: Admin panel
-Access: System administrators only
+Access: the Server Admin only
 Scope: Global notification settings
 Channels: Shared credentials for all users
 
@@ -542,7 +542,7 @@ Example Flow:
 Location: User settings/profile
 Access: Each user configures own channels
 Scope: Personal notification preferences
-Channels: Individual credentials per user
+Channels: Individual credentials per user (user-owned rows kept in `users.db`, encrypted `enc:v1:`, never in `secrets.yml`; the table is declared in `SPEC.md`)
 
 Example Flow:
 1. User adds personal Telegram bot
@@ -1430,7 +1430,7 @@ Environment Variables:
   - Init-only: they seed the files on the first run and are ignored afterwards
   
 Storage:
-  - Save config to the owning area file when modified (credentials to `secrets.yml`)
+  - Save config to the owning area file when modified (credentials per the host template's secrets rules, declared in `SPEC.md`)
   - Encrypt sensitive values at rest
   - Don't write back to env vars
   - Clear separation of concerns

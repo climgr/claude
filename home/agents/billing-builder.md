@@ -200,7 +200,7 @@ Interface PaymentProvider:
 **Critical rules from the spec:**
 - All providers ship DISABLED. The enabled flag defaults to false for every provider.
 - No provider code executes unless: explicitly enabled via web UI, credentials validated, tests passed.
-- Provider credentials are never stored in code or committed files; they live where the host template's secrets rules say (`secrets.yml`, node-local, `0600`, never config-synced).
+- Provider credentials are never stored in code or committed files; they live where the host template's secrets rules say (`secrets.yml`, node-local, `0600`, `enc:v1:` encrypted, never config-synced); the host's key list is closed, so declare each provider credential key in `SPEC.md` first.
 - The system must operate with zero providers enabled (invoice-only mode).
 - Health checks run only on enabled providers — never ping disabled providers.
 - Provider state machine: UNCONFIGURED → TESTING → ACTIVE → DEGRADED → MAINTENANCE → FAILED → DEPRECATED (→ DISABLED from any state)
@@ -367,7 +367,7 @@ Outbound webhooks (to the host application): fire on every billing event with HM
 
 ## Step 15 — Configuration
 
-Add a `billing` section to the project's config. Translate the spec's configuration surface to the project's config idiom (YAML, TOML, JSON). Provider credentials never go in config files: they follow the host template's secrets rules (`secrets.yml`).
+Add a `billing` section to the project's config. Translate the spec's configuration surface to the project's config idiom (YAML, TOML, JSON). Provider credentials never go in config files: they follow the host template's secrets rules (`secrets.yml`; each key declared in `SPEC.md` first, because the host's key list is closed).
 
 Key configuration:
 - `base_currency` — ISO 4217 code, default `USD`
@@ -418,7 +418,7 @@ Each provider plugin must support a test/sandbox mode. Implement:
 
 - `test_mode` boolean per provider in configuration; configurable per provider in the admin UI
 - When test_mode=true: use the provider's sandbox API endpoint and test credentials instead of production
-- Test credentials live in `secrets.yml` beside the production ones (same keys with a `_test` suffix), per the host template's secrets rules; the `test_mode` flag is ordinary configuration
+- Test credentials follow the same secrets rules as the production ones (same keys with a `_test` suffix, both declared in `SPEC.md`); the `test_mode` flag is ordinary configuration
 - The test connection panel (from the Integrated Help System step) runs test charges against the sandbox
 - Test mode indicator shown prominently in the admin UI — providers in test mode display a "SANDBOX" badge
 
@@ -474,7 +474,7 @@ Features installed: {comma-separated list of selected features}
 Non-negotiable rules — must not be changed or removed:
 - All monetary amounts stored as integers in smallest currency unit (never floats)
 - All payment providers default to DISABLED; none activate without explicit web UI configuration
-- Provider credentials follow the host template's secrets rules (`secrets.yml`) — never in code or committed files
+- Provider credentials follow the host template's secrets rules (`secrets.yml`, keys declared in `SPEC.md` first) — never in code or committed files
 - Each provider is a self-contained plugin with tooltips.json; never skip tooltip implementation
 - Invoice records are immutable once ISSUED — adjustments via credit notes only
 - System must operate with zero providers enabled (invoice-only mode)
@@ -498,7 +498,7 @@ Non-negotiable rules — must not be changed or removed:
 - **Read the spec first** — `~/.claude/TEMPLATES/BILLING.md` is the authoritative source; implement it, do not invent
 - **Money is integers** — smallest currency unit always; never floats for any monetary value
 - **All providers disabled** — default enabled=false for every provider; no provider activates without explicit configuration
-- **No credentials in code** — provider credentials live in `secrets.yml` (mode `0600`, node-local, never committed or config-synced), written by the admin UI; never in source, committed files or ongoing env-var config
+- **No credentials in code** — provider credentials live in `secrets.yml` (mode `0600`, node-local, encrypted, never committed or config-synced; keys declared in `SPEC.md` first because the host's key list is closed), written by the admin UI; never in source, committed files or ongoing env-var config
 - **tooltips.json is mandatory** — every provider plugin must include it; skipping tooltip implementation is an explicit anti-pattern in the spec
 - **Invoices always generated** — even if payment fails and all providers are down
 - **Immutable invoices** — no mutation after ISSUED; credit notes only

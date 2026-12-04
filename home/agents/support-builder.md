@@ -137,7 +137,7 @@ Reply with numbers separated by spaces — e.g. "1 3" or "1 2 3 4 5"
 Dependencies: 1 required (the bot system comes with 1) · 2 required for 3 and 5 · 4 feeds 1's bot patterns · 6 requires 1 · 7 applies to all features installed
 ```
 
-Note: feature 1 itself is optional (the user may decline it), but **if feature 1 is selected, the bot system is included and cannot be excluded from it** — per the spec's Key Implementation Note #1, users must interact with the bot before creating a ticket while the bot is enabled (the default); only the admin Bot Configuration toggle can turn it off.
+Note: feature 1 itself is optional (the user may decline it), but **if feature 1 is selected, the bot system is included and cannot be excluded from it** — per the spec's Key Implementation Note #1, users must interact with the bot before creating a ticket; the bot is always on and has no off switch.
 
 Note: feature 2 itself is optional (the user may decline it), but **if feature 2 is selected, the support mode toggle is included and cannot be excluded from it** — per the spec's Key Implementation Note #2, agents cannot create tickets while in support mode, and this is not configurable once feature 2 is built.
 
@@ -301,7 +301,7 @@ The inactivity timer resets on any agent action (ticket reply, chat message, tic
 
 ## Step 9 — Bot automation system (mandatory)
 
-The bot is **mandatory** per the spec's Key Implementation Note #1: while the bot is enabled (the default), every ticket path goes through it and users must interact with the bot before creating a ticket; there is no per-user skip. The spec's admin Bot Configuration lets an administrator disable the bot entirely (and the Features list has an "Enable Bot Pre-screening" toggle, on by default); build that admin setting, default enabled, audited on change.
+The bot is **mandatory** per the spec's Key Implementation Note #1: it is always on, every ticket path goes through it, and users must interact with it before creating a ticket. There is no setting to disable it, no per-user skip and no feature toggle for it; do not build one.
 
 ### Bot constraints
 
@@ -341,7 +341,7 @@ Match confidence = 100%?
 
 **The bot NEVER saves a ticket.** It pre-fills the form and the user must click Submit. If the user closes the window during pre-fill, no ticket is saved.
 
-**The bot always tries up to 3 different solutions** (the admin-configurable maximum is 1-5, default 3; never escalates to the ticket form after a single rejected match) before escalating to ticket creation. Each response offers the matched knowledge base article, numbered solution steps and quick-action buttons where the project has them, and shows the confidence level.
+**The bot always tries up to 3 different solutions** (a fixed maximum of 3, not configurable; never escalates to the ticket form after a single rejected match) before escalating to ticket creation. Each response offers the matched knowledge base article, numbered solution steps and quick-action buttons where the project has them, and shows the confidence level.
 
 **Smart detection built in:** error codes (`ERR_*`, `ERROR *`, 3-5 digit codes), problematic URLs, timestamps, frequency words ("always", "sometimes"), urgency words ("urgent", "ASAP", "production down") that raise the ticket priority, and simple negative-keyword sentiment for escalation. The category is auto-detected as Technical, Account, Billing or General.
 
@@ -349,7 +349,7 @@ Match confidence = 100%?
 
 **The bot cannot:** change user accounts, access private user data, close or resolve tickets, save tickets, override user decisions, respond below 100% confidence, or call external APIs without configuration. **The bot must:** identify itself as a bot, show its confidence level, log every interaction, respect user choices, always offer an escape to human support, keep the conversation context and generate accurate ticket summaries.
 
-**Admin overrides (optional):** disable specific built-in patterns (never modify them), add organization-specific patterns, add escalation keywords, set category priorities, set the maximum attempts (1-5, default 3), the response timeout (default 5 seconds), business-hours-only, and toggle the bot. **Analytics (view-only):** resolution rate, average attempts, most common patterns, failed matches, satisfaction scores, time to resolution, category distribution and how often users override the bot's categorization.
+**Fixed behavior:** always on, a maximum of 3 attempts, a 5-second response timeout. **Admin overrides (optional):** disable specific built-in patterns (never modify them), add organization-specific patterns, add escalation keywords and set category priorities. **Analytics (view-only):** resolution rate, average attempts, most common patterns, failed matches, satisfaction scores, time to resolution, category distribution and how often users override the bot's categorization.
 
 ### Universal pattern categories (built-in)
 
@@ -554,7 +554,7 @@ Auto-suggest based on current chat/ticket content (match keywords to canned resp
 - **System canned responses** — manage system-wide and department-scoped responses
 - **Support reports** — ticket volume, agent performance, SLA compliance, first contact resolution, category breakdown, satisfaction scores
 - **Queue configuration** — max concurrent chats per agent, business hours, auto-assignment rules
-- **Configuration panel** — all settings via the web UI, which writes the owning config file (credentials to `secrets.yml`); no environment variable reading. Settings: system name, support email, time zone, language; feature toggles (bot pre-screening, live chat, guest tickets default off, file attachments, satisfaction surveys default off); limits (max ticket size 10,000 characters, max attachment 25 MB, 10 tickets per hour, chat timeout 15 minutes); business hours and holidays; email templates (preview, test send, revert to default); bot configuration
+- **Configuration panel** — all settings via the web UI, which writes the owning config file (credentials to `secrets.yml`); no environment variable reading. Settings: system name, support email, time zone, language; feature toggles (live chat, guest tickets default off, file attachments, satisfaction surveys default off); limits (max ticket size 10,000 characters, max attachment 25 MB, 10 tickets per hour, chat timeout 15 minutes); business hours and holidays; email templates (preview, test send, revert to default); bot patterns and escalation words (the bot itself has no toggle)
 - **Data retention (configurable)** — active tickets no limit, closed 2 years, deleted 30 days (soft delete), chat transcripts 1 year, audit logs 7 years, system logs 90 days, attachments: active tickets no limit, closed 1 year, orphaned 30 days
 
 ---
@@ -583,54 +583,59 @@ All user-facing text, including bot responses and email templates, is translated
 
 ---
 
-## Step 17 — API endpoints
+## Step 17 — Route inventory
 
-Follow the host template's route and token-scope conventions: every route is URL-scoped under `/api/{api_version}/...` and has a paired frontend route, admin routes live under `/api/{api_version}/server/{admin_path}/...`, and user routes under `/api/{api_version}/users/...`. In the host template `agent` is reserved for infrastructure agents, so support agents use the `staff` path segment. The paths below use `{v}` for `{api_version}`; adapt the prefixes to the host template's route table. No API endpoints expose bot pattern data.
+The spec defines no support routes, and the host template never enumerates project routes: the project's `IDEA.md` `### API routes` inventory (method, path, auth, purpose, request/response summary) defines every project-defined route, and a drift test compares it with the router and the generated OpenAPI document. So the routes you build must be recorded there (Step 20), and every route needs an `operationId`, a paired frontend route (the same path answers `Accept: application/json` under the API prefix), and the host template's token scope.
 
-### User-facing
+Follow the host template's route conventions: public routes (no token) under `/api/{api_version}/...`; authenticated user routes under `/api/{api_version}/users/...` (the `usr_` token scope); admin routes under `/api/{api_version}/server/{admin_path}/...` (the `adm_` scope, with the admin panel at `/server/{admin_path}/...`). Support agents are application users, not the host template's infrastructure agents (scope `agent`, `agents/*` routes), so use a `staff` path segment rather than `agent`. No route exposes bot pattern data. The tables below are the suggested inventory to adapt (`{v}` is `{api_version}`); the exact paths are the project's choice as long as `IDEA.md` records them.
+
+### Public (guests and bot; rate limited; anonymous submits carry the report-form antispam)
 
 ```
 POST /api/{v}/support/bot/start                   — start bot session
 POST /api/{v}/support/bot/{session_id}/message    — send message to bot
 POST /api/{v}/support/bot/{session_id}/escalate   — escalate to ticket; returns pre-fill data
-
-GET  /api/{v}/support/tickets                     — list own tickets
-POST /api/{v}/support/tickets                     — create ticket from bot pre-fill (Submit only)
-GET  /api/{v}/support/tickets/{id}                — ticket detail
-POST /api/{v}/support/tickets/{id}/messages       — add user reply
-POST /api/{v}/support/tickets/{id}/close          — user closes
-POST /api/{v}/support/tickets/{id}/reopen         — user reopens
-
+POST /api/{v}/support/tickets                     — guest ticket from bot pre-fill (Submit only; email verification)
 GET  /api/{v}/support/chat/availability           — availability status + wait estimate
-POST /api/{v}/support/chat/join                   — join queue
-GET  /api/{v}/support/chat/{session_id}           — real-time connection or poll
-POST /api/{v}/support/chat/{session_id}/message   — send message
-
-GET  /api/{v}/support/kb/articles                 — search/list published articles
+GET  /api/{v}/support/kb/articles                 — search/list published public articles
 GET  /api/{v}/support/kb/articles/{slug}          — get article
-POST /api/{v}/support/kb/articles/{id}/feedback   — helpful/not helpful
 ```
 
-### Support staff (support agents; require the SUPPORT_AGENT role + support mode active)
+### User (`usr_` token)
 
 ```
-GET  /api/{v}/support/staff/queue                         — open ticket queue
-POST /api/{v}/support/staff/tickets/{id}/claim            — claim ticket
-POST /api/{v}/support/staff/tickets/{id}/assign           — assign to another agent
-POST /api/{v}/support/staff/tickets/{id}/messages         — reply or internal note
-POST /api/{v}/support/staff/tickets/{id}/status           — change ticket status
-GET  /api/{v}/support/staff/canned-responses              — list (SYSTEM + dept + personal)
-POST /api/{v}/support/staff/support-mode/enter
-POST /api/{v}/support/staff/support-mode/exit
-GET  /api/{v}/support/staff/support-mode/status
-GET  /api/{v}/support/staff/chat/sessions                 — active chat sessions
-POST /api/{v}/support/staff/chat/{session_id}/accept
-POST /api/{v}/support/staff/chat/{session_id}/message
-POST /api/{v}/support/staff/chat/{session_id}/close
-POST /api/{v}/support/staff/chat/{session_id}/escalate
+GET  /api/{v}/users/support/tickets               — list own tickets
+POST /api/{v}/users/support/tickets               — create ticket from bot pre-fill (Submit only)
+GET  /api/{v}/users/support/tickets/{id}          — ticket detail
+POST /api/{v}/users/support/tickets/{id}/messages — add user reply
+POST /api/{v}/users/support/tickets/{id}/close    — user closes
+POST /api/{v}/users/support/tickets/{id}/reopen   — user reopens
+POST /api/{v}/users/support/chat/join             — join queue
+GET  /api/{v}/users/support/chat/{session_id}     — real-time connection or poll
+POST /api/{v}/users/support/chat/{session_id}/message — send message
+POST /api/{v}/users/support/kb/articles/{id}/feedback — helpful/not helpful
 ```
 
-### Admin (require SYSTEM_ADMINISTRATOR role; under `/api/{v}/server/{admin_path}/support/` with the host template's admin routes)
+### Support staff (a user with the SUPPORT_AGENT role and support mode active)
+
+```
+GET  /api/{v}/users/support/staff/queue                  — open ticket queue
+POST /api/{v}/users/support/staff/tickets/{id}/claim     — claim ticket
+POST /api/{v}/users/support/staff/tickets/{id}/assign    — assign to another agent
+POST /api/{v}/users/support/staff/tickets/{id}/messages  — reply or internal note
+POST /api/{v}/users/support/staff/tickets/{id}/status    — change ticket status
+GET  /api/{v}/users/support/staff/canned-responses       — list (SYSTEM + dept + personal)
+POST /api/{v}/users/support/staff/support-mode/enter
+POST /api/{v}/users/support/staff/support-mode/exit
+GET  /api/{v}/users/support/staff/support-mode/status
+GET  /api/{v}/users/support/staff/chat/sessions          — active chat sessions
+POST /api/{v}/users/support/staff/chat/{session_id}/accept
+POST /api/{v}/users/support/staff/chat/{session_id}/message
+POST /api/{v}/users/support/staff/chat/{session_id}/close
+POST /api/{v}/users/support/staff/chat/{session_id}/escalate
+```
+
+### Admin (the host template's Server Admin, `adm_` token)
 
 ```
 CRUD /api/{v}/server/{admin_path}/support/categories
@@ -642,6 +647,8 @@ GET /api/{v}/server/{admin_path}/support/reports/{type}
 GET/PUT /api/{v}/server/{admin_path}/support/configuration
 GET/POST/PUT /api/{v}/server/{admin_path}/support/agents
 ```
+
+Registered users and the support roles exist only when the project's `SPEC.md` activates the host template's optional multi-user part; check that before building the user and staff routes, and stop to ask when it is not active.
 
 ---
 
@@ -688,7 +695,7 @@ Write tests covering:
 
 After all code is written and tests pass, update project documentation.
 
-**IDEA.md** — append to `## Constraints and non-negotiables`:
+**IDEA.md** — add every route from Step 17 that you built to the `### API routes` inventory (method, path, auth, purpose, request/response summary), then append to `## Constraints and non-negotiables`:
 
 ```
 ### Support (built by support-builder)
@@ -696,7 +703,7 @@ After all code is written and tests pass, update project documentation.
 Features installed: {comma-separated list of selected features}
 
 Non-negotiable rules — must not be changed or removed:
-- Bot pre-screening is mandatory while the bot is enabled (default) — users cannot create tickets without going through the bot first; only an admin setting can disable it
+- Bot pre-screening is mandatory and always on — users cannot create tickets without going through the bot first; there is no setting to disable it
 - Bot is purely deterministic (regex/string matching only); NO AI/ML inference in production
 - Bot pattern data is static, compiled/embedded — has NO API endpoints, never accessible via URL
 - Bot patterns are generated at BUILD TIME by scanning the project source — never at runtime
@@ -732,7 +739,7 @@ Support deployment checklist:
 ## Rules
 
 - **Read the spec first** — `~/.claude/TEMPLATES/SUPPORT.md` is the authoritative source; implement it, do not invent
-- **Bot is mandatory whenever ticketing (feature 1) is built** — users must interact with the bot before creating any ticket while the bot is enabled (default); no per-user skip; only the admin Bot Configuration toggle can disable it
+- **Bot is mandatory whenever ticketing (feature 1) is built** — users must interact with the bot before creating any ticket; it is always on, with no per-user skip and no setting that disables it
 - **Deterministic bot only** — no AI/ML inference in production; pattern matching is regex/string only; bot patterns generated at BUILD TIME only
 - **Bot has no API endpoints** — bot pattern data is not accessible via any URL or route
 - **Bot never saves** — the bot pre-fills the ticket form but the user must click Submit; no auto-save of tickets

@@ -31,7 +31,7 @@ This is a feature template: the billing domain specification (plans, subscriptio
 ### Precedence
 The project's own `AI.md` (its project template) and `SPEC.md` win every conflict. This file never redefines what the host template already owns: configuration and `secrets.yml` handling, database and migration rules, API conventions, authentication and roles, i18n, notifications delivery, UI and theming, logging and audit, testing, CI/CD and release. Where this file and the host template overlap, follow the host template and do not copy its text here, so there is one place to maintain each rule.
 
-Billing is the project owner's product feature, defined by `IDEA.md` and contracted in `SPEC.md`; the claudemgr project templates (`SERVER.md`, `API.md`, `HYBRID.md`) have no billing contract of their own. Their "Free & open source" and "No artificial limits" rules bar the template itself from paid tiers, an enterprise edition and monetization quotas on its own features, so a billing feature built from this file never gates a template feature and never turns a rate limit into a usage limit. It never loosens a baseline rule (security, authentication, database, API, configuration, audit, i18n); a baseline rule it cannot meet is a `SPEC.md` exception.
+Billing is the project owner's product feature, defined by `IDEA.md` and contracted in `SPEC.md`; the claudemgr project templates (`SERVER.md`, `API.md`, `HYBRID.md`) have no billing contract of their own. Their "Free & open source" and "No artificial limits" rules bar the template itself from paid tiers, an enterprise edition and monetization quotas on its own features, so a billing feature built from this file never gates a template feature and never turns a rate limit into a usage limit. It never loosens a baseline rule (security, authentication, database, API, configuration, audit, i18n); a baseline rule it cannot meet is a `SPEC.md` exception. The billing roles (Account Owner, Billing Administrator, Billing Viewer, Finance Auditor) are permissions inside the host template's user and organization model, never a parallel account system, and exist only when the project's `SPEC.md` activates the optional multi-user and organization parts; "administrator" access means the host's Server Admin. Billing routes are not defined here: the project's `IDEA.md` `### API routes` inventory defines them under the host's route conventions (user routes under `/api/{api_version}/users/...`, admin routes under `/api/{api_version}/server/{admin_path}/...`).
 
 ### What This Specification Defines
 - Billing state machines and transitions
@@ -2033,7 +2033,7 @@ No provider code runs unless:
 
 #### Configuration Storage
 ```
-Provider configurations stored per the host template's secrets rules (credentials in `secrets.yml`; shared secrets reach other nodes by the host's join and rotation, never by config sync):
+Provider configurations stored per the host template's secrets rules (the host's `secrets.yml` key list is closed, so each provider credential key is declared in the project's `SPEC.md` first, then kept in `secrets.yml`, `0600`, encrypted `enc:v1:`, never in `server.yml`, drop-ins, code or committed files; shared secrets reach other nodes by the host's join and rotation, never by config sync):
   - Never in code or committed files
   - Written by the admin UI
   - Audited on every change
@@ -2124,7 +2124,7 @@ BILLING-012: All providers failed
 ## 📝 Critical Implementation Notes
 
 1. **All Payment Providers Disabled by Default**: System ships with the full provider catalog, ALL disabled
-2. **Credentials Follow the Host Template**: Provider credentials NEVER in code or committed files; the admin UI writes them where the host template's secrets rules say (`secrets.yml`)
+2. **Credentials Follow the Host Template**: Provider credentials NEVER in code or committed files; the admin UI writes them where the host template's secrets rules say; the host's `secrets.yml` key list is closed, so each provider credential key is declared in `SPEC.md` first
 3. **Integrated Help Required**: All provider setup instructions must be in-UI with tooltips
 4. **Never Store Sensitive Payment Data**: Always use tokenization
 5. **Always Generate Invoices**: Even if payment fails or all providers are down

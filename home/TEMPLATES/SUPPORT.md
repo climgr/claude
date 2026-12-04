@@ -27,6 +27,8 @@ This is a feature template: the support domain specification (ticket lifecycle, 
 ### Precedence
 The project's own `AI.md` (its project template) and `SPEC.md` win every conflict. This file never redefines what the host template already owns: configuration and `secrets.yml` handling, database and migration rules, API conventions, authentication and roles, i18n, UI and theming, logging and audit storage, testing, CI/CD and release. Where this file and the host template overlap, follow the host template and do not copy its text here, so there is one place to maintain each rule.
 
+**Host template mapping.** "System Administrator" in this file is the host template's Server Admin (the admin account and admin panel). Registered users and every role other than the Server Admin exist only when the project's `SPEC.md` activates the template's optional multi-user part (an `IDEA.md` description alone does not); without it only guests and the Server Admin exist. Support agents are application users acting in support mode and are unrelated to the host template's infrastructure agents (scope `agent`, `agents/*` routes). This file defines no routes: the project's `IDEA.md` `### API routes` inventory (method, path, auth, purpose) defines every support route, following the host template's route conventions: public routes under `/api/{api_version}/...`, user routes under `/api/{api_version}/users/...`, admin routes under `/api/{api_version}/server/{admin_path}/...`, and a paired frontend route for each.
+
 ### What This Specification Defines
 - Ticket states, transitions and data structures
 - Support roles, agent mode and availability
@@ -71,7 +73,7 @@ The project's own `AI.md` (its project template) and `SPEC.md` win every conflic
 **Principle**: System configuration happens through web interfaces; no code editing is required.
 - Admin configuration panel for system settings
 - Agent configuration panel for personal settings
-- The admin UI writes the owning config file; credentials are stored in `secrets.yml` (mode `0600`, never committed)
+- The admin UI writes the owning config file; any credential follows the host template's secrets rules (never committed; a new credential key is declared in `SPEC.md`)
 - All user-facing strings are translated; keys follow the `errors.*` / `notifications.*` pattern
 - All settings have sensible defaults
 - Configuration changes take effect immediately (no restart required)
@@ -141,7 +143,7 @@ The project's own `AI.md` (its project template) and `SPEC.md` win every conflic
 - Configure system settings via web UI
 - Manage support agent accounts
 - Customize email templates and notifications
-- Configure bot settings (enable/disable, custom patterns)
+- Configure bot patterns and escalation words (the bot itself is always on)
 - Access system logs and audit trails
 - Manage knowledge base structure
 - Set rate limits and security policies
@@ -565,13 +567,12 @@ While the system works out-of-the-box with built-in patterns (and project patter
 - **Add** organization-specific patterns for unique features
 - **Set** category priorities
 - **Configure** escalation keywords for their industry
-- **Toggle** bot on/off entirely
 
 **Admin UI Simplified**:
 ```
 Bot Configuration
 ━━━━━━━━━━━━━━━━
-Status: [● Enabled ○ Disabled]
+Status: Always on (not configurable)
 
 Built-in Patterns: ✓ Active (Recommended)
 
@@ -1120,7 +1121,6 @@ General
 └── Language: [English ▼]
 
 Features
-├── ☑ Enable Bot Pre-screening
 ├── ☑ Enable Live Chat
 ├── ☐ Enable Guest Tickets
 ├── ☑ Enable File Attachments
@@ -1148,11 +1148,11 @@ Business Hours
 #### Bot Configuration (Admin Only)
 **Minimal Configuration Required** - Works out-of-the-box with built-in patterns
 
-**Simple Toggle Settings**:
-- Enable/Disable bot entirely
-- Maximum attempts before ticket (1-5, default: 3)
-- Response timeout (default: 5 seconds)
-- Business hours only (optional)
+**Fixed behavior (not configurable)**:
+- The bot is always on: it cannot be disabled, skipped or bypassed
+- Maximum 3 solution attempts before the ticket form
+- Response timeout 5 seconds
+- Available whenever the support system is
 
 **Optional Customization**:
 - Add organization-specific patterns
@@ -1305,10 +1305,10 @@ Schemas, migrations, performance targets, testing and deployment follow the host
 
 ## 📝 Key Implementation Notes
 
-1. **Bot is Mandatory**: Users must interact with the bot before creating tickets
+1. **Bot is Mandatory**: Users must interact with the bot before creating tickets; it is always on, with no setting to disable it
 2. **Support Mode is Required**: Agents cannot create tickets while in support mode
 3. **No AI in Production**: All pattern matching is deterministic logic
-4. **Configuration Through the Admin UI**: the UI writes the owning config file; credentials live in `secrets.yml` (0600)
+4. **Configuration Through the Admin UI**: the UI writes the owning config file; any credential follows the host template's secrets rules
 5. **Patterns are Pre-generated**: Either built-in or generated at build time
 6. **Agent Names are Personalized**: Never show role hierarchy to users
 7. **Everything is Audited**: All actions are logged for compliance
