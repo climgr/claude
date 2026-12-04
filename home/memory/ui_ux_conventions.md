@@ -417,7 +417,7 @@ Use the full CSS variable block from the **Design Token System** section above �
 
 - **Never bare `100vh`** — use `min-height: 100dvh` (or `height: 100dvh`) so mobile browser bars do not clip content; add `env(safe-area-inset-*)` padding on anything touching a screen edge (drawer, toast, banner, bottom actions)
 - **No-JS hamburger/drawer** — a checkbox (`.nav-checkbox`) toggles the drawer; hamburger below 768px, inline links from 768px; drawer `height: 100dvh; width: min(280px, 85vw)`; the scrim `<label>` closes it; while open, `body:has(.nav-checkbox:checked) { overflow: hidden }`; JavaScript (overflow detection, Esc, focus handling) is an enhancement only
-- **Single accent** — one brand color `web.ui.accent` (`#RRGGBB`) in `{config_dir}/yaml.d/branding.yml` drives the primary interactive color (the template names it `--color-primary`; this file's `--accent` family is the equivalent token set)
+- **Single accent** — one brand color `web.ui.accent` (`#RRGGBB`) in `server.yml` or a `server.d/` drop-in under `{config_dir}` drives the primary interactive color (the template names it `--color-primary`; this file's `--accent` family is the equivalent token set)
 - **Cookie-consent banner** — non-essential cookies and tracking are opt-in only: nothing non-essential runs until the visitor accepts; there is no opt-out mode
 
 ---

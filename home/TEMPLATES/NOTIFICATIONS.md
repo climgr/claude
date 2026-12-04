@@ -51,9 +51,9 @@ The project's own `AI.md` (its project template) and `SPEC.md` win every conflic
 ### 1. Secure by Default
 **Principle**: All channels start disabled. Credentials are never exposed.
 - All notification channels disabled on installation (except SMTP on test success)
-- Settings live in `server.yml` / `yaml.d/` (`yaml.d/` area files are synced through the database in cluster mode; `server.yml` and `secrets.yml` are node-local); credentials follow the host template's secrets rules (see "Credentials" below); the admin UI writes the owning area file
+- Settings live in `server.yml` / `server.d/` (in cluster mode shared keys come from the database through the generated `server.d/cluster.yml`; `secrets.yml` is node-local); credentials follow the host template's secrets rules (see "Credentials" below); the admin UI writes the owning area file
 - All user-facing strings are translated; keys follow the `errors.*` / `notifications.*` pattern
-- Credentials (per the host template's secrets rules): never in `server.yml` or `yaml.d/`: the SMTP password lives in `secrets.yml` (mode `0600`); the host template's `secrets.yml` key list is closed (SMTP password, cache and database credentials, the contact webhooks and the like), so every credential key this feature adds (provider keys, channel tokens, webhook secrets) is declared in the project's `SPEC.md` first, then stored per the host's secrets rules: `secrets.yml`, `0600`, encrypted `enc:v1:`, never in `server.yml`, drop-ins, code or committed files
+- Credentials (per the host template's secrets rules): never in `server.yml` or `server.d/`: the SMTP password lives in `secrets.yml` (mode `0600`); the host template's `secrets.yml` key list is closed (SMTP password, cache and database credentials, the contact webhooks and the like), so every credential key this feature adds (provider keys, channel tokens, webhook secrets) is declared in the project's `SPEC.md` first, then stored per the host's secrets rules: `secrets.yml`, `0600`, encrypted `enc:v1:`, never in `server.yml`, drop-ins, code or committed files
 - No sensitive data in logs
 - Automatic credential rotation support
 
@@ -388,7 +388,7 @@ MAINTENANCE: Temporarily offline
 
 SMTP can be configured through these methods:
 
-1. **Configuration Files** (`server.yml` / `yaml.d/`, credentials in `secrets.yml`; the admin UI writes the owning area file) under `server.notifications.email.smtp.*` and `server.notifications.email.from.*`
+1. **Configuration Files** (`server.yml` / `server.d/`, credentials in `secrets.yml`; the admin UI writes the file that supplies the key) under `server.notifications.email.smtp.*` and `server.notifications.email.from.*`
 2. **Init-only Environment Variables** (`SMTP_*`; seed the files once on first run, then are ignored)
 3. **Auto-Detection** (local server detection; the detected `host:port` is held in memory for the process and never written to a configuration file)
 
@@ -410,7 +410,7 @@ SMTP_FROM_EMAIL=noreply@example.com
 **Environment Variable Behavior** (follows the host template's init-only rule):
 - On the first run `SMTP_*` seed the keys: `SMTP_PASSWORD` into `secrets.yml`, the rest into `server.yml`; afterwards they are ignored. SMTP is changed later in the admin UI or the files
 - Defaults: port `587`, TLS `auto`, from-name the app title, from-email `no-reply@{fqdn}`
-- The admin UI writes the owning area file (`server.yml` / `yaml.d/`), with credentials in `secrets.yml`
+- The admin UI writes the file that supplies the key (`server.yml` / `server.d/`), with credentials in `secrets.yml`
 - Useful for containerized deployments and infrastructure-as-code
 
 #### Auto-Detection Sequence
@@ -441,7 +441,7 @@ The first successful SMTP handshake (EHLO) wins:
 
 #### Configuration Priority
 ```
-1. Configuration files (server.yml / yaml.d/, secrets.yml) - persistent; seeded once by init-only SMTP_* variables
+1. Configuration files (server.yml / server.d/, secrets.yml) - persistent; seeded once by init-only SMTP_* variables
 2. Auto-detection (if no host is configured) - tests and keeps the result in memory only
 ```
 
@@ -1405,7 +1405,7 @@ DON'T:
 ```javascript
 // Example SMTP configuration loader
 function loadSMTPConfig() {
-  // 1. Merge configuration files (server.yml, yaml.d/, secrets.yml); on the first run only,
+  // 1. Merge configuration files (server.yml, server.d/, secrets.yml); on the first run only,
   //    SMTP_* variables seed missing keys (password into secrets.yml) and are ignored afterwards
   const fileConfig = config.get('server.notifications.email.smtp');
 
@@ -1544,6 +1544,6 @@ NOTIF-010: TTL expired
 
 *This specification is designed to be completely implementation-agnostic and can be adapted to any technology stack, messaging requirements, or deployment environment. The notification system should integrate with your existing application while maintaining clear boundaries and separation of concerns.*
 
-*Feature template: the project's own `AI.md` and `SPEC.md` win every conflict. All notification channels are available but disabled by default (except SMTP which auto-enables on successful test). Configuration lives in `server.yml` / `yaml.d/` / `secrets.yml`, written by the admin UI with integrated help and tooltips. SMTP uniquely supports init-only `SMTP_*` environment variables (SMTP_HOST, SMTP_PORT, etc.) that seed the files on the first run and are ignored afterwards. No external documentation is required for channel setup.*
+*Feature template: the project's own `AI.md` and `SPEC.md` win every conflict. All notification channels are available but disabled by default (except SMTP which auto-enables on successful test). Configuration lives in `server.yml` / `server.d/` / `secrets.yml`, written by the admin UI with integrated help and tooltips. SMTP uniquely supports init-only `SMTP_*` environment variables (SMTP_HOST, SMTP_PORT, etc.) that seed the files on the first run and are ignored afterwards. No external documentation is required for channel setup.*
 
 *AI tools can assist in development but are not required for production operation. The core notification logic is deterministic and does not require any machine learning or AI to function.*

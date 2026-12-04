@@ -483,7 +483,6 @@ services:
     environment:
       PORT: 80
       TZ: ${TZ:-America/New_York}
-      CONTAINER_NAME: {name}-app
       HOSTNAME: ${BASE_HOST_NAME:-$HOSTNAME}
       CACHE_URL: valkey://{name}-cache:6379
     volumes:

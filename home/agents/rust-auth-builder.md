@@ -4125,24 +4125,23 @@ Admin routes use `require_admin`. User routes use `require_user` or `require_tok
 
 ## Step 12 — Config
 
-Extend the project's config struct (`src/config/mod.rs`) and YAML, using `serde::Deserialize` to match the project's existing config-loading pattern. The project's YAML is split across `server.yml` and `yaml.d/*.yml` (SERVER.md PART 12): auth settings do NOT go in `server.yml`.
+Extend the project's config struct (`src/config/mod.rs`) and YAML, using `serde::Deserialize` to match the project's existing config-loading pattern. Config layers follow SERVER.md PART 5 ("Configuration Files"): defaults, `server.yml`, `server.d/*` drop-ins (byte-wise order), `secrets.yml`, every-start environment, flags. There are no area files. A changed setting is written back to the file that supplies the key; in cluster mode shared keys come from the database through the generated `server.d/cluster.yml`.
 
-- `yaml.d/accounts.yml` holds `server.admin`, `server.users`, `server.orgs`, `server.session`, `server.auth` and `server.admin_path` (default `administration`; `admin` is reserved).
-- `yaml.d/security.yml` holds `server.tokens` and the rate-limit overrides (`server.rate_limit`, keyed by the Step 7 endpoint names).
-- `server.yml` keeps only this node's settings (port, address, fqdn, mode, api_version, ...); it gets no auth keys.
+- `server.admin`, `server.users`, `server.orgs`, `server.session`, `server.auth` and `server.admin_path` (default `administration`; `admin` is reserved) live under `server:` in `server.yml` (or an operator-owned `server.d/` drop-in).
+- `server.tokens` and the rate-limit overrides (`server.rate_limit`, keyed by the Step 7 endpoint names) live in the same layers.
 
-`AuthConfig` is therefore assembled by the config loader from those files, not read from one node (the code in Steps 8 and 14 reads it as `cfg.server.auth.{admin,users,tokens}`):
+`AuthConfig` is assembled by the config loader from the merged layers (the code in Steps 8 and 14 reads it as `cfg.server.auth.{admin,users,tokens}`):
 
 ```rust
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
-    // server.admin (yaml.d/accounts.yml)
+    // server.admin (server.yml)
     pub admin: AdminAuthConfig,
-    // server.users (yaml.d/accounts.yml)
+    // server.users (server.yml)
     pub users: UsersAuthConfig,
-    // server.tokens (yaml.d/security.yml)
+    // server.tokens (server.yml)
     pub tokens: TokensAuthConfig,
 }
 
@@ -4190,7 +4189,7 @@ pub struct TokensAuthConfig {
 ```
 
 ```yaml
-# yaml.d/accounts.yml
+# server.yml (auth keys)
 server:
   admin_path: administration
   admin:
@@ -4210,7 +4209,7 @@ server:
 ```
 
 ```yaml
-# yaml.d/security.yml
+# server.yml (token and rate-limit keys)
 server:
   tokens:
     default_expiry: 0

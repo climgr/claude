@@ -579,7 +579,7 @@ __help() {
   __help_line "--help"       "Show this help message and exit"
   __help_line "--version"    "Show version and exit"
   __help_line "--debug"      "Enable debug output"
-  __help_line "--color auto" "Control color output (auto|yes|no)"
+  __help_line "--color auto" "Control color output (auto|on|off)"
   __help_section "Commands"
   __help_line "init"       "Initialize a new project"
   __help_line "build"      "Build the project"
@@ -731,7 +731,7 @@ fi
 
 `--color no` sets the same state as `NO_COLOR` being present. Both must be checked; either disables color and emojis in output.
 
-All scripts and compiled binaries use `--color auto|yes|no`. `--no-color` is not a valid flag anywhere — `--color no` covers it and is unambiguous.
+All scripts and compiled binaries use `--color auto|on|off` (any truthy/falsey value such as `yes`/`no` is accepted). `--no-color` is not a valid flag anywhere — `--color off` covers it and is unambiguous.
 
 ### Argument parsing — use the shell's native builtin parser
 

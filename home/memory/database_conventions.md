@@ -213,7 +213,7 @@ Fixes `database is locked` (`SQLITE_BUSY`). Applies to every SQLite file the app
 
 The database and cache each accept ONE full URL: `server.database.url` and `server.cache.url`.
 
-- `DATABASE_URL`, `CACHE_URL` and `DATABASE_DRIVER` are first-run (init-only) seeds and are ignored afterwards
+- `DATABASE_URL`, `CACHE_URL`, the separate `DB_*` / `CACHE_*` variables (`DB_TYPE` replaces the deprecated `DATABASE_DRIVER`) are first-run (init-only) seeds and are ignored afterwards; the URL wins over the separate variables
 - The URL scheme picks the driver: `sqlite` (file path) or `libsql`/`turso` (remote) for API and HYBRID projects (single-instance scope: no PostgreSQL, MySQL or MongoDB); SERVER projects add the remote SQL drivers their template lists; cache: `valkey`/`redis`
 - TLS is on only when the URL asks for it, then enabled automatically; the certificate is NOT verified by default (verification is opt-in)
 - Passwords are accepted as typed — the user does not encode them
@@ -226,7 +226,7 @@ The database and cache each accept ONE full URL: `server.database.url` and `serv
 
 ## Config Files
 
-`secrets.yml` (mode `0600`) holds credentials; `server.yml` and `yaml.d/` are node config. Merge order: defaults, `server.yml`, `yaml.d/` drop-ins in byte-wise filename order, `secrets.yml`; CLI flags and environment variables rank above all of them.
+`secrets.yml` (mode `0600`) holds credentials; `server.yml` and `server.d/` are config. Merge order: defaults, `server.yml`, `server.d/` drop-ins in byte-wise filename order, `secrets.yml`, every-start environment variables, CLI flags.
 
 ---
 

@@ -355,7 +355,7 @@ The default listen address is `[::]` (dual-stack), falling back to `0.0.0.0` on 
 
 systemd unit hardening rules (`ProtectSystem=true`, `/etc` stays writable) live in the shape template.
 
-Config canon: `server.yml` (node-local), `yaml.d/*.yml` drop-ins and `secrets.yml`, all `0600`, with `yaml.d/` itself `0700`; merge order is defaults, `server.yml`, `yaml.d` in byte-wise filename order, then `secrets.yml`, with CLI flags and environment variables above all. Private-path permissions are enforced before config is read.
+Config canon: `server.yml` (the base), `server.d/*.yml` drop-ins that override it and `secrets.yml`, all `0600`, with `server.d/` itself `0700`; merge order is defaults, `server.yml`, `server.d/` in byte-wise filename order, then `secrets.yml`, every-start environment variables, then CLI flags. A missing, null, empty or invalid value falls through to the next lower layer; a change is written to the file that supplies the key. Private-path permissions are enforced before config is read.
 
 ---
 
@@ -417,7 +417,7 @@ The artifact embeds version, commit id, and build epoch. Version strings follow 
 - **Constant-time comparison** — for all credential/token comparison operations
 - **No hardcoded secrets** — credentials live in `secrets.yml` (mode `0600`, never committed), whose key list is closed: a project's SPEC.md declares any credential key it adds beyond that list; init-only environment variables seed it once on first run, then are ignored
 - **API tokens** — API credentials live in a single `tokens` table, hashed at rest, one prefix per holder, presented only as `Authorization: Bearer {token}`; the operator token is the built-in admin token kept in `secrets.yml`
-- **Database and cache connections** — connection strings arrive via the init-only `DATABASE_URL` / `CACHE_URL` variables; mechanics are in the shape template
+- **Database and cache connections** — connection settings arrive via the init-only `DATABASE_URL` / `CACHE_URL` variables, or the separate `DB_*` / `CACHE_*` ones (the URL wins); mechanics are in the shape template
 - **Internationalization** — all user-facing text is translated; no hardcoded strings
 - **Health** — expose `healthz` with fixed output; suppress successful health requests from request logs
 - **Web surfaces** — the contact/report form and security disclosure follow the shape template

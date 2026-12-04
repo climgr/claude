@@ -136,7 +136,7 @@ Applies to: non-interactive command-line tools invoked once per task.
 - **Exit codes** — POSIX (0 success, 1 general error, 2 misuse) + sysexits 64–78 + signal 128+N. Never invent codes outside this range.
 - **`--help` / `-h`** → print help and exit `0` — never require privileges.
 - **`--version` / `-v`** → print version and exit `0` — never require privileges.
-- **`--color auto|yes|no`** and **`NO_COLOR`** — always honor both; see language-specific conventions.
+- **`--color auto|on|off` (any truthy/falsey value is accepted)** and **`NO_COLOR`** — always honor both; see language-specific conventions.
 - **Machine-readable output** — provide `--json` or `--output json` for any output that downstream scripts might consume. When `--json` is active, the exit code semantics are unchanged — errors still exit non-zero; the JSON body carries error detail in a `{"error": "..."}` field.
 - **Idempotent when possible** — running twice should be safe; document when it is not.
 

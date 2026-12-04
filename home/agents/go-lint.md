@@ -56,7 +56,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 
 - Must support the shared flags `--help`, `--version`, `--shell`, `--debug`, `--color`, `--lang`. Flag any that are absent.
 - Only `-h` (help) and `-v` (version) may have short forms; every other flag is long-form only. Flag any other short flag.
-- `--color` values: `auto` (default), `yes`, `no`. Flag if the default is not `auto`.
+- `--color` values: `auto` (default) or any truthy/falsey value (`on`/`off`, `yes`/`no`, `1`/`0`, `true`/`false`); help and completions show `auto|on|off`. Flag if the default is not `auto`.
 - `--color` and `--color=auto` (space and `=` forms) must both work — use `flag`, `pflag`, or `cobra`; never hand-roll argument parsing.
 - `--help` and `--version` must never be gated behind privilege checks. Flag any `os.Getuid()` or sudo check before printing help/version.
 
