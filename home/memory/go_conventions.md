@@ -66,8 +66,8 @@ RELDIR    = $(PROJECT_TMP_DIR)/go/release
 GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 
-# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
-DOCKER_MEM  ?= 6g
+# 8g, not 4g or 6g: a full test run is killed (exit 137) at 4g, and 6g left no headroom beside the Go vulnerability scan (it peaks near 8 GiB unbounded)
+DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
@@ -95,7 +95,7 @@ GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 | `build` | Debug binaries (symbols kept, no optimization) for all 8 platforms into `$PROJECT_TMP_DIR/go/bin/` (outside the checkout); tidy, download and every platform run in ONE container (one `sh -c` loop, never a container per platform) |
 | `release` | Production binaries for all 8 platforms (stripped, optimized), source archive and checksums into `$PROJECT_TMP_DIR/go/release/` (outside the checkout); builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable `v{version}` tag, the beta and devel releases and all publishing are CI/CD's job |
 | `docker` | Builds the host platform only via `docker buildx build --load` (no push, no multi-arch: multi-arch publishing is CI/CD's job) |
-| `test` | Runs lints, `go vet ./...`, `govulncheck ./...`, the CSS lint test, then `TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"` inside Docker; the total comes from `go tool covdata textfmt` then `go tool cover -func` (never `-coverprofile`), gate at 60% |
+| `test` | Runs lints, `go vet ./...`, `govulncheck ./...` (with `GOMEMLIMIT=4GiB`, a soft heap limit), the CSS lint test, then `TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"` inside Docker; the total comes from `go tool covdata textfmt` then `go tool cover -func` (never `-coverprofile`), gate at 60% |
 | `clean` | Removes `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` only |
 | `help` | Lists the targets; the default goal; builds nothing |
 
@@ -197,7 +197,7 @@ build:
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
 	$(GO_DOCKER) go vet ./...
-	$(GO_DOCKER) govulncheck ./...
+	$(GO_DOCKER) env GOMEMLIMIT=4GiB govulncheck ./...
 	$(GO_DOCKER) go test -v -cover ./...
 ```
 

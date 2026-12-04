@@ -127,8 +127,8 @@ All build-time tool invocations run inside Docker — language files define the 
 # ?= honors host env var override
 CACHE_DIR ?= $(HOME)/.cache/{lang}
 # resource limits, overridable
-# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
-DOCKER_MEM  ?= 6g
+# 8g, not 4g or 6g: a full test run is killed (exit 137) at 4g, and 6g left no headroom beside the Go vulnerability scan (it peaks near 8 GiB unbounded)
+DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 # CPU weight under contention (Docker default 1024): a build never starves the host's other work
 DOCKER_CPU_SHARES ?= 256

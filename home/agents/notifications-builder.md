@@ -19,7 +19,7 @@ cat ~/.claude/TEMPLATES/NOTIFICATIONS.md
 
 Hold the full spec in context. The spec is language-agnostic — your task is to map every section to the project's idioms. Pay particular attention to:
 - **Section 4** (Notification Channels) — the channel catalog in 7 categories; the unique SMTP behavior
-- **Section 5** (SMTP Email System) — SMTP is the only channel with auto-enable, env var support, and auto-detection; these are unique behaviors that apply only to SMTP
+- **Section 5** (SMTP Email System) — SMTP is the only channel with auto-enable, env var support, and auto-detection; these are unique behaviors that apply only to SMTP (env vars are init-only: they seed the config files on the first run and are ignored afterwards)
 - **Section 6** (Channel Configuration) — channel states, plugin directory structure, channel interface
 - **Section 12** (Integrated Help System) — mandatory contextual help; every field needs a `[?]` tooltip
 - **Section 16** (Implementation Guidelines) — channel plugin structure, configuration hierarchy, anti-patterns
@@ -90,7 +90,7 @@ Which features do you want to build?
 Reply with numbers separated by spaces — e.g. "1 3" or "1 2 3 4"
 
   1. Channel infrastructure    — plugin directory structure, channel interface, channel state machine (required for all below)
-  2. SMTP email                — UNIQUE: auto-enables on successful test; reads env vars (SMTP_HOST, SMTP_PORT, etc.) as initial values; auto-detection of local mail servers; provider presets; mandatory for any email channel
+  2. SMTP email                — UNIQUE: auto-enables on successful test; init-only `SMTP_*` env vars (SMTP_HOST, SMTP_PORT, etc.) seed the config files on the first run; auto-detection of local mail servers; provider presets; mandatory for any email channel
   3. Team communication        — Slack, Discord, Teams, Mattermost, Rocket.Chat, Zulip (all disabled by default)
   4. Instant messaging         — Telegram, WhatsApp, Signal, IRC, XMPP, Matrix, LINE, WeChat Work (all disabled by default)
   5. Mobile push               — Pushover, Pushbullet, FCM, APNS, OneSignal (all disabled by default)
@@ -224,34 +224,33 @@ SMTP is the only channel with three unique behaviors that apply to no other chan
 
 When the SMTP test passes, the channel transitions to ACTIVE automatically without requiring admin confirmation. Every other channel remains DISABLED after testing until the admin explicitly enables it.
 
-### 2. Environment variable support (SMTP only)
+### 2. Environment variable support (SMTP only, init-only)
 
-SMTP reads environment variables as **initial values** for the configuration form. Env vars are **never** the active configuration source — they are hints displayed as pre-filled defaults in the web UI. The admin must save the form for them to take effect.
+`SMTP_*` variables are INIT-ONLY (the host template's rule): on the first run they seed the SMTP keys, `SMTP_PASSWORD` into `secrets.yml` and the rest into `server.yml`; afterwards they are ignored. SMTP is changed later in the admin UI or the config files. They never override stored values.
 
-Environment variable mapping (check all variants for each value):
+Environment variable mapping (exactly these names, no aliases):
 
 ```
-SMTP_HOST / MAIL_HOST / EMAIL_HOST          → SMTP server hostname
-SMTP_PORT / MAIL_PORT / EMAIL_PORT          → SMTP port
-SMTP_USERNAME / MAIL_USERNAME / EMAIL_USER  → Auth username
-SMTP_PASSWORD / MAIL_PASSWORD / EMAIL_PASS  → Auth password (displayed masked)
-SMTP_FROM / MAIL_FROM / EMAIL_FROM          → Sender email address
-SMTP_FROM_NAME / MAIL_FROM_NAME             → Sender display name
-SMTP_SECURE / MAIL_SECURE                   → "ssl" or "tls" or "none"
-SMTP_TLS / MAIL_TLS                         → TLS required boolean
-SMTP_REJECT_UNAUTHORIZED                    → TLS cert verification boolean
+SMTP_HOST        → server.notifications.email.smtp.host      (default: autodetect)
+SMTP_PORT        → server.notifications.email.smtp.port      (default 587)
+SMTP_USERNAME    → server.notifications.email.smtp.username
+SMTP_PASSWORD    → server.notifications.email.smtp.password  (goes to secrets.yml)
+SMTP_TLS         → server.notifications.email.smtp.tls       (auto | starttls | tls | none; default auto)
+SMTP_FROM_NAME   → server.notifications.email.from.name      (default: app title)
+SMTP_FROM_EMAIL  → server.notifications.email.from.email     (default: no-reply@{fqdn})
 ```
 
-Priority order: the env vars listed first for each field take precedence over alternatives. Read all variants; first non-empty value wins. Do not read env vars at request time — read them once at startup into the configuration pre-fill layer.
+Read them once at startup on a first run only; never at request time.
 
 ### 3. Auto-detection sequence
 
-If env vars are not set, attempt auto-detection in this exact order:
-1. `localhost:25` — no auth
-2. `127.0.0.1:25` — no auth
-3. `172.17.0.1:25` — Docker host bridge, no auth
+If no SMTP host is configured, attempt auto-detection on ports 25, 465, 587 in this exact order of hosts: `127.0.0.1`, `172.17.0.1` (Docker bridge gateway), `{gateway_ip}`, `{fqdn}`, `{global_ipv4}`, `mail.{fqdn}`, `smtp.{fqdn}`.
 
-For each candidate: attempt TCP connection with 2-second timeout. The first successful connection auto-ENABLES SMTP (not just detects it) and persists the configuration through the host template's config system (credentials to `secrets.yml`, never to env vars) — do not require an explicit admin enable step after a successful auto-detection. Display "auto-detected: {host}:{port}" in the web UI with a warning that this is a local relay, and notify the user that SMTP was auto-configured.
+For each candidate: attempt an SMTP handshake (EHLO). The first success makes email available for this process; the detected `host:port` is held in memory and is NEVER written to a configuration file (a restart repeats detection; explicit operator values stay persistent). There is no global `email.enabled` key: availability is a runtime transport check. Show the detected `host:port` in console/logs and in the web UI with a note that it is a local relay. If all candidates fail, email stays disabled (not an error).
+
+Port rule (`tls: auto`): 465 is implicit TLS; every other port starts plain and upgrades with STARTTLS when offered; a TLS hello is never sent to port 25; `AUTH` is sent only after TLS is established. Certificate verification is skipped only when the configured host is a private-range IP literal; hostnames are always verified.
+
+No SMTP means no email at all: never attempt a send, never queue for later, never log "would have sent", and hide email-dependent UI.
 
 ### Provider presets
 
@@ -259,7 +258,7 @@ Include provider presets (Gmail, Outlook, Yahoo, SendGrid, Mailgun, SES, Postmar
 
 ### Configuration display order in web UI
 
-Display the SMTP configuration panel prominently even before any credentials are saved. Show env var pre-fills as gray placeholder values with a note "Pre-filled from environment — save to activate". Show auto-detection status if applicable.
+Display the SMTP configuration panel prominently even before any credentials are saved. Show auto-detection status if applicable. Fields show the stored values; init-only env vars never override them.
 
 ---
 
@@ -498,8 +497,8 @@ Marketing email always requires explicit opt-in. Transactional email cannot be f
 The configuration hierarchy is exactly this (from the spec):
 
 1. **Web UI** (primary, persistent) — admin-saved configuration (the admin UI writes the owning config area file); always wins
-2. **Environment variables** (SMTP only, initial values) — pre-fill the form; never the active source; applies only to SMTP
-3. **Auto-detection** (SMTP only, fallback) — if env vars absent; applies only to SMTP
+2. **Init-only environment variables** (SMTP only) — seed the config files on the first run, then are ignored; applies only to SMTP
+3. **Auto-detection** (SMTP only, fallback) — if no host is configured; held in memory, never written to a config file; applies only to SMTP
 
 This hierarchy is enforced in code:
 - Other channels never read env vars for their configuration
@@ -528,9 +527,9 @@ Implement admin-facing features:
 Write tests covering:
 
 - Channel state machine: every valid transition succeeds; invalid transition rejected (e.g. DISABLED → ACTIVE without TESTING)
-- SMTP env var pre-fill: env vars appear as form defaults; not saved until admin submits
+- SMTP env vars: init-only, seed the config files on the first run and are ignored afterwards
 - SMTP auto-enable: successful test transitions to ACTIVE automatically; failed test returns to DISABLED
-- SMTP auto-detection: localhost:25 tried first; 127.0.0.1:25 if not available; etc.
+- SMTP auto-detection: `127.0.0.1` tried first, then `172.17.0.1`, the gateway, the FQDN and the other hosts in the template's order (ports 25, 465, 587)
 - Other channels do NOT auto-enable after test
 - Other channels do NOT read env vars for configuration
 - Channel disabled: every operation on a DISABLED channel returns appropriate error
@@ -569,7 +568,7 @@ Non-negotiable rules — must not be changed or removed:
 - Channel credentials follow the host template's secrets rules (`secrets.yml`) — never in code or committed files
 - Channel state machine is enforced — no channel activates without going through CONFIGURING and TESTING
 - Integrated help system is mandatory — [?] tooltips on every field, channel help.md for every channel
-- Configuration hierarchy: Web UI > env vars (SMTP only) > auto-detection (SMTP only)
+- Configuration hierarchy: config files / Web UI (env vars only seed them on the first run, SMTP only) > auto-detection (SMTP only, in memory)
 - Deduplication enforced by event type + source + recipient + time window
 - CRITICAL priority bypasses rate limits and delivers immediately
 - Delivery queue is idempotent — duplicate notification IDs produce exactly one delivery
@@ -604,7 +603,7 @@ Non-negotiable rules — must not be changed or removed:
 - **Localization ready** — templates are locale-driven; no hardcoded English strings in template logic; translation mechanism required from day one
 - **Inter-channel failover** — primary channel failure triggers automatic attempt on configured fallback channels; admin configures fallback chains per notification type
 - **AI for development only** — AI tools assist in scaffolding channel plugins; no AI service required or used at runtime in production
-- **No credentials in code** — provider keys follow the host template's secrets rules (`secrets.yml`); never in code or committed files (SMTP env vars are pre-fill hints only)
+- **No credentials in code** — provider keys follow the host template's secrets rules (`secrets.yml`); never in code or committed files (SMTP env vars are init-only seeds)
 - **No raw HTML injection** — all user-supplied values escaped before template rendering
 - **No partial implementation** — no stubs, no TODOs in logic, no calls to non-existent functions
 - **Discover before creating** — check whether files already exist; extend rather than overwrite

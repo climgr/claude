@@ -34,6 +34,20 @@ same technique the `TODO.AI.md` PART-loading rule uses. Never assume a rule
 from before the compaction still holds without checking its source section
 first.
 
+## Newest Spec Files
+
+AI.md, IDEA.md, SPEC.md, TODO.AI.md, TODO.md and PLAN.AI.md can change while a
+session is open (user edits, `git pull`, merge, template copy, another tool).
+Anything read earlier or remembered after a compaction is a cache; the file on
+disk wins. Note a fingerprint on every read (`stat -c '%s %Y' {file}`, plus
+`git log -1 --format=%h -- {file}`) and compare it, with `git status
+--porcelain -- AI.md IDEA.md SPEC.md`, before each new user request, before
+starting a PART or TODO item, after any pull, checkout, merge or stash pop,
+after a compaction or clear, and before writing a commit message. A changed,
+new, missing or never-fingerprinted file counts as changed: read only the diff
+and the affected sections, say in one line what changed, and continue. This is
+a status check, never a whole-file re-read.
+
 ## project_dir Resolution
 
 If a SessionStart or PostCompact system message references a `project_dir`:

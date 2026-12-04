@@ -49,8 +49,8 @@ COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 BUNDLE_CACHE ?= $(HOME)/.cache/bundle-docker
 
-# 6g, not 4g: a full test run with the complete DNS provider validation is killed (exit 137) at 4g and passes at 6g
-DOCKER_MEM  ?= 6g
+# 8g, not 4g or 6g: a full test run is killed (exit 137) at 4g, and 6g left no headroom beside the Go vulnerability scan (it peaks near 8 GiB unbounded)
+DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 
 RUBY_DOCKER := docker run --rm \

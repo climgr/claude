@@ -37,10 +37,18 @@ All relative file references (`AI.md`, `./src`, `./`) resolve from `$PWD`. Absol
 ```
 SPEC.md          ← project-specific rule overrides (wins over everything below)
 AI.md            ← type template (wins over global)
-Global CLAUDE.md ← baseline for all projects
+Global config    ← ~/.claude/ (CLAUDE.md, memory, settings, agents, skills, hooks), ~/.codex/, ~/.agents/ and the like; the fallback for work with no project spec
 ```
 
-SPEC.md > AI.md > global CLAUDE.md. When files conflict, fix the lower-precedence file.
+SPEC.md > AI.md > any global configuration. When files conflict, fix the lower-precedence file. `IDEA.md` never overrides any of them.
+
+**The project's spec files outrank every global, user-level or machine-level instruction:**
+- **Conflict** — the specification wins (commit format, comment style, directory naming, build method, tool choice, output style, anything), with no question to the user and no blending of the two
+- **Silence** — a global rule applies only where the specification says nothing about the subject
+- **Never loosens** — a global file never relaxes a requirement of the specification or turns a required step into an optional one
+- **Remembered preferences** — a preference from tool memory, a cache or an earlier session is a global rule and follows the same order
+- **Not overridden** — the user's own instructions in the current conversation and the confirmation asked before a destructive action
+- **Reporting** — a global rule found to contradict the specification is not followed and the global file is never edited from a project session; say so to the user in one line
 
 **If SPEC.md and AI.md conflict, SPEC.md wins — that is its purpose.**
 **No SPEC.md (or an empty one): AI.md alone is the authority.** SPEC.md is never created just to log an AI.md defect.
@@ -134,7 +142,7 @@ Placeholders in AI.md (e.g., `{project_name}`, `{PROJECT_ORG}`) are **reference 
 ├── docker/
 │   ├── Dockerfile
 │   ├── Dockerfile.dev
-│   ├── compose.yml
+│   ├── docker-compose.yml
 │   └── rootfs/   # files ADDed into image, mirroring Linux FHS
 │       ├── etc/
 │       └── usr/local/bin/   # entrypoint.sh, etc.

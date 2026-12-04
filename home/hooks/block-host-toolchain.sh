@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612021200-git
+##@Version           :  202612031200-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, May 14, 2026 00:00 EDT
 # @@File             :  block-host-toolchain.sh
 # @@Description      :  Claude Code PreToolUse hook — block direct host toolchain invocations and suggest the Docker equivalent
-# @@Changelog        :  Suggested docker runs default to --memory=6g (the Go and Rust templates raised DOCKER_MEM from 4g). Earlier: Binary execution and copy rules also cover the new out-of-checkout build output ($PROJECT_TMP_DIR, $BINDIR/$RELDIR and {go,rust}/{bin,release} under the project temp root). Earlier: The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
+# @@Changelog        :  Suggested docker runs default to --memory=8g (the templates raised DOCKER_MEM from 4g to 6g, then 8g). Earlier: Binary execution and copy rules also cover the new out-of-checkout build output ($PROJECT_TMP_DIR, $BINDIR/$RELDIR and {go,rust}/{bin,release} under the project temp root). Earlier: The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
 #                        docker run; gradle/gradlew and the Android SDK tools now dispatch to
 #                        casjaysdev/android:latest; suggested commands now honor the toolchain-image decision tree
 #                        (project-declared image, then docker/Dockerfile.build, then the language default); the
@@ -40,7 +40,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612021200-git"
+VERSION="202612031200-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -106,7 +106,7 @@ __require_cmd python3
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
 # Resource limits applied to every suggested docker run (execution_hierarchy.md).
-BLOCK_HOST_TOOLCHAIN_DOCKER_MEM="${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM:-6g}"
+BLOCK_HOST_TOOLCHAIN_DOCKER_MEM="${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM:-8g}"
 BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS="${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS:-2}"
 BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES="${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES:-256}"
 BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT="${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT:-3600}"

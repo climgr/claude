@@ -416,9 +416,9 @@ The admin dashboard must display the reconciliation status for each provider, da
 
 Each provider plugin must support a test/sandbox mode. Implement:
 
-- `test_mode` boolean per provider in the database; configurable per provider in the admin UI
+- `test_mode` boolean per provider in configuration; configurable per provider in the admin UI
 - When test_mode=true: use the provider's sandbox API endpoint and test credentials instead of production
-- Test credentials stored encrypted separately from production credentials; same database field naming with `_test` suffix
+- Test credentials live in `secrets.yml` beside the production ones (same keys with a `_test` suffix), per the host template's secrets rules; the `test_mode` flag is ordinary configuration
 - The test connection panel (from the Integrated Help System step) runs test charges against the sandbox
 - Test mode indicator shown prominently in the admin UI — providers in test mode display a "SANDBOX" badge
 
@@ -498,7 +498,7 @@ Non-negotiable rules — must not be changed or removed:
 - **Read the spec first** — `~/.claude/TEMPLATES/BILLING.md` is the authoritative source; implement it, do not invent
 - **Money is integers** — smallest currency unit always; never floats for any monetary value
 - **All providers disabled** — default enabled=false for every provider; no provider activates without explicit configuration
-- **No credentials in code** — provider API keys go in the database (encrypted) only; never env vars, config files, or source
+- **No credentials in code** — provider credentials live in `secrets.yml` (mode `0600`, node-local, never committed or config-synced), written by the admin UI; never in source, committed files or ongoing env-var config
 - **tooltips.json is mandatory** — every provider plugin must include it; skipping tooltip implementation is an explicit anti-pattern in the spec
 - **Invoices always generated** — even if payment fails and all providers are down
 - **Immutable invoices** — no mutation after ISSUED; credit notes only
@@ -510,7 +510,7 @@ Non-negotiable rules — must not be changed or removed:
 - **No provider lock-in** — billing data must be exportable in a portable format; the migration strategy (Step 17) applies to provider-to-provider moves too; never use a provider-proprietary data format as the source of truth
 - **Test before live** — every provider defaults to sandbox/test mode; test_mode must be explicitly disabled before production use; never use production credentials in sandbox
 - **AI for development only** — AI tools (Claude Code) assist in scaffolding this system; the production billing system requires no AI service to operate; no LLM calls at payment time
-- **Anti-patterns** — never do: store sensitive payment data directly, hard-code credentials, use env vars for provider config, enable providers by default, make synchronous external calls in transactions, trust client-side calculations
+- **Anti-patterns** — never do: store sensitive payment data directly, hard-code credentials, use env vars as ongoing provider config, enable providers by default, make synchronous external calls in transactions, trust client-side calculations
 - **No partial implementation** — no stubs, no TODOs in logic, no calls to non-existent functions
 - **Discover before creating** — check whether files already exist; extend rather than overwrite
 - **Adapt to the stack** — translate spec concepts to the project's language, framework, and DB idioms

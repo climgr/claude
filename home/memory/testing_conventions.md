@@ -52,7 +52,7 @@ Test script tiers:
 |--------|------|
 | `tests/run_tests.sh` | Basic tier: runs `docker.sh` only, never selects Incus |
 | `tests/docker.sh` | Binary-validation suite in `alpine:latest`: starts, answers, endpoints, CLI, Tor/I2P health; no init system or service lifecycle |
-| `tests/incus.sh [systemd\|openrc\|all]` | Full-app check in Incus CONTAINERS: `debian/trixie` (systemd) + `alpine/{latest_stable}` (OpenRC): the same suite plus service lifecycle, reboot persistence, Tor and I2P |
+| `tests/incus.sh [systemd\|openrc\|all]` | Full-app check in Incus CONTAINERS: `debian/trixie` (systemd) + `alpine/{latest_stable}` (OpenRC; the newest numbered Alpine release, never `edge`, pinned once as `ALPINE_STABLE` in the script and bumped there when Alpine publishes a new stable branch): the same suite plus service lifecycle, reboot persistence, Tor and I2P |
 | `tests/virt.sh [systemd\|openrc\|all]` | OPTIONAL clean-OS check in real VMs, standalone |
 | `tests/e2e.sh` | Browser E2E (Docker + Chromium), standalone |
 

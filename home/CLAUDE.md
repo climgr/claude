@@ -50,7 +50,7 @@ Drift = ignoring project-specific rules and reverting to global defaults or prio
 - Projects live at `~/Projects/{provider_name}/{project_org}/{project_name}`. Known providers: `github` (use `gh`) · `gitlab` (use `glab`) · `gitea` / `private` (use `tea`) · `local` (may or may not have a remote, not a public-hosting provider — see below)
 - **Provider inference** — detect from `git remote get-url origin` first, infer from the directory name only as a fallback when there's no remote. Full rule and the `~/Projects/local` / Local System Management Zone conditions: `~/.claude/memory/path_resolution_conventions.md`
 - **Git gate** — if `{project_dir}/.git` does not exist, never run any git operation. Check for `.git` first.
-- **Project files override global** — if `{project_dir}/CLAUDE.md` or `{project_dir}/AI.md` exists, it supersedes this file
+- **Project files override global** — if `{project_dir}/CLAUDE.md` or `{project_dir}/AI.md` exists, it supersedes this file and every other global config (`~/.claude/`, `~/.codex/`, `~/.agents/`); a global rule applies only where the spec is silent, and never loosens it
 - **Stay inside `{project_dir}`** — all writes and edits must target paths within `{project_dir}` unless the user explicitly names an external path. **A problem inside the project is never sufficient justification on its own** — never edit host system files, shell rc files, systemd units, other repos, or global tool configs to work around a build/test/tool issue; fix the project's own code/config instead. **Exception:** under `~/Projects/local/system/**`, an explicitly-authorized external path/repo can be recorded as a durable, repeatable grant instead of needing to be re-named every session
 
 ## Code & Files

@@ -31,6 +31,8 @@ This is a feature template: the billing domain specification (plans, subscriptio
 ### Precedence
 The project's own `AI.md` (its project template) and `SPEC.md` win every conflict. This file never redefines what the host template already owns: configuration and `secrets.yml` handling, database and migration rules, API conventions, authentication and roles, i18n, notifications delivery, UI and theming, logging and audit, testing, CI/CD and release. Where this file and the host template overlap, follow the host template and do not copy its text here, so there is one place to maintain each rule.
 
+Billing is the project owner's product feature, defined by `IDEA.md` and contracted in `SPEC.md`; the claudemgr project templates (`SERVER.md`, `API.md`, `HYBRID.md`) have no billing contract of their own. Their "Free & open source" and "No artificial limits" rules bar the template itself from paid tiers, an enterprise edition and monetization quotas on its own features, so a billing feature built from this file never gates a template feature and never turns a rate limit into a usage limit. It never loosens a baseline rule (security, authentication, database, API, configuration, audit, i18n); a baseline rule it cannot meet is a `SPEC.md` exception.
+
 ### What This Specification Defines
 - Billing state machines and transitions
 - Payment provider catalog, abstraction layer and failover

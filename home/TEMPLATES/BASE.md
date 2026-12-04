@@ -272,12 +272,16 @@ Docker is **REQUIRED**. The language toolchain MUST NOT run on the host.
 ```text
 docker/
 ├── Dockerfile              # builds the dev/build/test image using official alpine language image
-├── compose.yml      # production/human runtime
-├── compose.dev.yml  # human development only (debug/devel)
-├── compose.test.yml # automated testing
-├── entrypoint.sh           # sets non-root UID/GID, prepares cache dirs
+├── Dockerfile.dev          # optional devel image (baked MODE=development, tagged :devel)
+├── docker-compose.yml      # production/human runtime
+├── docker-compose.dev.yml  # human development only (debug/devel)
+├── docker-compose.test.yml # automated testing
+├── rootfs/                 # build-time overlay, mirrors the container filesystem
+│   └── usr/local/bin/entrypoint.sh  # sets non-root UID/GID, prepares cache dirs
 └── README.md               # how to build, run tests, run the app
 ```
+
+All compose files live in `docker/`; a Dockerfile or compose file in the project root is a violation. The Go and Rust templates (`SERVER.md`, `API.md`, `HYBRID.md`) use exactly this layout.
 
 See `~/.claude/memory/dockerfile_conventions.md` for the required layout, fields, and rules for all three compose files.
 
@@ -315,6 +319,8 @@ The project MUST have a `Makefile` with at minimum these targets:
 | `make clean` | Remove build artifacts |
 | `make dev` | Start a development shell or dev server inside Docker |
 | `make release` | Build release artifacts for all targets |
+
+**Go and Rust:** the `SERVER.md`, `API.md` and `HYBRID.md` templates define exactly six targets instead — `build`, `test`, `release`, `docker`, `clean`, `help` — and forbid adding more. There `test` runs lint, the vulnerability scan, unit tests with coverage and the binary checks; `release` never tags or publishes; `clean` removes only `$PROJECT_TMP_DIR/{go|rust}/bin/` and `$PROJECT_TMP_DIR/{go|rust}/release/`. See `~/.claude/memory/makefile_conventions.md`.
 
 ---
 
@@ -442,6 +448,9 @@ Run `govulncheck` (Go) / `cargo audit` (Rust) / `npm audit` (Node) / equivalent 
 - Tests cover the happy path, edge cases, and error paths
 - New behavior requires a test that fails before and passes after the fix
 - Tests run inside Docker — never on the host toolchain
+- Any test or debug step that affects the host (`reboot`, `systemctl`, `iptables`, `mount`, package installs, network changes) runs inside a container, VM, chroot or network namespace — Incus for service/reboot/kernel tests — never on the host
+- All runtime and test data lives under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` (runs under `runs/{run-id}/`) — never in the project directory, which holds source only
+- AI never runs `docker/docker-compose.yml` or `docker/docker-compose.dev.yml` (human use only) and never mounts project-directory paths at runtime; automated testing goes through the project's `tests/` scripts (`tests/run_tests.sh`, `tests/docker.sh`, `tests/incus.sh`), with `docker/docker-compose.test.yml` copied to a temp dir only as a fallback when no script exists
 
 ## Quality Gates
 
@@ -558,7 +567,7 @@ Must contain:
 - [ ] `.gitignore` created
 - [ ] `release.txt` is empty, missing, or holds the local-build version (optional; CI never reads it)
 - [ ] `docker/Dockerfile` created and builds successfully
-- [ ] `docker/compose.yml`, `compose.dev.yml`, `compose.test.yml` created
+- [ ] `docker/docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.test.yml` created
 - [ ] `docker/entrypoint.sh` created
 - [ ] `Makefile` created with required targets
 - [ ] CI workflow created

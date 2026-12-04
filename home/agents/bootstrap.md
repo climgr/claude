@@ -154,7 +154,7 @@ Apply the spec's binary requirements: single static binary, binary naming and re
 
 These are not in PART 0–7. Locate them by title (`grep -n "^# PART" {project_dir}/AI.md | grep -i -E "MAKEFILE|DOCKER|CI/CD"`) — their numbers differ between specs (e.g. 26–28 in the SERVER template, 25–27 in the API template). Read each one slice-by-slice, then:
 - Create the `Makefile` with the targets the spec requires
-- Create `docker/Dockerfile` and any supporting Docker files (`compose.yml`, `Dockerfile.dev`) — Docker is the mandatory build environment
+- Create `docker/Dockerfile` and any supporting Docker files (`docker-compose.yml`, `Dockerfile.dev`) — Docker is the mandatory build environment
 - Set up the CI/CD workflow scaffolding the spec references (`.github/workflows/`, etc.)
 - Apply OCI label definitions and release artifact naming the spec prescribes
 - Verify the build works inside Docker and confirm it exits 0. If it fails: diagnose and fix before proceeding. Do not mark this phase complete on a failing build.

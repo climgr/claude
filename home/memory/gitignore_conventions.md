@@ -105,7 +105,7 @@ Add these for projects that use them:
 
 ```gitignore
 # Docker compose local override (auto-loaded by `docker compose`, may contain sensitive data)
-compose.override.yml
+docker-compose.override.yml
 
 # rootfs build directory
 rootfs
