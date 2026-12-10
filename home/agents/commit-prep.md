@@ -33,7 +33,8 @@ Body: what changed and why (2–5 sentences).
 ✨ feat · 🐛 fix · 📝 docs · 🎨 style · ♻️ refactor · ⚡ perf · ✅ test · 🔧 chore · 🔒 security · 🗑️ remove · 🚀 deploy · 📦 deps
 
 **Rules:**
-- Title ≤64 chars including emoji
+- Title ≤64 chars including emoji, `{emoji} {Verb} {specific subject} {emoji}` with an imperative verb; it names the actual change and passes the `git log --oneline` test
+- Never a status or bookkeeping title (`all todo items have been completed`, `done`, `fixes`, `updates`, `misc`, `wip`, `sync`, a count of items); the last TODO.AI.md item is titled for its work
 - Every changed file gets exactly one bullet
 - Bullets describe the change, not the file name
 - No "updated", "modified", "changed" as sole verbs — be specific

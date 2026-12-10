@@ -26,7 +26,9 @@ Never hardcode the path to `gitcommit` (e.g., `/usr/local/bin/gitcommit`).
 
 ## Message Format
 
-`{emoji} Title (≤64 chars) {emoji}` + blank line + body + `- path: change` bullets per file.
+`{emoji} {Verb} {specific subject} {emoji}` (title ≤64 chars including emojis, imperative verb: Add, Fix, Remove, Rename, Replace, Split) + blank line + a first paragraph saying why + `- path: change` bullets per file.
+
+A commit message says what the change is, never bookkeeping or status. The title must pass the log test: a reader of `git log --oneline` who has never seen `TODO.AI.md`, the conversation or the diff learns what changed. Invalid titles: `all todo items have been completed`, `all tasks done`, `todo complete`, `done`, `fixes`, `updates`, `changes`, `misc`, `wip`, `cleanup`, `address review`, `update files`, `sync`, `implement todo`, a ticket or item number alone, and any title whose subject is the TODO file or a count of items; an emoji never makes one valid. Invalid bullets: `Task 1 completed`, `All tasks from TODO.AI.md have been completed`, `various fixes`, `as requested`. One title names one logical change; a title that needs "and" for two unrelated changes means two commits.
 
 Emoji map: ✨ feat · 🐛 fix · 📝 docs · 🎨 style · ♻️ refactor · ⚡ perf · ✅ test · 🔧 chore · 🔒 security · 🗑️ remove · 🚀 deploy · 📦 deps
 
@@ -100,7 +102,7 @@ Never stop at "edits finished", at "ready for review", or with a message that te
 | **Before every commit** | Re-read `TODO.AI.md`, `TODO.md` and `PLAN.AI.md` (when they exist) and confirm: nothing this commit completes is still open, nothing is listed done that is not implemented, and nothing was removed whose work is not in the commit. `git diff -- TODO.AI.md` shows each removal next to the code that justifies it |
 | **Subagents** | A subagent never edits or commits a TODO file; the parent does, after reviewing the diff |
 
-Commit sequence (one order): (1) implement the task. (2) Delete its item from `TODO.AI.md` in that same change, before `COMMIT_MESS` is written. (3) Run `gitcommit`. (4) If the commit fails, put the item back, fix the cause, repeat. (5) The commit that deletes the LAST item uses the title `✅ all todo items have been completed ✅` and a body summarizing what was accomplished, so the file is empty only in that commit.
+Commit sequence (one order): (1) implement the task. (2) Delete its item from `TODO.AI.md` in that same change, before `COMMIT_MESS` is written. (3) Run `gitcommit`. (4) If the commit fails, put the item back, fix the cause, repeat. (5) The commit that deletes the LAST item is titled for the work it completes, like any other commit, so the file is empty only in that commit; a bullet `- TODO.AI.md: removed the last item ({what it was})` records the removal and the title never mentions the list.
 
 ## Push Behavior
 
