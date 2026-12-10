@@ -110,7 +110,7 @@ Numbers match a priority-ordered middleware chain; adapt to your framework's con
 IP-derived location is **PII under GDPR** and similar regulations in most jurisdictions:
 - Never log a user's resolved country, city, or ASN alongside their user ID or email — treat it as transient signal only
 - Do not persist IP-to-location mappings beyond the current request unless explicitly required and documented in `IDEA.md`
-- Geo data used for blocking: log the block event (`geoip_block: ip=[redacted], country=XX`) but do not retain a location history per user
+- Geo data used for blocking: log the block event (`geoip_block: ip={real client IP}, country=XX`; client IPs are never hashed, truncated or anonymized in access, security, audit or rate-limit records) but do not retain a location history per user
 
 ### Go Implementation
 

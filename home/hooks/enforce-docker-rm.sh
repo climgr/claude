@@ -301,7 +301,7 @@ msg = (
     "--rm is only exempt for detached (-d/--detach) containers - e.g. a server\n"
     "container a client container/test talks to, kept alive so its logs/state\n"
     "can be inspected after a failure. --name is still mandatory, and anything\n"
-    "launched without --rm must still be explicitly `docker rm`'d before the\n"
+    "launched without --rm must still be explicitly `docker rm -v`'d before the\n"
     "task ends (see execution_hierarchy.md's Cleanup rules).\n\n"
     "Violating command(s):\n"
 )

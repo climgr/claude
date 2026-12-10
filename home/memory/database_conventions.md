@@ -213,7 +213,8 @@ Fixes `database is locked` (`SQLITE_BUSY`). Applies to every SQLite file the app
 
 The database and cache each accept ONE full URL: `server.database.url` and `server.cache.url`.
 
-- `DATABASE_URL`, `CACHE_URL`, the separate `DB_*` / `CACHE_*` variables (`DB_TYPE` replaces the deprecated `DATABASE_DRIVER`) are first-run (init-only) seeds and are ignored afterwards; the URL wins over the separate variables
+- Remote drivers: `INTEGER` maps to `BIGINT`, never `INT` (year-2038 safe), and `TIMESTAMP` never maps to a MySQL `TIMESTAMP` column; test a 2040 and a 9999 value round-trip
+- `DATABASE_URL`, `CACHE_URL`, the separate `DB_*` / `CACHE_*` variables (`DB_TYPE` replaces the deprecated `DATABASE_DRIVER`; `DB_TOKEN` is the libSQL auth token, saved to `secrets.yml`, used only by `libsql`) are first-run (init-only) seeds and are ignored afterwards; the URL wins over the separate variables
 - The URL scheme picks the driver: `sqlite` (file path) or `libsql`/`turso` (remote) for API and HYBRID projects (single-instance scope: no PostgreSQL, MySQL or MongoDB); SERVER projects add the remote SQL drivers their template lists; cache: `valkey`/`redis`
 - TLS is on only when the URL asks for it, then enabled automatically; the certificate is NOT verified by default (verification is opt-in)
 - Passwords are accepted as typed — the user does not encode them
