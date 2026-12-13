@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611261600-git
+##@Version           :  202612131500-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -9,13 +9,13 @@
 # @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
 # @@Created          :  Monday, July 20, 2026 00:00 EDT
 # @@File             :  spec-guard-mark.sh
-# @@Description      :  PostToolUse hook: record that AI.md/SPEC.md was read this session, per project
-# @@Changelog        :  PROMPT.md (the human-owned prompt/instructions file) is a known non-spec root file. Earlier: realpath-normalise the recorded project path so it matches enforce-test-lint-gate.sh's realpath comparison under symlinked checkouts.
+# @@Description      :  PostToolUse hook: record that AI.md/SPEC.md was read this session, per project (and per subagent), with a content fingerprint
+# @@Changelog        :  A subagent's read is recorded under its own agent_id and a sha256 fingerprint of the project's AI.md/SPEC.md is stored beside the marker, so spec-guard.sh can block edits once the spec changed on disk. Earlier: PROMPT.md (the human-owned prompt/instructions file) is a known non-spec root file. Earlier: realpath-normalise the recorded project path so it matches enforce-test-lint-gate.sh's realpath comparison under symlinked checkouts.
 # @@TODO             :
 # @@Other              :  Pairs with spec-guard.sh (checks this marker) and enforce-test-lint-gate.sh (reuses it for the spec-collection branch).
 # @@Resource         :  ~/.claude/memory/project_conventions.md
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202611261600-git"
+VERSION="202612131500-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
 set -euo pipefail
@@ -35,6 +35,7 @@ if ! printf '%s' "$SPEC_GUARD_MARK_INPUT" | jq -e 'type == "object"' >/dev/null 
   exit 0
 fi
 
+SPEC_GUARD_MARK_AGENT_ID=$(printf '%s' "$SPEC_GUARD_MARK_INPUT" | jq -r 'try (.agent_id) catch "" // ""' | tr -c 'A-Za-z0-9_\n-' '_')
 SPEC_GUARD_MARK_FILE_PATH=$(printf '%s' "$SPEC_GUARD_MARK_INPUT" | jq -r 'try (.tool_input.file_path) catch "" // ""')
 SPEC_GUARD_MARK_SESSION_ID=$(printf '%s' "$SPEC_GUARD_MARK_INPUT" | jq -r 'try (.session_id) catch "" // ""')
 [ -z "$SPEC_GUARD_MARK_FILE_PATH" ] && exit 0
@@ -92,6 +93,8 @@ case "$SPEC_GUARD_MARK_BASENAME" in
 esac
 
 SPEC_GUARD_MARK_DIR="${TMPDIR:-/tmp}/claude-hooks/spec-guard/${SPEC_GUARD_MARK_SESSION_ID}"
+# A subagent keeps its own marker: it never inherits what the launching session read
+[ -n "$SPEC_GUARD_MARK_AGENT_ID" ] && SPEC_GUARD_MARK_DIR="$SPEC_GUARD_MARK_DIR/agents/${SPEC_GUARD_MARK_AGENT_ID}"
 mkdir -p "$SPEC_GUARD_MARK_DIR"
 chmod 700 "${TMPDIR:-/tmp}/claude-hooks/spec-guard" "$SPEC_GUARD_MARK_DIR" 2>/dev/null || true
 
@@ -100,5 +103,25 @@ find "${TMPDIR:-/tmp}/claude-hooks/spec-guard" -maxdepth 1 -type d -mtime +1 -ex
 
 SPEC_GUARD_MARK_MARKER="$SPEC_GUARD_MARK_DIR/read"
 grep -qxF -- "$SPEC_GUARD_MARK_PROJECT" "$SPEC_GUARD_MARK_MARKER" 2>/dev/null || printf '%s\n' "$SPEC_GUARD_MARK_PROJECT" >>"$SPEC_GUARD_MARK_MARKER"
+
+# Fingerprint of the spec files as read (only for a project that has AI.md or SPEC.md at its root;
+# a template repo's root *.md is not a governed spec). Stored as "project<TAB>sha256", one line per
+# project, replaced on every read so a re-read after a change records the new content.
+if command -v sha256sum >/dev/null 2>&1 && { [ -f "$SPEC_GUARD_MARK_PROJECT/AI.md" ] || [ -f "$SPEC_GUARD_MARK_PROJECT/SPEC.md" ]; }; then
+  SPEC_GUARD_MARK_SPECS=()
+  for SPEC_GUARD_MARK_SPEC in AI.md SPEC.md; do
+    if [ -f "$SPEC_GUARD_MARK_PROJECT/$SPEC_GUARD_MARK_SPEC" ]; then
+      SPEC_GUARD_MARK_SPECS+=("$SPEC_GUARD_MARK_PROJECT/$SPEC_GUARD_MARK_SPEC")
+    fi
+  done
+  SPEC_GUARD_MARK_HASH=$(cat -- "${SPEC_GUARD_MARK_SPECS[@]}" 2>/dev/null | sha256sum | cut -d' ' -f1) || SPEC_GUARD_MARK_HASH=""
+  if [ -n "$SPEC_GUARD_MARK_HASH" ]; then
+    SPEC_GUARD_MARK_FP="$SPEC_GUARD_MARK_DIR/fp"
+    {
+      awk -F '\t' -v p="$SPEC_GUARD_MARK_PROJECT" '$1 != p' "$SPEC_GUARD_MARK_FP" 2>/dev/null || true
+      printf '%s\t%s\n' "$SPEC_GUARD_MARK_PROJECT" "$SPEC_GUARD_MARK_HASH"
+    } >"$SPEC_GUARD_MARK_FP.tmp" && mv -f -- "$SPEC_GUARD_MARK_FP.tmp" "$SPEC_GUARD_MARK_FP"
+  fi
+fi
 
 exit 0
