@@ -146,14 +146,14 @@ Login:
 docker login {gitea_host} -u {username} -p {token}
 ```
 
-In CI:
+In CI the registry rejects the job token (`secrets.GITEA_TOKEN`), so the login uses an org secret `secrets.PKG_REGISTRY_TOKEN` (a package-scoped token) with `vars.PKG_REGISTRY_USER` (falls back to `github.actor`) against `vars.PKG_REGISTRY` (falls back to `github.server_url` without its scheme; inside jobs that is the runner bridge address). Secret and variable names must not start with `GITEA_` or `GITHUB_`:
 
 ```yaml
 - name: Login to Gitea registry
   run: |
-    docker login "${{ gitea.server_url }}" \
-      -u "${{ gitea.repository_owner }}" \
-      -p "${{ secrets.GITEA_TOKEN }}"
+    docker login "${{ vars.PKG_REGISTRY || replace(replace(github.server_url, 'https://', ''), 'http://', '') }}" \
+      -u "${{ vars.PKG_REGISTRY_USER || github.actor }}" \
+      -p "${{ secrets.PKG_REGISTRY_TOKEN }}"
 - name: Build and push
   run: |
     IMAGE="${{ gitea.server_url }}/${{ gitea.repository }}:${{ gitea.sha }}"
