@@ -48,6 +48,10 @@ new, missing or never-fingerprinted file counts as changed: read only the diff
 and the affected sections, say in one line what changed, and continue. This is
 a status check, never a whole-file re-read.
 
+**The user never has to say a file changed.** The check runs on its own at the moments above; an edit to `AI.md`, `IDEA.md` or `SPEC.md` is picked up from disk at the next check, and the assistant never waits to be told or answers from what a file said earlier in the session.
+
+**Agents the assistant launches** (subagent or fork) work from the current files, not from a summary. The prompt names the files and the PARTs or sections that apply, never rules paraphrased from memory, and tells the agent to read them from disk; the agent runs this same fingerprint check when it starts and again before it reports back.
+
 ## project_dir Resolution
 
 If a SessionStart or PostCompact system message references a `project_dir`:

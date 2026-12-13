@@ -79,7 +79,7 @@ assume "told not to edit" means it didn't.
 
 ## Fork/Subagent Scope Discipline
 
-Fork/subagent scope is exactly the file(s)/task named in its prompt — no
+Fork/subagent scope is exactly the file(s)/task named in its prompt (which also names the spec files and PARTs to read from disk, per `drift_prevention_conventions.md` → Newest Spec Files) — no
 drift, no self-directed coordination. An agent must never edit a file outside
 what it was explicitly assigned, never spawn further agents on its own
 initiative, and never narrate, decide for, or report on sibling agents' work
