@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611271300-git
+##@Version           :  202612131516-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, August 30, 2026 22:00 EDT
 # @@File             :  enforce-test-lint-gate.sh
 # @@Description      :  PreToolUse Bash hook: blocks the commit wrapper's `--dir <path> all` form unless the test and lint gates ran and passed this session for that project.
-# @@Changelog        :  Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: PROMPT.md (the human-owned prompt/instructions file) is a known non-spec root file. Earlier: Stricter evidence: a command only counts when a segment that does not start with a reader/printer (echo, grep, cat, ...) matches the gate pattern; evidence older than the newest changed code file (git status, docs and meta files excluded) is stale and blocks; `make lint` counts as lint evidence for projects other than Go/Rust (their *_conventions.md lint target; Go/Rust keep the lint agents); the block message names make/Docker forms instead of host commands. A spec-collection project with no root-level .md to re-read (nothing to test or read) no longer blocks the commit. Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error.
+# @@Changelog        :  Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: PROMPT.md (the human-owned prompt/instructions file) is a known non-spec root file. Earlier: Stricter evidence: a command only counts when a segment that does not start with a reader/printer (echo, grep, cat, ...) matches the gate pattern; evidence older than the newest changed code file (git status, docs and meta files excluded) is stale and blocks; `make lint` counts as lint evidence for projects other than Go/Rust (their *_conventions.md lint target; Go/Rust keep the lint agents); the block message names make/Docker forms instead of host commands. A spec-collection project with no root-level .md to re-read (nothing to test or read) no longer blocks the commit. Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error.
 # @@TODO             :  None
 # @@Other            :  Pairs with test-lint-mark.sh's per-session markers; a project-type heuristic picks the test path (manifest, script-collection re-read, or *.md fallback). TEST_LINT_GATE_OVERRIDE=1 <gitcommit ...> bypasses the gate for that one call — user-directed only, never Claude's own initiative.
 # @@Resource         :  CLAUDE.md - Commit Workflow, home/hooks/test-lint-mark.sh, home/hooks/spec-guard.sh
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202611271300-git"
+VERSION="202612131516-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -euo pipefail
 
@@ -189,9 +189,15 @@ def marked(marker_file, project):
 # gives a reliable second signal that a Bash command ran and passed this
 # session. This only runs when the command already matched `gitcommit`
 # above, so it never adds cost to ordinary Bash calls.
+# Options a gate command may carry before its verb, so `make -C dir test`,
+# `make -j4 test`, `go -C dir test` and `cargo +nightly test` still match whether
+# they run on the host or behind docker, podman, incus, ssh and the like.
+MAKE_OPTS = r"(?:\s+(?:-[CfjIoW]\s*\S+|-[A-Za-z]+|--[A-Za-z][A-Za-z-]*(?:=\S+)?|\w+=\S+))*"
+GO_OPTS = r"(?:\s+-C[=\s]\S+)?"
+CARGO_OPTS = r"(?:\s+(?:\+\S+|-[A-Za-z-]+(?:=\S+)?))*"
 TEST_CMD_RE = re.compile(
-    r"\bmake\s+test\b|\bgo\s+test\b|\bcargo\s+test\b|\bpytest\b|\bnpm\s+(run\s+)?test\b"
-    r"|\bmake\s+check\b"
+    r"\bmake" + MAKE_OPTS + r"\s+test\b|\bgo" + GO_OPTS + r"\s+test\b|\bcargo" + CARGO_OPTS + r"\s+test\b|\bpytest\b|\bnpm\s+(run\s+)?test\b"
+    r"|\bmake" + MAKE_OPTS + r"\s+check\b"
     r"|\bgradle\s+test\b|\./gradlew\s+test\b|\bmvn\s+test\b"
     r"|\brspec\b|\bbundle\s+exec\s+rspec\b|\brake\s+test\b"
     r"|\bphpunit\b|\bcomposer\s+test\b"
@@ -200,12 +206,12 @@ TEST_CMD_RE = re.compile(
     r"|\bctest\b"
     r"|\bdotnet\s+test\b"
     r"|\bmix\s+test\b"
-    r"|\bgo-workflow\b|\brust-workflow\b|\bgotestsum\b|\bcargo\s+nextest\s+run\b"
+    r"|\bgo-workflow\b|\brust-workflow\b|\bgotestsum\b|\bcargo" + CARGO_OPTS + r"\s+nextest\s+run\b"
 )
 BASHN_RE = re.compile(r"\bbash\s+-n\b")
-MAKE_LINT_RE = re.compile(r"\bmake\s+lint\b")
+MAKE_LINT_RE = re.compile(r"\bmake" + MAKE_OPTS + r"\s+lint\b")
 SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||;|\||\n")
-WRAPPER_WORDS = {"command", "env", "exec", "nohup", "time", "sudo", "doas"}
+WRAPPER_WORDS = {"command", "env", "exec", "nohup", "time", "sudo", "doas", "timeout", "nice", "ionice", "stdbuf", "setsid", "flock"}
 INERT_HEADS = {
     "echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "less", "more", "head", "tail",
     "sed", "awk", "man", "which", "type", "whereis", "ls", "find", "jq", "wc", "diff", "git",
@@ -213,19 +219,27 @@ INERT_HEADS = {
 
 
 def cmd_matches(regex, cmd):
-    # True when any command segment that does not start with a reader/printer
-    # matches the regex: a command that only echoes or greps a gate command is
-    # never evidence that the gate ran.
+    # True when any command segment matches the regex and no reader/printer
+    # (echo, grep, cat, ...) sits in front of the match: a command that only
+    # echoes or greps a gate command is never evidence that the gate ran. The
+    # regex is unanchored on purpose, so a gate wrapped in docker, podman,
+    # incus, kubectl, ssh, sh -c and the like still counts, while
+    # `docker run img echo go test` and `incus exec c -- grep "make test" f`
+    # (a reader before the match) do not.
     for seg in SEGMENT_SPLIT_RE.split(cmd):
         toks = seg.split()
         while toks and (toks[0] in WRAPPER_WORDS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]) or toks[0].startswith("\\")):
             toks = toks[1:]
         if not toks:
             continue
-        if os.path.basename(toks[0]) in INERT_HEADS:
+        text = " ".join(toks)
+        match = regex.search(text)
+        if not match:
             continue
-        if regex.search(" ".join(toks)):
-            return True
+        before = [os.path.basename(t.strip("\"'")) for t in text[:match.start()].split()]
+        if any(t in INERT_HEADS for t in before):
+            continue
+        return True
     return False
 
 
@@ -258,7 +272,7 @@ LINT_CMD_RE = re.compile(
     r"|\bnpx\s+eslint\b|\bruff\s+check\b|\bruff\s+format\s+--check\b"
     r"|\blintian\b|\brpmlint\b|\bnamcap\b|\bapkbuild-lint\b"
     r"|\bbrew\s+(audit|style)\b|\bsnapcraft\s+lint\b|\bflatpak-builder-lint\b"
-    r"|\bappimagelint\b|\bnix\s+flake\s+check\b|\bstatix\b|\bmake\s+check\b"
+    r"|\bappimagelint\b|\bnix\s+flake\s+check\b|\bstatix\b|\bmake" + MAKE_OPTS + r"\s+check\b"
     r"|\bgradle\s+(lint|ktlintCheck|detekt)\b|\./gradlew\s+(lint|ktlintCheck|detekt)\b"
     r"|\bmvn\s+checkstyle:check\b|\bmvn\s+spotbugs:check\b"
     r"|\brubocop\b"
@@ -269,7 +283,7 @@ LINT_CMD_RE = re.compile(
     r"|\bdotnet\s+format\s+--verify-no-changes\b"
     r"|\bmix\s+credo\b|\bmix\s+format\s+--check-formatted\b"
     r"|\bgo-workflow\b|\brust-workflow\b|\bgolangci-lint\s+run\b|\bstaticcheck\b"
-    r"|\bgo\s+vet\b|\bgofmt\s+-l\b|\bcargo\s+clippy\b|\bcargo\s+fmt\b[^|;&]*--check\b"
+    r"|\bgo" + GO_OPTS + r"\s+vet\b|\bgofmt\s+-l\b|\bcargo" + CARGO_OPTS + r"\s+clippy\b|\bcargo\b[^|;&]*\bfmt\b[^|;&]*--check\b"
     r"|\bshellcheck\b|\bshfmt\s+-d\b|\bktlint\b|\bdetekt\b"
 )
 # No new lint-agent subagent_types are added for the languages below —

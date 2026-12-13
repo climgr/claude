@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611271300-git
+##@Version           :  202612131516-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, October 07, 2026 12:00 EDT
 # @@File             :  no-subagent-gates.sh
 # @@Description      :  PreToolUse hook: blocks make and test-runner commands when the top-level agent_id field is present, enforcing "agents never run tests, builds, or gates".
-# @@Changelog        :  Also blocks the dockersrc image test pipelines (go-workflow, rust-workflow) and gotestsum from a subagent. Earlier: Also blocks the template test-tier scripts (tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, directly or through bash/sh) and the swift, flutter, dart, composer, rake and bundle exec test runners, matching the language conventions' test targets. Log the caller agent_id, agent_type, and payload keys on every block, to diagnose a main session blocked in error.
+# @@Changelog        :  Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Also blocks the dockersrc image test pipelines (go-workflow, rust-workflow) and gotestsum from a subagent. Earlier: Also blocks the template test-tier scripts (tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, directly or through bash/sh) and the swift, flutter, dart, composer, rake and bundle exec test runners, matching the language conventions' test targets. Log the caller agent_id, agent_type, and payload keys on every block, to diagnose a main session blocked in error.
 # @@TODO             :  None
 # @@Other            :  Mirrors no-subagent-commit.sh; the main session owns the test gate, the lint gate, and the commit.
 # @@Resource         :  CLAUDE.md - Agent Usage - "Agents never run tests, builds, or gates"
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202611271300-git"
+VERSION="202612131516-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -84,8 +84,29 @@ HEREDOC_CONTAINER_TOOLS = {"docker", "docker-compose", "podman", "podman-compose
                            "kubectl", "incus", "lxc", "machinectl", "systemd-nspawn",
                            "vagrant", "multipass", "distrobox", "toolbox", "virsh",
                            "nsenter", "chroot"}
-WRAPPER_PREFIXES = {"command", "env", "exec", "nohup", "time", "sudo", "doas"}
-CONTAINER_HEADS = {"docker", "podman", "incus", "lxc", "nsenter", "chroot", "distrobox", "toolbox"}
+# Prefix commands that only launch another command, with the options of each that
+# take a separate value (so `sudo -u builder podman ...` still reaches `podman`).
+# The number is the count of positional arguments the prefix consumes first
+# (`timeout 600 cmd`, `flock file cmd`).
+WRAPPER_PREFIXES = {
+    "command": ("", 0), "env": ("uCS", 0), "exec": ("a", 0), "nohup": ("", 0),
+    "time": ("fo", 0), "sudo": ("ugChpCDRTU", 0), "doas": ("uC", 0),
+    "timeout": ("sk", 1), "nice": ("n", 0), "ionice": ("cnp", 0), "stdbuf": ("ioe", 0),
+    "setsid": ("", 0), "flock": ("wE", 1), "unbuffer": ("", 0), "chrt": ("", 0),
+}
+# Everything that runs a command inside another environment: containers, VMs,
+# remote hosts and namespaces. A gate behind any of them is still a gate.
+CONTAINER_HEADS = {
+    "docker", "docker-compose", "podman", "podman-compose", "nerdctl", "finch", "buildah",
+    "incus", "lxc", "lxd", "kubectl", "oc", "nsenter", "chroot", "distrobox", "toolbox",
+    "machinectl", "systemd-nspawn", "vagrant", "multipass", "limactl", "lima", "ssh",
+    "virsh", "virt-customize", "ctr", "crictl", "runc", "apptainer", "singularity",
+}
+# Readers and printers: a gate command that only appears as their argument is data.
+INERT_HEADS = {
+    "echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "less", "more", "head", "tail",
+    "sed", "awk", "man", "which", "type", "whereis", "ls", "find", "jq", "wc", "diff", "git",
+}
 BARE_RUNNERS = {"make", "gmake", "pytest", "py.test", "rspec", "phpunit", "ctest", "nosetests", "tox"}
 JS_RUNNERS = {"npm", "yarn", "pnpm", "bun"}
 # The template test tiers (tests/run_tests.sh basic tier, incus.sh, virt.sh,
@@ -145,7 +166,14 @@ def has_pair(tokens, first, seconds):
     for idx, tok in enumerate(tokens):
         if tok != first:
             continue
-        for nxt in tokens[idx + 1:idx + 6]:
+        skip_value = False
+        for nxt in tokens[idx + 1:idx + 7]:
+            if skip_value:
+                skip_value = False
+                continue
+            if nxt in ("-C", "-f"):
+                skip_value = True
+                continue
             if nxt.startswith("-") or nxt.startswith("+"):
                 continue
             if nxt in seconds:
@@ -193,22 +221,84 @@ def is_gate(tokens):
         return has_pair(tokens, "dotnet", {"test"})
     if head == "mix":
         return has_pair(tokens, "mix", {"test"})
+    if head in SHELL_HEADS:
+        # sh -c 'make test', bash -lc "go test ./...": the quoted payload is the command.
+        for idx, tok in enumerate(tokens[1:-1], 1):
+            if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
+                return text_has_gate(tokens[idx + 1])
     if head in CONTAINER_HEADS:
-        # docker run/exec ... make test, podman exec ... go test, etc: the gate
-        # runs inside the container but is still a gate the subagent launched.
+        # docker/podman/incus/kubectl/ssh/... run or exec ... make test, go test, etc:
+        # the gate runs in another environment but is still a gate the subagent
+        # launched. A reader or printer before it makes it an argument, not a command.
         rest = tokens[1:]
-        if any(t.rsplit("/", 1)[-1] in BARE_RUNNERS for t in rest):
-            return True
-        if any(TIER_SCRIPT_RE.search(t) for t in rest):
-            return True
-        if any(t.rsplit("/", 1)[-1] in ("go-workflow", "rust-workflow", "gotestsum") for t in rest):
-            return True
-        for first, seconds in (("go", {"test"}), ("cargo", {"test", "nextest", "clippy"}),
-                               ("npm", {"test"}), ("yarn", {"test"}), ("pnpm", {"test"}),
-                               ("swift", {"test"}), ("flutter", {"test"}), ("dart", {"test"}),
-                               ("composer", {"test"}), ("rake", {"test"})):
-            if has_pair(rest, first, seconds):
+        for idx, tok in enumerate(rest):
+            base = tok.rsplit("/", 1)[-1]
+            if base in INERT_HEADS:
+                return False
+            if base in BARE_RUNNERS or TIER_SCRIPT_RE.search(tok):
                 return True
+            if base in ("go-workflow", "rust-workflow", "gotestsum"):
+                return True
+            if re.search(r"\s", tok) and text_has_gate(tok):
+                return True
+            for first, seconds in (("go", {"test"}), ("cargo", {"test", "nextest", "clippy"}),
+                                   ("npm", {"test"}), ("yarn", {"test"}), ("pnpm", {"test"}),
+                                   ("swift", {"test"}), ("flutter", {"test"}), ("dart", {"test"}),
+                                   ("composer", {"test"}), ("rake", {"test"}),
+                                   ("mvn", {"test", "verify"}), ("gradle", {"test", "check"}),
+                                   ("dotnet", {"test"}), ("mix", {"test"})):
+                if base == first and has_pair(rest[idx:], first, seconds):
+                    return True
+    return False
+
+
+def strip_prefixes(tokens):
+    # Drop wrapper/alias-bypass prefixes, their options and env assignments (any
+    # case): \make, command make, env [KEY=VAL...] make, sudo -u x make,
+    # timeout 600 make, KEY=VAL make.
+    clean = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        base = tok.lstrip("\\").rsplit("/", 1)[-1]
+        if base in WRAPPER_PREFIXES:
+            valopts, positionals = WRAPPER_PREFIXES[base]
+            idx += 1
+            while idx < len(tokens):
+                nxt = tokens[idx]
+                if nxt.startswith("-") and len(nxt) > 1:
+                    flag = nxt.lstrip("-")
+                    idx += 2 if (nxt.startswith("-") and not nxt.startswith("--")
+                                 and len(flag) == 1 and flag in valopts) else 1
+                elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", nxt):
+                    idx += 1
+                elif positionals > 0:
+                    positionals -= 1
+                    idx += 1
+                else:
+                    break
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            idx += 1
+            continue
+        break
+    for tok in tokens[idx:]:
+        clean.append(tok.lstrip("\\"))
+    return clean
+
+
+def text_has_gate(text):
+    # A quoted shell payload (sh -c '...', ssh host '...', vagrant ssh -c '...').
+    for sub in re.split(r"[\n;]|&&|\|\||[|&]", text):
+        sub = sub.strip()
+        if not sub:
+            continue
+        try:
+            toks = shlex.split(sub)
+        except ValueError:
+            toks = sub.split()
+        if is_gate(strip_prefixes(toks)):
+            return True
     return False
 
 
@@ -222,20 +312,7 @@ for sub in re.split(r"[\n;]|&&|\|\||[|&]", cmd):
     except ValueError:
         tokens = sub.split()
 
-    # Strip wrapper/alias-bypass prefixes and env assignments (any case):
-    # \make, command make, env [KEY=VAL...] make, KEY=VAL make
-    clean = []
-    skipping_prefix = True
-    for tok in tokens:
-        if skipping_prefix:
-            if tok in WRAPPER_PREFIXES:
-                continue
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
-                continue
-            if tok.startswith("-"):
-                continue
-            skipping_prefix = False
-        clean.append(tok.lstrip("\\"))
+    clean = strip_prefixes(tokens)
 
     if is_gate(clean):
         found = " ".join(clean[:4])
