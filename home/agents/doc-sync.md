@@ -11,7 +11,7 @@ Every interactive bash script that has a `__help()` function requires up to thre
 
 1. `__help()` inside the script itself — **always**
 2. `man/{scriptname}.1` — **only if `man/` directory already exists**
-3. `completions/_{scriptname}_completions.{ext}` — **only if `completions/` directory already exists**
+3. `completions/_{scriptname}_completions.{bash,zsh}` and `completions/{scriptname}.fish` — **only if `completions/` directory already exists**
 
 Never create `man/` or `completions/` directories. Only update artifacts in directories that already exist. Hook scripts, sourced library files, and non-interactive scripts are exempt.
 
@@ -41,19 +41,20 @@ You will receive a script path (e.g. `bin/myscript`). If a README.md path is als
 4. If `completions/` exists — update completion files for every shell variant present. For each file that exists, update it; do not create new shell variants that aren't already there:
 
    **bash** — `completions/_{scriptname}_completions.bash`:
-   - Function name: `_{scriptname}()` (e.g. `_update-ip` for script `update-ip`)
+   - Function name: `_{scriptname}_completion()` (e.g. `_update-ip_completion` for script `update-ip`)
    - All variables must be `local` — no global variables
    - `LONGOPTS` lists all `--long-flags`; `SHORTOPTS` lists all `-x` flags
-   - File ends with: `complete -F _{scriptname} {scriptname}`
+   - File ends with: `complete -F _{scriptname}_completion -o default {scriptname}`
+   - Flags, values and the subcommand work in any order (`{prog} --dir {dir} all{tab}` and `{prog} all --dir {dir}{tab}`): find the subcommand by scanning `words`, never by position (script_conventions.md → Completion Order Independence)
 
    **zsh** — `completions/_{scriptname}_completions.zsh`:
-   - Function name: `_{scriptname}()`
-   - Use `_arguments` to define flags with descriptions
-   - File ends with: `compdef _{scriptname} {scriptname}`
+   - Function name: `_{scriptname}_completion()`
+   - Use `_arguments` to define flags with descriptions; value-taking flags carry their value action, and the subcommand is found by scanning `words`, never as fixed argument `1:` (any flag/subcommand order)
+   - File ends with: `compdef _{scriptname}_completion {scriptname}`
 
-   **fish** — `completions/_{scriptname}_completions.fish`:
+   **fish** — `completions/{scriptname}.fish`:
    - One `complete -c {scriptname} -l {longflag} -d '{description}'` line per flag
-   - No function wrapper needed for fish
+   - Value-taking flags use `-r` with an `-a` source; subcommand offers use a scanning condition, never `count (commandline -opc) -eq 1` (any flag/subcommand order)
 
 5. If README.md was provided and the change affects user-visible features or CLI:
    - Update the relevant section (usage example, flags table, feature list)

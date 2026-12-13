@@ -1069,20 +1069,40 @@ _GEN_SCRIPT_REPLACE_FILENAME_completion() {
     '(-h --help)'{-h,--help}'[show help]'
     '(-v --version)'{-v,--version}'[show version]'
     '--debug[enable debug output]'
+    '--dir[working directory]:directory:_files -/'
     '*--no-[disable a target]:target:'
     '*--yes-[enable a target]:target:'
   )
   ARRAY=()
   LIST=()
+  OPTS_YES=(--dir --config)
+  #####################################################################
+  # first non-flag word typed so far, skipping the values of value-taking flags
+  ___subcmd() {
+    local w skip=0
+    for w in ${words[2,CURRENT-1]}; do
+      if (( skip )); then skip=0; continue; fi
+      case $w in
+        --*=*) ;;
+        -*) (( ${OPTS_YES[(Ie)$w]} )) && skip=1 ;;
+        *) print -r -- $w; return 0 ;;
+      esac
+    done
+    return 1
+  }
   #####################################################################
   _arguments -C -s \
     $LONGOPTS \
-    '1: :->first' \
-    '*: :->rest'
+    '*: :->args'
 
   case $state in
-    first) _describe 'command' ARRAY ;;
-    rest)  _describe 'argument' LIST ;;
+    args)
+      if ___subcmd >/dev/null; then
+        _describe 'argument' LIST
+      else
+        _describe 'command' ARRAY
+      fi
+      ;;
   esac
 }
 
@@ -1118,8 +1138,20 @@ set -l ARRAY
 set -l LIST
 
 function ___GEN_SCRIPT_REPLACE_FILENAME_no_subcommand
-  set -l cmd (commandline -opc)
-  test (count $cmd) -eq 1
+  set -l value_opts --dir --config
+  set -l skip 0
+  for w in (commandline -opc)[2..-1]
+    if test $skip -eq 1
+      set skip 0
+      continue
+    end
+    if contains -- $w $value_opts
+      set skip 1
+    else if not string match -q -- '-*' $w
+      return 1
+    end
+  end
+  return 0
 end
 
 for opt in $LONGOPTS
@@ -1127,6 +1159,7 @@ for opt in $LONGOPTS
 end
 complete -c GEN_SCRIPT_REPLACE_FILENAME -s h -l help -d 'show help'
 complete -c GEN_SCRIPT_REPLACE_FILENAME -s v -l version -d 'show version'
+complete -c GEN_SCRIPT_REPLACE_FILENAME -l dir -r -a '(__fish_complete_directories)' -d 'working directory'
 complete -c GEN_SCRIPT_REPLACE_FILENAME -l no- -d 'disable a target'
 complete -c GEN_SCRIPT_REPLACE_FILENAME -l yes- -d 'enable a target'
 
@@ -1162,6 +1195,21 @@ Completions must be **semantically correct for the flag or argument's expected i
 - **Positional arguments follow the same rules** as named flags — complete the type the script actually accepts at that position
 - **Subcommand completions** must be derived from the script's actual subcommand list — never hardcoded stubs that diverge from `__help()` output
 - **No over-completion** — do not offer completions "just in case"; if you are unsure what a flag accepts, read the script's argument handling before writing the completion
+
+## Completion Order Independence
+
+Flags, flag values and the subcommand/positional word may come in **any order**, and completion must work at every position. Both of these complete fully, and so does `{prog} --dir {dir} {tab}`:
+
+```
+buildx --dir {dir} all{tab}
+buildx all --dir {dir}{tab}
+```
+
+- **Never assume the subcommand is word 1.** Find it by scanning the words typed so far (bash `words[@]`, zsh `words`, fish `commandline -opc`), skipping every flag and the value of every flag that takes one. The first remaining word is the subcommand; if there is none, offer the subcommand list
+- **A value-taking flag is declared as such in every shell** (zsh `'--dir[...]:directory:_files -/'`, fish `-r` with an `-a` source, bash a `case "$prev"` branch), so `{prog} --dir {tab}` offers directories only and never the subcommand list, and the word after the value is treated as a fresh position
+- **Flags complete after the subcommand too** — `{prog} all --{tab}` lists the flags valid for `all`, not only the global ones; `--flag=value` and `--flag value` are both handled
+- **A flag already given is not offered again** unless it may repeat
+- **Never key logic on `$COMP_CWORD == 1`, `$prev` alone, zsh `'1:'`/`->first`, or fish `count $cmd -eq 1`** to decide what a word is; those tests break as soon as a flag precedes the subcommand
 
 ## Self-Contained Scripts
 
