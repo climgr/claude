@@ -73,8 +73,15 @@ fi
 Only when the target directory has no `Dockerfile`:
 
 ```bash
-gen-dockerfile --dir . --nogit --template "$template" --repo "$name" --org "$org"
+gen-dockerfile --dir . --nogit --template "$template" \
+  --repo git "$name" --repo reg "$name" --org git "$org" --org reg "$org"
 ```
+
+Always use the scoped form. An unscoped `--repo`/`--org` sets only the registry side
+(`gen-dockerfile --help`: "Override registry repo by default"), so the generated
+`Dockerfile` and `.env.scripts` would take the git URL from the directory instead of
+`https://github.com/$org/$name` (`org.opencontainers.image.source`, `documentation` and
+`ENV_GIT_REPO_URL`). Passing the git URL as a positional argument generates no Dockerfile.
 
 Then:
 1. Copy the master spec in as `AI.md`.
@@ -108,8 +115,11 @@ else
   template="$(grep -- 'using the' Dockerfile | head -1 | sed 's/.*using the \([^ ]*\) template.*/\1/')"
 fi
 
-gen-dockerfile --dir "$tmpdir/$name" --nogit --template "$template" --repo "$name" --org "$org"
+gen-dockerfile --dir "$tmpdir/$name" --nogit --template "$template" \
+  --repo git "$name" --repo reg "$name" --org git "$org" --org reg "$org"
 ```
+
+(Scoped flags, as in Mode A: unscoped ones leave the git URL wrong.)
 
 `$tmpdir/$name` now holds a complete, vanilla template output — `Dockerfile`/
 `Dockerfile.*`, `.env.scripts`, and every `rootfs/**` file. Treat it as the reference to
@@ -207,7 +217,24 @@ The output is bash — it must use `set -eo pipefail`; if gen-script emits `set 
 sed -i 's/^set -e$/set -eo pipefail/' "$tmp_init_d_dir/${pre}-${svcname}.sh"
 ```
 
-**3. Restore all recorded app-specific content into the temp-tree copy.**
+**3. Restore all recorded app-specific content into the temp-tree copy.** Prefer a
+three-way merge over hand restoration; it resolves in one pass and leaves only a few
+mechanical conflict hunks per script (header placeholders, `EXEC_CMD_BIN`, the start-script
+cache hash, resolved exec paths):
+
+```bash
+stamp="$(grep -m1 -- '^##@Version' "$init_script" | sed 's/.*: *//')"
+commit="$(git -C "$TEMPLATE_DIR" log --format=%h -1 --before="$(printf '%s' "$stamp" | cut -c1-8)" -- scripts/other/start-service)"
+git -C "$TEMPLATE_DIR" show "$commit:./scripts/other/start-service" > "$tmpdir/base.sh"
+git merge-file -p "$init_script" "$tmpdir/base.sh" "$TEMPLATE_DIR/scripts/other/start-service" > "$tmpdir/merged.sh" || true
+```
+
+(`base` = the template at the commit matching the script's `##@Version` stamp, `new` = the
+current template; run `gen-script` first so placeholders are filled, then merge the
+result.) Resolve the remaining conflict markers by hand. If no commit matches the stamp,
+fall back to the manual restore below.
+
+Manual restore:
 `SERVICE_NAME` is already correct via `--name`. Restore single-line values with scoped
 `sed -i "s|^KEY=.*|KEY=\"value\"|"`; splice multi-line bodies and custom functions back
 into the same function/section they occupied. The script must only call functions defined
@@ -231,7 +258,7 @@ rm -rf "$tmpdir"
 
 ### Step 6 — Audit for dead references
 
-**5a — Dead env vars.** For each var in `$removed_vars`:
+**6a — Dead env vars.** For each var in `$removed_vars`:
 
 ```bash
 for var in $removed_vars; do
@@ -243,13 +270,14 @@ Fix every hit: `DEFAULT_TEMPLATE_DIR`/`DEFAULT_FILE_DIR` usages are removed outr
 (the entrypoint installs from `rootfs/tmp/etc/` now); `DEFAULT_CONF_DIR` →
 `${CONF_DIR:-/etc/$SERVICE_NAME}`; `DEFAULT_DATA_DIR` → `${DATA_DIR:-/var/$SERVICE_NAME}`;
 anything else — decide from context whether to remove the block or substitute the current
-var. Also remove any `__copy_templates` calls — the function is retired:
+var. Also remove any `__copy_templates` calls from `init.d/*.sh` and from repo scripts in `bin/` — init.d scripts no longer install config that way. The `__copy_templates` function that the template's own `functions/entrypoint.sh` defines and calls (about five call sites) is template-owned and stays; never delete it from that file:
 
 ```bash
-grep -rn -- '__copy_templates' rootfs/usr/local/etc/docker/init.d/ rootfs/usr/local/bin/
+grep -rn -- '__copy_templates' rootfs/usr/local/etc/docker/init.d/ rootfs/usr/local/bin/ \
+  | grep -v -- 'functions/entrypoint.sh'
 ```
 
-**5b — Dead function calls.** The fresh `functions/entrypoint.sh` is ground truth:
+**6b — Dead function calls.** The fresh `functions/entrypoint.sh` is ground truth:
 
 ```bash
 defined_fns="$(grep -oE -- '^__[a-zA-Z_]+' \
@@ -270,6 +298,23 @@ For each dead call: check for a rename in the current template (e.g. `__get_ip` 
 `__get_ip4`/`__get_ip6`) and update; if removed with no replacement, remove the call and
 any block that only makes sense with it. When unsure, check `$TEMPLATE_DIR/scripts/` for
 the current equivalent. Fix every hit before proceeding.
+
+**6c — Template-owned drift.** `rootfs/usr/local/bin/entrypoint.sh` and
+`rootfs/usr/local/etc/docker/functions/entrypoint.sh` are template-owned: they carry no
+project-specific content, so any difference from a fresh generation is stale template
+code (old healthcheck `services+="$name "` line, old `__symlink` tail that aborts the
+entrypoint under `set -e`, and the like), never a project value. Step 3 overwrites them
+from the fresh tree; to check a repo without changing it, generate a fresh tree as in
+Step 1 and run:
+
+```bash
+for f in usr/local/bin/entrypoint.sh usr/local/etc/docker/functions/entrypoint.sh; do
+  diff -q -- "rootfs/$f" "$tmpdir/$name/rootfs/$f" >/dev/null || printf 'DRIFT: %s\n' "$f"
+done
+```
+
+Report every `DRIFT:` line. A repo where Mode B was not run after a template fix keeps
+the old code, so after fixing a template run this check on every repo (see Propagation).
 
 ### Step 7 — Update README.md
 
@@ -331,3 +376,12 @@ retired labels (`base.name`, `schema-version`, duplicates) present.
 Report back: repo type, mode run, every file changed and why, verification results, and
 anything preserved by the `05-custom.sh`/hand-crafted guards. Do NOT commit — the main
 instance owns `COMMIT_MESS` and `gitcommit`.
+
+---
+
+## Propagation across repos
+
+A template fix reaches a repo only when Mode B runs there. After changing a template-owned
+file, sweep every repo under `dockersrc/*` and `casjaysdevdocker/*`: for each, run Step 1
+and check 6c read-only, collect the repos that report `DRIFT:`, then run Mode B on each of
+those. One repo per run, one report per repo; the main instance commits each separately.
