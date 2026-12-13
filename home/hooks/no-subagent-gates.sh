@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612131541-git
+##@Version           :  202612131633-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, October 07, 2026 12:00 EDT
 # @@File             :  no-subagent-gates.sh
 # @@Description      :  PreToolUse hook: blocks make and test-runner commands when the top-level agent_id field is present, enforcing "agents never run tests, builds, or gates".
-# @@Changelog        :  Recognizes more test runners (jest, vitest, mocha, tox, nox, python -m pytest/unittest, mvn verify, gradle clean test, sbt, lein, meson, bazel, bats, ginkgo, xcodebuild, playwright, cypress, deno/bun) and linters (eslint, prettier --check, tsc --noEmit, biome, mypy, pyright, flake8, pylint, black, isort, revive, gosec, hadolint, yamllint, actionlint, markdownlint, ansible-lint, tflint, terraform validate, sqlfluff, clang-format, dart format, mix dialyzer) as evidence. Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Also blocks the dockersrc image test pipelines (go-workflow, rust-workflow) and gotestsum from a subagent. Earlier: Also blocks the template test-tier scripts (tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, directly or through bash/sh) and the swift, flutter, dart, composer, rake and bundle exec test runners, matching the language conventions' test targets. Log the caller agent_id, agent_type, and payload keys on every block, to diagnose a main session blocked in error.
+# @@Changelog        :  Project test and lint scripts count as evidence (and test scripts are blocked for subagents): tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, any tests/**/*test*.sh and scripts/**/*test*.sh, a bare ./test.sh, ./tests.sh, ./run_tests.sh, and *lint*.sh under tests/ or scripts/, run directly, through bash/sh, from another directory or behind a wrapper; `bash -n` on one is a syntax check, not a run. Earlier: Recognizes more test runners (jest, vitest, mocha, tox, nox, python -m pytest/unittest, mvn verify, gradle clean test, sbt, lein, meson, bazel, bats, ginkgo, xcodebuild, playwright, cypress, deno/bun) and linters (eslint, prettier --check, tsc --noEmit, biome, mypy, pyright, flake8, pylint, black, isort, revive, gosec, hadolint, yamllint, actionlint, markdownlint, ansible-lint, tflint, terraform validate, sqlfluff, clang-format, dart format, mix dialyzer) as evidence. Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Also blocks the dockersrc image test pipelines (go-workflow, rust-workflow) and gotestsum from a subagent. Earlier: Also blocks the template test-tier scripts (tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, directly or through bash/sh) and the swift, flutter, dart, composer, rake and bundle exec test runners, matching the language conventions' test targets. Log the caller agent_id, agent_type, and payload keys on every block, to diagnose a main session blocked in error.
 # @@TODO             :  None
 # @@Other            :  Mirrors no-subagent-commit.sh; the main session owns the test gate, the lint gate, and the commit.
 # @@Resource         :  CLAUDE.md - Agent Usage - "Agents never run tests, builds, or gates"
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612131541-git"
+VERSION="202612131633-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -117,7 +117,13 @@ JS_RUNNERS = {"npm", "yarn", "pnpm", "bun"}
 # The template test tiers (tests/run_tests.sh basic tier, incus.sh, virt.sh,
 # e2e.sh, docker.sh): developer-initiated runs that start containers or VMs, so
 # a subagent never launches them any more than it runs make test.
-TIER_SCRIPT_RE = re.compile(r"(^|/)tests/(run_tests|docker|incus|virt|e2e)\.sh$")
+# Any project test script counts, not only the tiers: tests/**/*test*.sh,
+# scripts/**/*test*.sh and a bare test.sh / tests.sh / run_tests.sh.
+TIER_SCRIPT_RE = re.compile(
+    r"(^|/)tests?/([\w.@-]+/)*(run_tests?|docker|incus|virt|e2e|e2e[-_][\w-]+|[\w-]*test[\w-]*)\.sh$"
+    r"|(^|/)scripts?/([\w.@-]+/)*[\w-]*test[\w-]*\.sh$"
+    r"|^(\./)?(run_)?tests?\.sh$"
+)
 SHELL_HEADS = {"bash", "sh", "zsh", "dash", "ksh"}
 
 
@@ -159,7 +165,7 @@ cmd = strip_heredoc_bodies(cmd)
 # Cheap pre-filter: nothing resembling a gate command anywhere -> allow.
 GATE_WORD_RE = (
     r"\b(make|gmake|pytest|py\.test|rspec|phpunit|ctest|nosetests|tox|test|nextest|clippy|go-workflow|rust-workflow|gotestsum|mvn|gradle|dotnet|mix"
-    r"|swift|flutter|dart|composer|rake|bundle|jest|vitest|mocha|nox|ginkgo|bats|busted|deno|sbt|lein|meson|bazel|bazelisk|stack|cabal|dune|crystal|xcodebuild|playwright|cypress|python3?(\\.\\d+)?)\b|tests/"
+    r"|swift|flutter|dart|composer|rake|bundle|jest|vitest|mocha|nox|ginkgo|bats|busted|deno|sbt|lein|meson|bazel|bazelisk|stack|cabal|dune|crystal|xcodebuild|playwright|cypress|python3?(\.\d+)?)\b|tests?/|scripts?/|[\w-]*test[\w-]*\.sh"
 )
 if not re.search(GATE_WORD_RE, cmd):
     sys.exit(0)
@@ -196,7 +202,7 @@ def is_gate(tokens):
         return True
     if TIER_SCRIPT_RE.search(tokens[0]):
         return True
-    if head in SHELL_HEADS and any(TIER_SCRIPT_RE.search(t) for t in tokens[1:3]):
+    if head in SHELL_HEADS and "-n" not in tokens[1:3] and any(TIER_SCRIPT_RE.search(t) for t in tokens[1:3]):
         return True
     if head in ("go-workflow", "rust-workflow", "gotestsum"):
         return True

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612131541-git
+##@Version           :  202612131633-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, August 30, 2026 22:00 EDT
 # @@File             :  test-lint-mark.sh
 # @@Description      :  PostToolUse Bash hook: records per session/project that a test-gate or lint-gate command exited 0, pairing with enforce-test-lint-gate.sh.
-# @@Changelog        :  Recognizes more test runners (jest, vitest, mocha, tox, nox, python -m pytest/unittest, mvn verify, gradle clean test, sbt, lein, meson, bazel, bats, ginkgo, xcodebuild, playwright, cypress, deno/bun) and linters (eslint, prettier --check, tsc --noEmit, biome, mypy, pyright, flake8, pylint, black, isort, revive, gosec, hadolint, yamllint, actionlint, markdownlint, ansible-lint, tflint, terraform validate, sqlfluff, clang-format, dart format, mix dialyzer) as evidence. Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: Evidence matching is now segment-aware (a command that only echoes/greps/prints a gate command no longer counts), `make lint` counts as lint evidence for non-Go/Rust projects (their *_conventions.md lint target; Go/Rust keep the lint-agent gate), and every marker line carries the epoch so the gate can reject evidence older than the last code change. Earlier: Fixed a bug where this hook never wrote a marker for any command, pass or fail: the success check read a nonexistent .tool_response.exit_code field, which jq always defaulted to 1 via `// 1`. Replaced with a check of whether tool_response is an object (success) vs. a bare error string (nonzero exit) — the field Bash's tool_response actually carries, confirmed live. Previously test/lint patterns and the script-collection manifest disqualifier list were expanded to also recognize Kotlin/Gradle, Java/Maven, Ruby, PHP, Swift, Dart/Flutter, C/C++, .NET, and Elixir — kept in sync with enforce-test-lint-gate.sh's MANIFESTS/TEST_CMD_RE/LINT_CMD_RE.
+# @@Changelog        :  Project test and lint scripts count as evidence (and test scripts are blocked for subagents): tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, any tests/**/*test*.sh and scripts/**/*test*.sh, a bare ./test.sh, ./tests.sh, ./run_tests.sh, and *lint*.sh under tests/ or scripts/, run directly, through bash/sh, from another directory or behind a wrapper; `bash -n` on one is a syntax check, not a run. Earlier: Recognizes more test runners (jest, vitest, mocha, tox, nox, python -m pytest/unittest, mvn verify, gradle clean test, sbt, lein, meson, bazel, bats, ginkgo, xcodebuild, playwright, cypress, deno/bun) and linters (eslint, prettier --check, tsc --noEmit, biome, mypy, pyright, flake8, pylint, black, isort, revive, gosec, hadolint, yamllint, actionlint, markdownlint, ansible-lint, tflint, terraform validate, sqlfluff, clang-format, dart format, mix dialyzer) as evidence. Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: Evidence matching is now segment-aware (a command that only echoes/greps/prints a gate command no longer counts), `make lint` counts as lint evidence for non-Go/Rust projects (their *_conventions.md lint target; Go/Rust keep the lint-agent gate), and every marker line carries the epoch so the gate can reject evidence older than the last code change. Earlier: Fixed a bug where this hook never wrote a marker for any command, pass or fail: the success check read a nonexistent .tool_response.exit_code field, which jq always defaulted to 1 via `// 1`. Replaced with a check of whether tool_response is an object (success) vs. a bare error string (nonzero exit) — the field Bash's tool_response actually carries, confirmed live. Previously test/lint patterns and the script-collection manifest disqualifier list were expanded to also recognize Kotlin/Gradle, Java/Maven, Ruby, PHP, Swift, Dart/Flutter, C/C++, .NET, and Elixir — kept in sync with enforce-test-lint-gate.sh's MANIFESTS/TEST_CMD_RE/LINT_CMD_RE.
 # @@TODO             :  None
 # @@Other              :  Only marks when tool_response is an object and interrupted == false — a failed or timed-out run must never count as passing.
 # @@Resource         :  CLAUDE.md - Commit Workflow (Test gate, Lint gate), home/hooks/spec-guard-mark.sh
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612131541-git"
+VERSION="202612131633-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -euo pipefail
 
@@ -70,7 +70,7 @@ TEST_LINT_MARK_SESSION_ID=$(printf '%s' "$TEST_LINT_MARK_INPUT" | jq -r 'try (.s
 # like still counts, while `docker run img echo go test` and
 # `incus exec c -- grep "make test" f` (a reader before the match) do not.
 __test_lint_mark_matches() {
-  local re="$1" cmd="$2" seg hit off before word
+  local re="$1" cmd="$2" seg hit off before word syntax_flag shell_seen
   while IFS= read -r seg; do
     seg="${seg#"${seg%%[![:space:]]*}"}"
     [ -z "$seg" ] && continue
@@ -78,13 +78,20 @@ __test_lint_mark_matches() {
     [ -z "$hit" ] && continue
     off="${hit%%:*}"
     before="${seg:0:off}"
+    syntax_flag=0
+    shell_seen=0
     for word in $before; do
       word="${word//[\"\']/}"
       word="${word##*/}"
       case "$word" in
         echo|printf|cat|grep|egrep|fgrep|rg|less|more|head|tail|sed|awk|man|which|type|whereis|ls|find|jq|wc|diff|git) continue 2 ;;
+        shellcheck|shfmt|chmod|chown|stat|file|cp|mv|rm|touch|vim|vi|nano|bat|realpath|dirname|basename|readlink|test|\[) continue 2 ;;
+        -n) syntax_flag=1 ;;
+        bash|sh|zsh|dash|ksh) shell_seen=1 ;;
       esac
     done
+    # `bash -n tests/test.sh` checks syntax; it does not run the script.
+    [ "$syntax_flag" = "1" ] && [ "$shell_seen" = "1" ] && continue
     return 0
   done < <(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||;|\|)/\n/g')
   return 1
@@ -119,6 +126,10 @@ TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\b(yarn|pnpm|bun)[[:space:]]+
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\b(tox|nox)\\b|\\bpython3?[[:space:]]+-m[[:space:]]+(pytest|unittest)\\b"
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\bmvnw?([[:space:]]+[^[:space:]]+)*[[:space:]]+(test|verify)\\b|\\b(gradle|gradlew|\\./gradlew)([[:space:]]+(clean|-[^[:space:]]+))*[[:space:]]+test\\b|\\bsbt[[:space:]]+test\\b|\\blein[[:space:]]+test\\b"
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\bmeson[[:space:]]+test\\b|\\bbazel[[:space:]]+test\\b|\\bxcodebuild\\b[^|;&]*\\btest\\b|\\bginkgo\\b|\\bbats\\b|\\bbusted\\b"
+# Project test scripts: tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, any
+# tests/**/*test*.sh, scripts/**/*test*.sh, and a bare ./test.sh, ./tests.sh, ./run_tests.sh.
+TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|(^|[[:space:]'\"=])([^[:space:]'\"|;&]*/)?tests?/([A-Za-z0-9_.@-]+/)*(run_tests?|docker|incus|virt|e2e|e2e[-_][A-Za-z0-9_-]+|[A-Za-z0-9_-]*test[A-Za-z0-9_-]*)\\.sh\\b"
+TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|(^|[[:space:]'\"=])([^[:space:]'\"|;&]*/)?scripts?/([A-Za-z0-9_.@-]+/)*[A-Za-z0-9_-]*test[A-Za-z0-9_-]*\\.sh\\b|(^|[[:space:]'\"=])(\\./)?(run_)?tests?\\.sh\\b"
 __test_lint_mark_matches "$TEST_LINT_MARK_TEST_RE" "$TEST_LINT_MARK_CMD" && TEST_LINT_MARK_IS_TEST=1
 __test_lint_mark_matches '\bbash[[:space:]]+-n\b' "$TEST_LINT_MARK_CMD" && TEST_LINT_MARK_IS_BASHN=1
 # Lint gates: script-lint/go-lint/rust-lint agents (shell/Go/Rust), `npm run
@@ -162,6 +173,8 @@ TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bhadolint\\b|\\byamllint\\b|
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bterraform[[:space:]]+(validate|fmt[[:space:]]+-check)\\b|\\bbuf[[:space:]]+lint\\b|\\bsqlfluff[[:space:]]+lint\\b|\\bluacheck\\b|\\bstylua\\b[^|;&]*--check\\b"
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bpsalm\\b|\\breek\\b|\\bswiftformat\\b[^|;&]*--lint\\b|\\bclang-format\\b[^|;&]*--dry-run\\b"
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bdart[[:space:]]+format\\b[^|;&]*--(output=none|set-exit-if-changed)\\b|\\bmix[[:space:]]+dialyzer\\b"
+# Project lint scripts: any tests|scripts/**/*lint*.sh and a bare ./lint.sh.
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|(^|[[:space:]'\"=])([^[:space:]'\"|;&]*/)?(tests?|scripts?)/([A-Za-z0-9_.@-]+/)*[A-Za-z0-9_-]*lint[A-Za-z0-9_-]*\\.sh\\b|(^|[[:space:]'\"=])(\\./)?lint\\.sh\\b"
 __test_lint_mark_matches "$TEST_LINT_MARK_LINT_RE" "$TEST_LINT_MARK_CMD" && TEST_LINT_MARK_IS_LINT=1
 # `make lint` is the lint target the Node/TS, Python, Kotlin, Java, Ruby, PHP,
 # Swift, Dart, C/C++, .NET and Elixir *_conventions.md files define (it runs
