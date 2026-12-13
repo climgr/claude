@@ -1209,6 +1209,8 @@ buildx all --dir {dir}{tab}
 - **A value-taking flag is declared as such in every shell** (zsh `'--dir[...]:directory:_files -/'`, fish `-r` with an `-a` source, bash a `case "$prev"` branch), so `{prog} --dir {tab}` offers directories only and never the subcommand list, and the word after the value is treated as a fresh position
 - **Flags complete after the subcommand too** — `{prog} all --{tab}` lists the flags valid for `all`, not only the global ones; `--flag=value` and `--flag value` are both handled
 - **A flag already given is not offered again** unless it may repeat
+- **Values come from the same definition as `__help()`** — the commands, flags and fixed values offered are generated from or checked against the help text so the two cannot drift; values that depend on state (profile names, running services) are asked of the script at completion time, never hardcoded in the completion file
+- **Every supported shell behaves the same**, and a test per shell drives both orders above (`{prog} {command} {flag} {tab}` and `{prog} {flag} {tab} {command}`) and fails when a command, flag or value is missing from the offer
 - **Never key logic on `$COMP_CWORD == 1`, `$prev` alone, zsh `'1:'`/`->first`, or fish `count $cmd -eq 1`** to decide what a word is; those tests break as soon as a flag precedes the subcommand
 
 ## Self-Contained Scripts
