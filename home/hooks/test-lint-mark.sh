@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612131516-git
+##@Version           :  202612131541-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, August 30, 2026 22:00 EDT
 # @@File             :  test-lint-mark.sh
 # @@Description      :  PostToolUse Bash hook: records per session/project that a test-gate or lint-gate command exited 0, pairing with enforce-test-lint-gate.sh.
-# @@Changelog        :  Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: Evidence matching is now segment-aware (a command that only echoes/greps/prints a gate command no longer counts), `make lint` counts as lint evidence for non-Go/Rust projects (their *_conventions.md lint target; Go/Rust keep the lint-agent gate), and every marker line carries the epoch so the gate can reject evidence older than the last code change. Earlier: Fixed a bug where this hook never wrote a marker for any command, pass or fail: the success check read a nonexistent .tool_response.exit_code field, which jq always defaulted to 1 via `// 1`. Replaced with a check of whether tool_response is an object (success) vs. a bare error string (nonzero exit) — the field Bash's tool_response actually carries, confirmed live. Previously test/lint patterns and the script-collection manifest disqualifier list were expanded to also recognize Kotlin/Gradle, Java/Maven, Ruby, PHP, Swift, Dart/Flutter, C/C++, .NET, and Elixir — kept in sync with enforce-test-lint-gate.sh's MANIFESTS/TEST_CMD_RE/LINT_CMD_RE.
+# @@Changelog        :  Recognizes more test runners (jest, vitest, mocha, tox, nox, python -m pytest/unittest, mvn verify, gradle clean test, sbt, lein, meson, bazel, bats, ginkgo, xcodebuild, playwright, cypress, deno/bun) and linters (eslint, prettier --check, tsc --noEmit, biome, mypy, pyright, flake8, pylint, black, isort, revive, gosec, hadolint, yamllint, actionlint, markdownlint, ansible-lint, tflint, terraform validate, sqlfluff, clang-format, dart format, mix dialyzer) as evidence. Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: Evidence matching is now segment-aware (a command that only echoes/greps/prints a gate command no longer counts), `make lint` counts as lint evidence for non-Go/Rust projects (their *_conventions.md lint target; Go/Rust keep the lint-agent gate), and every marker line carries the epoch so the gate can reject evidence older than the last code change. Earlier: Fixed a bug where this hook never wrote a marker for any command, pass or fail: the success check read a nonexistent .tool_response.exit_code field, which jq always defaulted to 1 via `// 1`. Replaced with a check of whether tool_response is an object (success) vs. a bare error string (nonzero exit) — the field Bash's tool_response actually carries, confirmed live. Previously test/lint patterns and the script-collection manifest disqualifier list were expanded to also recognize Kotlin/Gradle, Java/Maven, Ruby, PHP, Swift, Dart/Flutter, C/C++, .NET, and Elixir — kept in sync with enforce-test-lint-gate.sh's MANIFESTS/TEST_CMD_RE/LINT_CMD_RE.
 # @@TODO             :  None
 # @@Other              :  Only marks when tool_response is an object and interrupted == false — a failed or timed-out run must never count as passing.
 # @@Resource         :  CLAUDE.md - Commit Workflow (Test gate, Lint gate), home/hooks/spec-guard-mark.sh
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612131516-git"
+VERSION="202612131541-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -euo pipefail
 
@@ -113,6 +113,12 @@ TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\bswift[[:space:]]+test\b"
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\bflutter[[:space:]]+test\b|\bdart[[:space:]]+test\b"
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\bctest\b|\bdotnet[[:space:]]+test\b|\bmix[[:space:]]+test\b"
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\bgo-workflow\b|\brust-workflow\b|\bgotestsum\b|\\bcargo${TEST_LINT_MARK_CARGO_OPTS}[[:space:]]+nextest[[:space:]]+run\\b"
+# JS/TS runners, Python runners, JVM phases, and native/other build-system test verbs.
+# Must stay in sync with enforce-test-lint-gate.sh's TEST_CMD_RE.
+TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\b(yarn|pnpm|bun)[[:space:]]+(run[[:space:]]+)?test\\b|\\b(jest|vitest|mocha)\\b|\\bplaywright[[:space:]]+test\\b|\\bcypress[[:space:]]+run\\b|\\bdeno[[:space:]]+test\\b"
+TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\b(tox|nox)\\b|\\bpython3?[[:space:]]+-m[[:space:]]+(pytest|unittest)\\b"
+TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\bmvnw?([[:space:]]+[^[:space:]]+)*[[:space:]]+(test|verify)\\b|\\b(gradle|gradlew|\\./gradlew)([[:space:]]+(clean|-[^[:space:]]+))*[[:space:]]+test\\b|\\bsbt[[:space:]]+test\\b|\\blein[[:space:]]+test\\b"
+TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\bmeson[[:space:]]+test\\b|\\bbazel[[:space:]]+test\\b|\\bxcodebuild\\b[^|;&]*\\btest\\b|\\bginkgo\\b|\\bbats\\b|\\bbusted\\b"
 __test_lint_mark_matches "$TEST_LINT_MARK_TEST_RE" "$TEST_LINT_MARK_CMD" && TEST_LINT_MARK_IS_TEST=1
 __test_lint_mark_matches '\bbash[[:space:]]+-n\b' "$TEST_LINT_MARK_CMD" && TEST_LINT_MARK_IS_BASHN=1
 # Lint gates: script-lint/go-lint/rust-lint agents (shell/Go/Rust), `npm run
@@ -146,6 +152,16 @@ TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bmix[[:space:]]+credo\b|\bmix
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bgo-workflow\b|\brust-workflow\b|\bgolangci-lint[[:space:]]+run\b|\bstaticcheck\b"
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bgo${TEST_LINT_MARK_GO_OPTS}[[:space:]]+vet\\b|\\bgofmt[[:space:]]+-l\\b|\\bcargo${TEST_LINT_MARK_CARGO_OPTS}[[:space:]]+clippy\\b|\\bcargo\\b[^|;&]*\\bfmt\\b[^|;&]*--check\\b"
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bshellcheck\b|\bshfmt[[:space:]]+-d\b|\bktlint\b|\bdetekt\b"
+# JS/TS, Python, Go, container/CI/docs/infra and remaining-language lint checks.
+# Must stay in sync with enforce-test-lint-gate.sh's LINT_CMD_RE.
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\beslint\\b|\\bprettier\\b[^|;&]*--check\\b|\\btsc\\b[^|;&]*--noEmit\\b|\\bbiome[[:space:]]+(check|lint|ci)\\b|\\boxlint\\b|\\bstylelint\\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\b(yarn|pnpm|bun)[[:space:]]+(run[[:space:]]+)?lint\\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bmypy\\b|\\bpyright\\b|\\bflake8\\b|\\bpylint\\b|\\bblack\\b[^|;&]*--check\\b|\\bisort\\b[^|;&]*--check(-only)?\\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\brevive\\b|\\bgolint\\b|\\berrcheck\\b|\\bgosec\\b|\\bgofumpt[[:space:]]+-l\\b|\\bgoimports[[:space:]]+-l\\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bhadolint\\b|\\byamllint\\b|\\bactionlint\\b|\\bmarkdownlint(-cli2)?\\b|\\bbashate\\b|\\bansible-lint\\b|\\btflint\\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bterraform[[:space:]]+(validate|fmt[[:space:]]+-check)\\b|\\bbuf[[:space:]]+lint\\b|\\bsqlfluff[[:space:]]+lint\\b|\\bluacheck\\b|\\bstylua\\b[^|;&]*--check\\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bpsalm\\b|\\breek\\b|\\bswiftformat\\b[^|;&]*--lint\\b|\\bclang-format\\b[^|;&]*--dry-run\\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bdart[[:space:]]+format\\b[^|;&]*--(output=none|set-exit-if-changed)\\b|\\bmix[[:space:]]+dialyzer\\b"
 __test_lint_mark_matches "$TEST_LINT_MARK_LINT_RE" "$TEST_LINT_MARK_CMD" && TEST_LINT_MARK_IS_LINT=1
 # `make lint` is the lint target the Node/TS, Python, Kotlin, Java, Ruby, PHP,
 # Swift, Dart, C/C++, .NET and Elixir *_conventions.md files define (it runs

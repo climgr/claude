@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612131516-git
+##@Version           :  202612131541-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, August 30, 2026 22:00 EDT
 # @@File             :  enforce-test-lint-gate.sh
 # @@Description      :  PreToolUse Bash hook: blocks the commit wrapper's `--dir <path> all` form unless the test and lint gates ran and passed this session for that project.
-# @@Changelog        :  Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: PROMPT.md (the human-owned prompt/instructions file) is a known non-spec root file. Earlier: Stricter evidence: a command only counts when a segment that does not start with a reader/printer (echo, grep, cat, ...) matches the gate pattern; evidence older than the newest changed code file (git status, docs and meta files excluded) is stale and blocks; `make lint` counts as lint evidence for projects other than Go/Rust (their *_conventions.md lint target; Go/Rust keep the lint agents); the block message names make/Docker forms instead of host commands. A spec-collection project with no root-level .md to re-read (nothing to test or read) no longer blocks the commit. Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error.
+# @@Changelog        :  Recognizes more test runners (jest, vitest, mocha, tox, nox, python -m pytest/unittest, mvn verify, gradle clean test, sbt, lein, meson, bazel, bats, ginkgo, xcodebuild, playwright, cypress, deno/bun) and linters (eslint, prettier --check, tsc --noEmit, biome, mypy, pyright, flake8, pylint, black, isort, revive, gosec, hadolint, yamllint, actionlint, markdownlint, ansible-lint, tflint, terraform validate, sqlfluff, clang-format, dart format, mix dialyzer) as evidence. Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Honors the custom dockersrc go/rust image commands (go-workflow, rust-workflow, gotestsum, cargo nextest run) and the claudemgr template gate commands (staticcheck, golangci-lint run, go vet, gofmt -l, cargo clippy, cargo fmt --check, shellcheck, shfmt -d, ktlint, detekt) as test/lint evidence. Earlier: PROMPT.md (the human-owned prompt/instructions file) is a known non-spec root file. Earlier: Stricter evidence: a command only counts when a segment that does not start with a reader/printer (echo, grep, cat, ...) matches the gate pattern; evidence older than the newest changed code file (git status, docs and meta files excluded) is stale and blocks; `make lint` counts as lint evidence for projects other than Go/Rust (their *_conventions.md lint target; Go/Rust keep the lint agents); the block message names make/Docker forms instead of host commands. A spec-collection project with no root-level .md to re-read (nothing to test or read) no longer blocks the commit. Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error.
 # @@TODO             :  None
 # @@Other            :  Pairs with test-lint-mark.sh's per-session markers; a project-type heuristic picks the test path (manifest, script-collection re-read, or *.md fallback). TEST_LINT_GATE_OVERRIDE=1 <gitcommit ...> bypasses the gate for that one call — user-directed only, never Claude's own initiative.
 # @@Resource         :  CLAUDE.md - Commit Workflow, home/hooks/test-lint-mark.sh, home/hooks/spec-guard.sh
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612131516-git"
+VERSION="202612131541-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -euo pipefail
 
@@ -207,6 +207,14 @@ TEST_CMD_RE = re.compile(
     r"|\bdotnet\s+test\b"
     r"|\bmix\s+test\b"
     r"|\bgo-workflow\b|\brust-workflow\b|\bgotestsum\b|\bcargo" + CARGO_OPTS + r"\s+nextest\s+run\b"
+    # JS/TS runners (yarn/pnpm/bun test, jest, vitest, mocha, Playwright, Cypress, deno)
+    r"|\b(yarn|pnpm|bun)\s+(run\s+)?test\b|\b(jest|vitest|mocha)\b|\bplaywright\s+test\b|\bcypress\s+run\b|\bdeno\s+test\b"
+    # Python runners (tox, nox, python -m pytest/unittest)
+    r"|\b(tox|nox)\b|\bpython3?\s+-m\s+(pytest|unittest)\b"
+    # JVM: Maven phases after other goals, Gradle after clean, sbt, lein
+    r"|\bmvnw?(\s+\S+)*\s+(test|verify)\b|\b(gradle|gradlew|\./gradlew)(\s+(clean|-\S+))*\s+test\b|\bsbt\s+test\b|\blein\s+test\b"
+    # Native and other build systems with a documented test verb
+    r"|\bmeson\s+test\b|\bbazel\s+test\b|\bxcodebuild\b[^|;&]*\btest\b|\bginkgo\b|\bbats\b|\bbusted\b"
 )
 BASHN_RE = re.compile(r"\bbash\s+-n\b")
 MAKE_LINT_RE = re.compile(r"\bmake" + MAKE_OPTS + r"\s+lint\b")
@@ -285,6 +293,19 @@ LINT_CMD_RE = re.compile(
     r"|\bgo-workflow\b|\brust-workflow\b|\bgolangci-lint\s+run\b|\bstaticcheck\b"
     r"|\bgo" + GO_OPTS + r"\s+vet\b|\bgofmt\s+-l\b|\bcargo" + CARGO_OPTS + r"\s+clippy\b|\bcargo\b[^|;&]*\bfmt\b[^|;&]*--check\b"
     r"|\bshellcheck\b|\bshfmt\s+-d\b|\bktlint\b|\bdetekt\b"
+    # JS/TS
+    r"|\beslint\b|\bprettier\b[^|;&]*--check\b|\btsc\b[^|;&]*--noEmit\b|\bbiome\s+(check|lint|ci)\b|\boxlint\b|\bstylelint\b"
+    r"|\b(yarn|pnpm|bun)\s+(run\s+)?lint\b"
+    # Python
+    r"|\bmypy\b|\bpyright\b|\bflake8\b|\bpylint\b|\bblack\b[^|;&]*--check\b|\bisort\b[^|;&]*--check(-only)?\b"
+    # Go
+    r"|\brevive\b|\bgolint\b|\berrcheck\b|\bgosec\b|\bgofumpt\s+-l\b|\bgoimports\s+-l\b"
+    # Container, CI, docs and infra files
+    r"|\bhadolint\b|\byamllint\b|\bactionlint\b|\bmarkdownlint(-cli2)?\b|\bbashate\b|\bansible-lint\b|\btflint\b"
+    r"|\bterraform\s+(validate|fmt\s+-check)\b|\bbuf\s+lint\b|\bsqlfluff\s+lint\b|\bluacheck\b|\bstylua\b[^|;&]*--check\b"
+    # Remaining languages with a documented format/analyze check
+    r"|\bpsalm\b|\breek\b|\bswiftformat\b[^|;&]*--lint\b|\bclang-format\b[^|;&]*--dry-run\b"
+    r"|\bdart\s+format\b[^|;&]*--(output=none|set-exit-if-changed)\b|\bmix\s+dialyzer\b"
 )
 # No new lint-agent subagent_types are added for the languages below —
 # coverage is via TEST_CMD_RE/LINT_CMD_RE direct-command matching plus a

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612131516-git
+##@Version           :  202612131541-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, October 07, 2026 12:00 EDT
 # @@File             :  no-subagent-gates.sh
 # @@Description      :  PreToolUse hook: blocks make and test-runner commands when the top-level agent_id field is present, enforcing "agents never run tests, builds, or gates".
-# @@Changelog        :  Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Also blocks the dockersrc image test pipelines (go-workflow, rust-workflow) and gotestsum from a subagent. Earlier: Also blocks the template test-tier scripts (tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, directly or through bash/sh) and the swift, flutter, dart, composer, rake and bundle exec test runners, matching the language conventions' test targets. Log the caller agent_id, agent_type, and payload keys on every block, to diagnose a main session blocked in error.
+# @@Changelog        :  Recognizes more test runners (jest, vitest, mocha, tox, nox, python -m pytest/unittest, mvn verify, gradle clean test, sbt, lein, meson, bazel, bats, ginkgo, xcodebuild, playwright, cypress, deno/bun) and linters (eslint, prettier --check, tsc --noEmit, biome, mypy, pyright, flake8, pylint, black, isort, revive, gosec, hadolint, yamllint, actionlint, markdownlint, ansible-lint, tflint, terraform validate, sqlfluff, clang-format, dart format, mix dialyzer) as evidence. Gate commands wrapped in docker, podman, nerdctl, incus, lxc, kubectl, ssh, vagrant, multipass, machinectl, sh -c and the like are recognized as test/lint evidence (and, in no-subagent-gates.sh, blocked for subagents): make/go/cargo options before the verb (make -C dir test, go -C dir test, cargo +nightly test) match, and a reader or printer (echo, grep, cat, git, ...) before the match makes it an argument, not a command. Earlier: Also blocks the dockersrc image test pipelines (go-workflow, rust-workflow) and gotestsum from a subagent. Earlier: Also blocks the template test-tier scripts (tests/run_tests.sh, docker.sh, incus.sh, virt.sh, e2e.sh, directly or through bash/sh) and the swift, flutter, dart, composer, rake and bundle exec test runners, matching the language conventions' test targets. Log the caller agent_id, agent_type, and payload keys on every block, to diagnose a main session blocked in error.
 # @@TODO             :  None
 # @@Other            :  Mirrors no-subagent-commit.sh; the main session owns the test gate, the lint gate, and the commit.
 # @@Resource         :  CLAUDE.md - Agent Usage - "Agents never run tests, builds, or gates"
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612131516-git"
+VERSION="202612131541-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -101,13 +101,18 @@ CONTAINER_HEADS = {
     "incus", "lxc", "lxd", "kubectl", "oc", "nsenter", "chroot", "distrobox", "toolbox",
     "machinectl", "systemd-nspawn", "vagrant", "multipass", "limactl", "lima", "ssh",
     "virsh", "virt-customize", "ctr", "crictl", "runc", "apptainer", "singularity",
+    "lxd.lxc", "lxc-attach", "lxc-execute", "systemd-run", "pct", "qm", "colima", "orb", "orbctl",
+    "devcontainer", "gcloud", "sshpass", "mosh", "su", "runuser", "nix-shell", "nix",
+    "earthly", "dagger", "act", "unshare", "bwrap", "firejail", "proot", "fakeroot", "scl",
+    "flatpak", "capsh", "jailer", "firecracker", "qemu-system-x86_64", "qemu-system-aarch64",
 }
 # Readers and printers: a gate command that only appears as their argument is data.
 INERT_HEADS = {
     "echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "less", "more", "head", "tail",
     "sed", "awk", "man", "which", "type", "whereis", "ls", "find", "jq", "wc", "diff", "git",
 }
-BARE_RUNNERS = {"make", "gmake", "pytest", "py.test", "rspec", "phpunit", "ctest", "nosetests", "tox"}
+BARE_RUNNERS = {"make", "gmake", "pytest", "py.test", "rspec", "phpunit", "ctest", "nosetests", "tox",
+                "nox", "jest", "vitest", "mocha", "ginkgo", "bats", "busted"}
 JS_RUNNERS = {"npm", "yarn", "pnpm", "bun"}
 # The template test tiers (tests/run_tests.sh basic tier, incus.sh, virt.sh,
 # e2e.sh, docker.sh): developer-initiated runs that start containers or VMs, so
@@ -154,7 +159,7 @@ cmd = strip_heredoc_bodies(cmd)
 # Cheap pre-filter: nothing resembling a gate command anywhere -> allow.
 GATE_WORD_RE = (
     r"\b(make|gmake|pytest|py\.test|rspec|phpunit|ctest|nosetests|tox|test|nextest|clippy|go-workflow|rust-workflow|gotestsum|mvn|gradle|dotnet|mix"
-    r"|swift|flutter|dart|composer|rake|bundle)\b|tests/"
+    r"|swift|flutter|dart|composer|rake|bundle|jest|vitest|mocha|nox|ginkgo|bats|busted|deno|sbt|lein|meson|bazel|bazelisk|stack|cabal|dune|crystal|xcodebuild|playwright|cypress|python3?(\\.\\d+)?)\b|tests/"
 )
 if not re.search(GATE_WORD_RE, cmd):
     sys.exit(0)
@@ -195,8 +200,15 @@ def is_gate(tokens):
         return True
     if head in ("go-workflow", "rust-workflow", "gotestsum"):
         return True
-    if head in ("swift", "flutter", "dart", "composer", "rake"):
-        return has_pair(tokens, head, {"test"})
+    if head in ("swift", "flutter", "dart", "composer", "rake", "deno", "sbt", "lein", "meson",
+                "bazel", "bazelisk", "stack", "cabal", "dune", "crystal"):
+        return has_pair(tokens, head, {"test", "runtest", "spec"})
+    if head in ("python", "python3") or re.match(r"^python3\.\d+$", head):
+        return has_pair(tokens, "-m", {"pytest", "unittest"})
+    if head == "xcodebuild":
+        return "test" in tokens[1:] or "test-without-building" in tokens[1:]
+    if head in ("playwright", "cypress"):
+        return has_pair(tokens, head, {"test", "run"})
     if head == "bundle":
         return has_pair(tokens, "bundle", {"exec"}) and any(
             t.rsplit("/", 1)[-1] in ("rspec", "rake") for t in tokens[1:6]
@@ -241,14 +253,12 @@ def is_gate(tokens):
                 return True
             if re.search(r"\s", tok) and text_has_gate(tok):
                 return True
-            for first, seconds in (("go", {"test"}), ("cargo", {"test", "nextest", "clippy"}),
-                                   ("npm", {"test"}), ("yarn", {"test"}), ("pnpm", {"test"}),
-                                   ("swift", {"test"}), ("flutter", {"test"}), ("dart", {"test"}),
-                                   ("composer", {"test"}), ("rake", {"test"}),
-                                   ("mvn", {"test", "verify"}), ("gradle", {"test", "check"}),
-                                   ("dotnet", {"test"}), ("mix", {"test"})):
-                if base == first and has_pair(rest[idx:], first, seconds):
-                    return True
+            # Any other runner behind the wrapper: judge it by its own command line
+            # (npm/pnpm run test, python -m unittest, mvn clean verify, ./gradlew clean test).
+            if base not in CONTAINER_HEADS and base not in WRAPPER_PREFIXES and is_gate(rest[idx:]):
+                return True
+            if base.startswith("+") and "test" in base:
+                return True
     return False
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612031200-git
+##@Version           :  202612131541-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, May 14, 2026 00:00 EDT
 # @@File             :  block-host-toolchain.sh
 # @@Description      :  Claude Code PreToolUse hook — block direct host toolchain invocations and suggest the Docker equivalent
-# @@Changelog        :  Suggested docker runs default to --memory=8g (the templates raised DOCKER_MEM from 4g to 6g, then 8g). Earlier: Binary execution and copy rules also cover the new out-of-checkout build output ($PROJECT_TMP_DIR, $BINDIR/$RELDIR and {go,rust}/{bin,release} under the project temp root). Earlier: The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
+# @@Changelog        :  Exempts more container/VM wrappers (nerdctl, lxc-attach, lxd.lxc, kubectl run, machinectl, multipass, systemd-nspawn, colima, limactl, pct, qm, devcontainer) and also blocks host runs of jest, vitest, mocha, stylelint, playwright, cypress, pytest, mypy, flake8, pylint, black, isort, ruff, bandit, staticcheck, revive, golint, errcheck, gosec, gofumpt, ginkgo, gotestsum and `python -m <those>`; static text checkers (shellcheck, shfmt, hadolint, actionlint, yamllint, markdownlint, bash -n) stay allowed on the host. Earlier: Suggested docker runs default to --memory=8g (the templates raised DOCKER_MEM from 4g to 6g, then 8g). Earlier: Binary execution and copy rules also cover the new out-of-checkout build output ($PROJECT_TMP_DIR, $BINDIR/$RELDIR and {go,rust}/{bin,release} under the project temp root). Earlier: The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
 #                        docker run; gradle/gradlew and the Android SDK tools now dispatch to
 #                        casjaysdev/android:latest; suggested commands now honor the toolchain-image decision tree
 #                        (project-declared image, then docker/Dockerfile.build, then the language default); the
@@ -40,7 +40,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612031200-git"
+VERSION="202612131541-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -431,7 +431,12 @@ case "$CMD" in
   docker-compose\ exec\ *|docker-compose\ run\ *|\
   incus\ exec\ *|incus\ shell\ *|lxc\ exec\ *|\
   podman\ exec\ *|podman\ run\ *|\
-  kubectl\ exec\ *|\
+  nerdctl\ exec\ *|nerdctl\ run\ *|finch\ exec\ *|finch\ run\ *|\
+  lxc-attach\ *|lxc-execute\ *|lxd.lxc\ exec\ *|incus\ launch\ *|\
+  kubectl\ exec\ *|kubectl\ run\ *|oc\ exec\ *|oc\ rsh\ *|\
+  machinectl\ shell\ *|machinectl\ login\ *|systemd-nspawn\ *|\
+  multipass\ exec\ *|multipass\ shell\ *|colima\ ssh\ *|limactl\ shell\ *|lima\ *|\
+  pct\ exec\ *|qm\ guest\ exec\ *|devcontainer\ exec\ *|\
   virsh\ *|vagrant\ *|distrobox\ *|nsenter\ *)
     continue
     ;;
@@ -441,6 +446,17 @@ esac
 
 # Normalise: strip any leading path component so /usr/local/go/bin/go → go
 BLOCK_HOST_TOOLCHAIN_FIRST_BASE="${BLOCK_HOST_TOOLCHAIN_FIRST##*/}"
+
+# python/python3 are scripting and never blocked, but `python -m pytest` (or
+# unittest, mypy, flake8, pylint, black, isort, ruff, tox, nox, pip, venv) is a
+# Python test, lint or packaging run: route it to the Python arm.
+case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
+  python|python3|python3.[0-9]*)
+    if [[ "$CMD" =~ (^|[[:space:]])-m[[:space:]]+(pytest|unittest|mypy|flake8|pylint|black|isort|ruff|tox|nox|pip|pip3|venv|bandit|pyright)([[:space:]]|$) ]]; then
+      BLOCK_HOST_TOOLCHAIN_FIRST_BASE="pytest"
+    fi
+    ;;
+esac
 
 # Binary Execution Rule (testing_conventions.md): a built binary never runs
 # directly on the host. Only the command word is inspected, so ls, cp,
@@ -508,6 +524,13 @@ esac
 # Image selection: prefer :alpine; fall back to :debian or :latest when no
 # Alpine variant exists. Never pin a specific version number.
 #
+# Static checkers of text files are allowed on the host too: shellcheck, shfmt,
+# bash -n, hadolint, actionlint, yamllint, markdownlint, bashate, sqlfluff and
+# the like read files and never build, install dependencies or run project
+# code. What is blocked is a language toolchain, a package manager, or anything
+# that executes the project's code (compilers, test runners, language linters
+# that load project dependencies).
+#
 # NOT blocked (pure POSIX / system / infra tools — always allowed on host):
 #   make, ninja, curl, wget, jq, yq, grep, sed, awk, find, sort, git, ssh,
 #   rsync, docker, podman, incus, kubectl, helm, openssl, bash, sh,
@@ -519,7 +542,8 @@ esac
 case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
 
   # ── Go ────────────────────────────────────────────────────────────────────
-  go|gofmt|goimports|golangci-lint|govulncheck|gopls|godoc)
+  go|gofmt|goimports|golangci-lint|govulncheck|gopls|godoc|\
+  staticcheck|revive|golint|errcheck|gosec|gofumpt|ginkgo|gotestsum)
     BLOCK_HOST_TOOLCHAIN_DOCKER_CMD="  timeout -k 30 ${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT} docker run --rm --no-healthcheck \\
     --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
     --memory=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM}\" --cpus=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS}\" --cpu-shares=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES}\" \\
@@ -573,6 +597,7 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
   # All run inside node:alpine; most are installed via npx or project deps.
   tsc|ts-node|tsx|ts-blank|babel|webpack|rollup|vite|parcel|esbuild|\
   turbo|turborepo|eslint|prettier|biome|oxlint|jshint|standard|xo|\
+  jest|vitest|mocha|ava|stylelint|playwright|cypress|\
   swc|tsup|unbuild|pkgroll)
     BLOCK_HOST_TOOLCHAIN_DOCKER_CMD="  timeout -k 30 ${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT} docker run --rm --no-healthcheck \\
     --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
@@ -625,8 +650,10 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
   # ── Python — build / packaging tools ─────────────────────────────────────
   # python / python3 themselves are NOT blocked (scripting use is legitimate
   # and this hook uses python3 internally). Only package managers and build
-  # frontends are blocked.
+  # frontends are blocked, plus the Python test runners and linters (pytest,
+  # mypy, flake8, ruff, ...), and `python -m <those>` (see the -m reroute below).
   pip|pip3|pip3.[0-9]*|uv|poetry|pipenv|hatch|pdm|tox|nox|flit|twine|\
+  pytest|py.test|mypy|pyright|flake8|pylint|black|isort|ruff|bandit|\
   pyproject-build|setuptools|conda|mamba|micromamba)
     BLOCK_HOST_TOOLCHAIN_DOCKER_CMD="  timeout -k 30 ${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT} docker run --rm --no-healthcheck \\
     --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
