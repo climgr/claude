@@ -83,7 +83,7 @@ Writing any of these requires explicit user confirmation first, regardless of di
 | `tmp/`, `temp/` in root | Use `$PROJECT_TMP_DIR/runs/{run-id}/` under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` |
 | `test-data/` in root | Test data goes to temp directories |
 | `build/`, `dist/`, `out/` | Use `$PROJECT_TMP_DIR/{language}/build/` or the language output path; never create generated output in the checkout (Go/Rust: `$PROJECT_TMP_DIR/{go,rust}/bin` and `release`) |
-| `vendor/` | Use language module system (Go modules, Cargo.lock) |
+| `vendor/` (language dependencies) | Use language module system (Go modules, Cargo.lock). Not forbidden: `static/vendor/{name}/` and `static/vendor/VENDOR.md`, the templates' required home for third-party web assets; the file hooks allow them and skip the comment and TODO style guards there |
 | `node_modules/` | Never committed |
 | `lib/`, `libs/` at repo root | Use proper language package structure; `lib/` nested under `src/` or similar is acceptable |
 | `utils/`, `common/` | Use specific, descriptive package names |

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611261600-git
+##@Version           :  202612151629-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,14 +10,14 @@
 # @@Created          :  Thursday, May 15, 2026 00:00 EDT
 # @@File             :  no-forbidden-files.sh
 # @@Description      :  PreToolUse hook: confirm before writing normally-forbidden files
-# @@Changelog        :  Writing PROMPT.md (human-owned prompt/instructions file) needs explicit user approval; the AI only reads and follows it. Earlier: Allowlist the template root files AGENTS.md, CLAUDE.md, CLAUDE.local.md, mkdocs.yml and .readthedocs.yaml. Earlier: Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error. Parse with strict=False like every other hook so raw control characters inside content strings never abort the scan.
+# @@Changelog        :  static/vendor/** (the templates' required home for third-party web assets: static/vendor/{name}/ and static/vendor/VENDOR.md) is no longer blocked as a vendor/ directory and is exempt from the comment and TODO style guards; only a language-dependency vendor/ stays forbidden. Earlier: Writing PROMPT.md (human-owned prompt/instructions file) needs explicit user approval; the AI only reads and follows it. Earlier: Allowlist the template root files AGENTS.md, CLAUDE.md, CLAUDE.local.md, mkdocs.yml and .readthedocs.yaml. Earlier: Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error. Parse with strict=False like every other hook so raw control characters inside content strings never abort the scan.
 # @@TODO             :  Better docs
 # @@Other            :
 # @@Resource         :  home/memory/project_files.md
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202611261600-git"
+VERSION="202612151629-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -euo pipefail
 
@@ -472,7 +472,9 @@ FORBIDDEN_PATH_PATTERNS = [
     (r"generated (with|by) (" + "|".join(_ai_tools) + r"|openai|anthropic)", "AI attribution phrase in path"),
     (r"/\.aws/credentials", "AWS credential file"),
     (r"/\.ssh/id_(?!.*\.pub$)", "SSH private key"),
-    (r"(^|/)vendor/", "vendor/ directory is forbidden — use language module system"),
+    # `static/vendor/{name}/` (and `static/vendor/VENDOR.md`) is the spec-required home of
+    # third-party web assets; only a language-dependency `vendor/` (Go, PHP, Ruby) is forbidden.
+    (r"^(?!.*(?:^|/)static/vendor/)(?:.*/)?vendor/", "vendor/ directory is forbidden — use language module system (third-party web assets live in static/vendor/)"),
     (r"(^|/)node_modules/", "node_modules/ is forbidden — never committed"),
     (r"(^|/)\.claude/(backups|cache|file-history|projects)/", ".claude/ runtime directory — gitignored, never committed"),
     (r"(^|/)\.claude/history\.jsonl$", ".claude/ runtime file — gitignored, never committed"),
