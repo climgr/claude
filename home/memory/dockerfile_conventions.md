@@ -325,7 +325,8 @@ on:
     # main only: branches are local and temporary, never pushed
     branches: [main]
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   schedule:
     - cron: '0 4 * * *'

@@ -216,6 +216,5 @@ dist/
 - `.env.example`, `.env.sample`, `app.env.example`, `app.env.sample`, `default.env.example`, `default.env.sample` — committed; they are safe templates
 - `!*/README*` — README files are always kept
 - `.claude/settings.json`, `.claude/CLAUDE.md`, `.claude/plans/`, `.claude/commands/`, `.claude/agents/`, `.claude/hooks/` — committed; only `settings.local.json` is ignored
-- `.github/trufflehog-exclude.txt` — committed; one regex per line, no comments, lists only files the project does not author (lockfiles, `AI.md`); there is no root truffleHog config file — the allowlist is the inline `trufflehog:ignore` comment
+- `.github/trufflehog-exclude.txt` — committed; one regex per line, no comments, lists only files the project does not author or that hold placeholder secrets by design (lockfiles, `AI.md`, `.env.example`, `.env.sample`, fixtures directories); there is no root truffleHog config file — the allowlist is the inline `trufflehog:ignore` comment
 - AI tool team rules — `.cursor/rules/`, `.cursorignore`, `.cursorrules`, `.windsurf/rules/`, `.windsurfrules`, `.codeiumignore`, `.aider.conf.yml`, `.aiderignore`, `.github/copilot-instructions.md`, `.continue/config.json`, `.clinerules`, `.roomodes` — committed
-

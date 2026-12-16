@@ -121,7 +121,7 @@ Always run with `fetch-depth: 0` (GitHub/Gitea/Forgejo) or `GIT_DEPTH: 0` (GitLa
     extra_args: --results=${{ steps.scope.outputs.results }} --exclude-paths=.github/trufflehog-exclude.txt
 ```
 
-PR and push-to-existing-branch scans cover the commit range and block on `verified` and `unknown`; a zero-SHA new branch, schedule, or manual dispatch scans the full history and blocks on `verified` only. `unverified` is reported and does not fail. `--only-verified` is not used. The allowlist is the inline `trufflehog:ignore` comment (no root config file). `.github/trufflehog-exclude.txt` (same path on every provider) holds one regex per line, no comments, only files the project does not author (`^go\.sum$` or `^Cargo\.lock$`, `^AI\.md$`); each addition needs a reason in the commit message. GitLab and Jenkins full-history scans use `--results=verified` instead of the range form.
+PR and push-to-existing-branch scans cover the commit range and block on `verified` and `unknown`; a zero-SHA new branch, schedule, or manual dispatch scans the full history and blocks on `verified` only. `unverified` is reported and does not fail. `--only-verified` is not used. The allowlist is the inline `trufflehog:ignore` comment (no root config file). `.github/trufflehog-exclude.txt` (same path on every provider) holds one regex per line, no comments, only files the project does not author or that hold placeholder secrets by design (`^go\.sum$` or `^Cargo\.lock$`, `^AI\.md$`, `^\.env\.example$`, `^\.env\.sample$`, a fixtures directory such as `^testdata/`); each addition needs a reason in the commit message. GitLab and Jenkins full-history scans use `--results=verified` instead of the range form.
 
 **Never use `base: ${{ github.event.repository.default_branch }}`** — after a push, `default_branch` resolves to the commit that was just pushed (same as HEAD), triggering truffleHog's "BASE and HEAD commits are the same" guard and skipping the scan entirely. Use `github.event.before` / `github.event.after` to pass the actual pre/post-push SHAs.
 
@@ -263,7 +263,7 @@ pipeline {
             }
         }
         stage('Release') {
-            when { tag 'v*' }
+            when { tag pattern: '^[vV]?[0-9]+\\.[0-9]+\\.[0-9]+$', comparator: 'REGEXP' }
             steps {
                 sh '# build artifacts, checksums, SBOM, publish'
             }
@@ -454,7 +454,7 @@ jobs:
 |------|-------------|
 | **NEVER use Makefile in CI** | Workflows have explicit commands with all env vars |
 | **Multi-platform parity** | All five providers must match — same platforms, same env vars, same logic |
-| **VERSION precedence** | CI release = pushed tag with `v` stripped; CI devel = short commit id; CI beta = `YYYYMMDDHHMMSS-beta`; CI never reads `release.txt` or the `VERSION` env var; local Makefile builds = `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git) |
+| **VERSION precedence** | CI release = pushed stable tag with a leading `v` or `V` stripped; CI devel = short commit id; CI beta = the pushed `-beta` tag (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`) with that letter stripped; CI never reads `release.txt` or the `VERSION` env var; local Makefile builds = `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git) |
 | **Generated text is fully expanded** | Release notes, release names and descriptions, asset names and links, labels and any other text a workflow generates MUST contain real values, never a literal `${VAR}`, `${{ … }}` or a spec placeholder such as `{project_name}`. Shell: build a file with an unquoted heredoc or `printf` (a quoted heredoc is only for text that must stay literal). GitHub/Gitea/Forgejo YAML values use `${{ env.X }}`; shell `${X}` is not expanded there. GitLab keywords outside `script:` (`release:` name, description and assets, `artifacts:paths`) expand only `$VAR` / `${VAR}`, never `${VAR:0:7}` or `${VAR#v}`: compute the value in an upstream job and pass it with a dotenv report. Jenkins: Groovy `"…"` strings interpolate, `'…'` strings do not. Any workflow that builds its own notes or description file runs the guard step below before publishing |
 | **LDFLAGS** | `-s -w -X 'main.Version=...' -X 'main.CommitID=...' -X 'main.BuildEpoch=...' -X 'main.OfficialSite=...'` (BuildDate is derived from BuildEpoch at runtime, not embedded) |
 | **Docker builds on push to main** | A push to `main`, a version tag or a `*-beta` tag triggers the Docker image build; branches are local and temporary, never pushed |
@@ -774,9 +774,9 @@ Direct pushes to the default branch are forbidden except explicit maintainer eme
 | `.github/workflows/ci.yml` | Build, test, coverage, secret scan, vulnerability scan, and workflow policy — all push/PR work in dependency order |
 | `.github/workflows/release.yml` | Tagged/manual release build and publish |
 | `.github/workflows/build-toolchain.yml` | Monthly rebuild of the `:build` toolchain image |
-| `.github/trufflehog-exclude.txt` | truffleHog excluded paths: one regex per line, no comments, only files the project does not author (`^go\.sum$` or `^Cargo\.lock$`, `^AI\.md$`); same path on every provider; each addition needs a reason in the commit message |
+| `.github/trufflehog-exclude.txt` | truffleHog excluded paths: one regex per line, no comments, only files the project does not author or that hold placeholder secrets by design (`^go\.sum$` or `^Cargo\.lock$`, `^AI\.md$`, `^\.env\.example$`, `^\.env\.sample$`, and a fixtures directory such as `^testdata/`); same path on every provider; each addition needs a reason in the commit message |
 
-All three workflows are required on every public repo regardless of language. The CI audit checklist includes: `.github/trufflehog-exclude.txt` exists and lists only files the project does not author. `ci.yml` always contains at minimum `secret-scan` (truffleHog, a host-runner job: no `container:`, no `needs`, `fetch-depth: 0`, `--exclude-paths=.github/trufflehog-exclude.txt`) and `workflow-policy` (action pinning check); dependency vulnerability jobs are added only when the corresponding manifest files exist.
+All three workflows are required on every public repo regardless of language. The CI audit checklist includes: `.github/trufflehog-exclude.txt` exists and lists only files the project does not author, `.env.example` / `.env.sample` (placeholder secrets by design) and fixtures directories. `ci.yml` always contains at minimum `secret-scan` (truffleHog, a host-runner job: no `container:`, no `needs`, `fetch-depth: 0`, `--exclude-paths=.github/trufflehog-exclude.txt`) and `workflow-policy` (action pinning check); dependency vulnerability jobs are added only when the corresponding manifest files exist.
 
 If the project also supports Gitea/Forgejo or Jenkins, the equivalent workflows/pipelines MUST enforce the same gates — not a weaker subset. CI MUST fail when required tests, coverage gates, secret scans, dependency checks, or release validation fail.
 
@@ -802,7 +802,7 @@ Always write the message so a developer reading only the step name + message can
 
 ### Release pre-flight validation
 
-The GitHub Releases API returns HTTP 422 with `"tag_name is not a valid tag"` when the tag does not exist at API call time or is malformed. The release is triggered BY a tag push, so that tag exists: the pre-flight verifies it and NEVER deletes, recreates or moves it. `release.yml` and `beta.yml` may carry `workflow_dispatch` only to re-run for an existing tag: the run is started with that tag selected as the ref (a branch ref fails the pre-flight on purpose) and there is no tag input. Tag policy: a release tag (`v*`) and a beta tag (`*-beta`) are immutable once pushed; only the rolling `devel` tag is deleted and recreated (by `devel.yml` and the GitLab `release:devel` job). `make release` likewise stops when `v{version}` already exists locally or on the remote (bump the version instead).
+The GitHub Releases API returns HTTP 422 with `"tag_name is not a valid tag"` when the tag does not exist at API call time or is malformed. The release is triggered BY a tag push, so that tag exists: the pre-flight verifies it and NEVER deletes, recreates or moves it. `release.yml` and `beta.yml` may carry `workflow_dispatch` only to re-run for an existing tag: the run is started with that tag selected as the ref (a branch ref fails the pre-flight on purpose) and there is no tag input. Tag policy: a stable release tag (`MAJOR.MINOR.PATCH`, optional leading `v` or `V`) and a beta tag (`*-beta`) are immutable once pushed; only the rolling `devel` tag is deleted and recreated (by `devel.yml` and the GitLab `release:devel` job). `make release` likewise stops when `v{version}` already exists locally or on the remote (bump the version instead).
 
 The `release` job already has `contents: write` to push assets, which covers a tag push as well.
 
@@ -855,13 +855,20 @@ Every push — a normal feature-branch push or an emergency direct push to the d
 
 1. Resolve the provider (see Provider Detection above) and the pushed commit SHA
 2. Check the triggered run's status:
-   - **GitHub**: `gh run list --branch {branch} --commit {sha} --limit 1` then `gh run watch {run-id}` (or `gh run view {run-id} --json status,conclusion`)
+   - **GitHub**: `gh run list --branch {branch} --commit {sha} --limit 1` then `gh run watch {run-id} --interval 60 --exit-status` (or one `gh run view {run-id} --json status,conclusion`)
    - **GitLab**: `curl -qsSf -H "PRIVATE-TOKEN: $GITLAB_TOKEN" ".../repository/commits/{sha}/statuses"`
    - **Gitea / Forgejo**: `curl -qsSf -H "Authorization: token $TOKEN" ".../commits/{sha}/status"`
-   - **Jenkins**: poll the job's `lastBuild/api/json` for `result`
+   - **Jenkins**: read the job's `lastBuild/api/json` for `result` (no faster than every 60 seconds)
 3. **Build failed** → this is a bug, not a note for later. Diagnose the root cause (missing env var, toolchain drift, flaky test, secret unavailable in CI, platform-specific failure) and fix it with a normal follow-up `gitcommit` — never leave the default branch red
-4. **Build pending/running** → the task is not done yet; wait and re-check rather than reporting success
+4. **Build pending/running** → the task is not done yet; wait as "Waiting for CI" below says (never a tight polling loop) rather than reporting success
 5. **No CI config in the project** → this step is a no-op
+
+**Waiting for CI (rate-limit safe).** A run takes minutes to tens of minutes, and every status call counts against the provider's API limit (GitHub allows 5,000 authenticated requests an hour, and `gh run watch` polls every 3 seconds by default), so the wait is ONE bounded wait, never a loop of status calls:
+- **Find the run once:** `gh run list --branch {branch} --commit {sha} --limit 1`; retry that lookup at most 3 times, 15 seconds apart, then stop and report "no run was triggered".
+- **Then one long wait, in the background:** `gh run watch {run-id} --interval 60 --exit-status` as a tracked background task whose exit wakes the work (its exit code is the result), or, with no `gh`, one `curl` status call every 60 seconds or slower. Never `gh run view` or `curl` in a loop shorter than 60 seconds, never several waits for one push, never a wait for a run that cannot exist (a `[skip ci]` commit, a documentation-only push, a project with no CI config).
+- **Budget:** at most about 30 status calls for one run. Still going after that: report it as running with its URL and stop.
+- **Rate limit hit:** a `403` or `429` (or `gh api rate_limit` showing `remaining` near 0) ends the wait immediately: report the reset time and do not retry before it. Several repositories pushed in one task are checked one after another, once each, and only the latest push of a repository is checked.
+- **Result:** one final `gh run view {run-id} --json status,conclusion,url` after the watch returns; a failure is diagnosed from that run's failed-job log, fetched once.
 
 ## Workflow Creation Order
 

@@ -75,7 +75,7 @@ All AI tool configs follow the same split: **team config is committed; personal 
 
 ## Project variables
 (key: value pairs, lower_snake_case keys. Minimum required: project_name, project_org,
-internal_name, internal_org. Add extras as needed: app_name, official_site, etc.)
+internal_name, internal_org. Add extras as needed: app_name (the display name people see; project_name when absent), official_site, etc.)
 
 ## Business logic
 (THE WHAT only — never the HOW. Valid content:

@@ -185,7 +185,7 @@ strategy:
 
 ## Release Automation (`release.yml`)
 
-Triggered by `push: tags: ['v*']`. Standard steps:
+Triggered by `push: tags: ['[vV][0-9]*', '[0-9]*', '!*-beta']`. Standard steps:
 
 1. Checkout at the tagged commit
 2. Build all platform binaries

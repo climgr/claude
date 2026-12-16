@@ -113,7 +113,7 @@ BUILD_DATE = os.environ.get("BUILD_DATE", "unknown")
 
 ## Git Release Tag Convention
 
-A stable git tag is always the `v`-prefixed strict SemVer form `vMAJOR.MINOR.PATCH` (the release trigger is `v*`); CI strips the leading `v` to get the version, and `release.txt` (local builds) never carries the `v`:
+A stable git tag is strict SemVer `MAJOR.MINOR.PATCH` with an optional leading `v` or `V` (`v1.3.0`, `V1.3.0` and `1.3.0` are the same release; the release trigger is `[vV][0-9]*` plus `[0-9]*`, excluding `*-beta`); CI strips the leading letter to get the version, and `release.txt` (local builds) never carries it:
 
 ```
 release.txt: 1.3.0
@@ -141,9 +141,9 @@ Never mix a version bump with feature or fix changes — version bump is always 
 
 CI/CD (workflows never read `release.txt` or the `VERSION` env var):
 
-1. Release (tag push): the pushed tag with a leading `v` stripped (`v1.2.3` gives `1.2.3`; a stable tag without the `v` is not a release tag)
+1. Release (tag push): the pushed tag with a leading `v` or `V` stripped (`v1.2.3`, `V1.2.3` and `1.2.3` all give `1.2.3`; a tag ending in `-beta` is a beta, never a release)
 2. Devel: `git rev-parse --short=7 HEAD`
-3. Beta: the `YYYYMMDDHHMMSS-beta` tag version
+3. Beta: the `-beta` tag (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`, optional leading `v` or `V`) with that letter stripped
 
 Local builds (Makefile only — testing and debugging):
 

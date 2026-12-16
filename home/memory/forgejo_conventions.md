@@ -266,8 +266,8 @@ release:
     - name: Validate tag
       run: |
         tag="${{ forgejo.ref_name }}"
-        if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+'; then
-          echo "::error::Tag '$tag' is not a valid semver tag (expected vX.Y.Z)"
+        if ! printf '%s' "$tag" | grep -qE '^[vV]?[0-9]+\.[0-9]+\.[0-9]+$'; then
+          echo "::error::Tag '$tag' is not a valid semver tag (expected MAJOR.MINOR.PATCH, optional leading v or V)"
           exit 1
         fi
     - name: Build release binaries

@@ -150,7 +150,7 @@ This table covers files Claude actively manages and files with non-obvious place
 | `.trivyignore` | CI/CD | | Trivy ignore list — one finding per line, each with a comment naming the reviewed reason |
 | `mkdocs.yml` | Docs | ✓ | MkDocs configuration |
 | `.readthedocs.yaml` | Docs | ✓ | ReadTheDocs configuration |
-| `.github/trufflehog-exclude.txt` | CI/CD | | Committed truffleHog exclude list — one regex per line, no comments, only files the project does not author (lockfiles, `AI.md`); no root truffleHog config — the allowlist is the inline `trufflehog:ignore` comment |
+| `.github/trufflehog-exclude.txt` | CI/CD | | Committed truffleHog exclude list — one regex per line, no comments, only files the project does not author or that hold placeholder secrets by design (lockfiles, `AI.md`, `.env.example`, `.env.sample`, fixtures directories); no root truffleHog config — the allowlist is the inline `trufflehog:ignore` comment |
 | `.no_push` | Flag file | | Signals `gitcommit` to commit locally without pushing — gitignored, never committed |
 | `.no_git` | Flag file | | Signals tooling to skip git operations entirely — gitignored, never committed |
 | `.installed` | Flag file | | Marks a project as installed on this machine — gitignored, never committed |

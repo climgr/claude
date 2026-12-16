@@ -39,7 +39,7 @@ IDEA.md is the project PLAN. AI.md (this file) is the SOURCE OF TRUTH.
 ## Project variables
 
 (All project variables in `key: value` form. Required keys at minimum: `project_name`,
-`project_org`, `internal_name`, `internal_org`. Add more as the project needs — `app_name`,
+`project_org`, `internal_name`, `internal_org`. Add more as the project needs — `app_name` (the display name people see, e.g. `Jokes API`; `project_name` when absent),
 `official_site`, `maintainer_name`, `maintainer_email`, `module_path`, `language`, etc.)
 
 Example:
@@ -365,9 +365,9 @@ Config canon: `server.yml` (the base), `server.d/*.yml` drop-ins that override i
 
 **CI/CD** never reads `release.txt` or the `VERSION` environment variable:
 
-1. Release (tag push): the pushed tag with a leading `v` stripped
+1. Release (tag push): the pushed tag with a leading `v` or `V` stripped (a `-beta` tag is never a release)
 2. Devel: the short commit id
-3. Beta: the `YYYYMMDDHHMMSS-beta` tag version
+3. Beta: the `-beta` tag (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`) with a leading `v` or `V` stripped
 
 **Local builds** (Makefile only):
 
@@ -480,7 +480,7 @@ The project MUST have CI that runs on every push and pull request:
 - Build (all target platforms)
 - Security/vulnerability scan
 - Static-binary self-check (confirm artifact has no unexpected dynamic dependencies)
-- Secret scan (truffleHog) — host-runner job; `verified` findings always block, `unknown` only in push/PR range scans; allowlist via inline `trufflehog:ignore`, never gitleaks; `.github/trufflehog-exclude.txt` lists only files the project does not author
+- Secret scan (truffleHog) — host-runner job; `verified` findings always block, `unknown` only in push/PR range scans; allowlist via inline `trufflehog:ignore`, never gitleaks; `.github/trufflehog-exclude.txt` lists only files the project does not author, `.env.example` / `.env.sample` and fixtures directories
 - All five CI providers ship the same gates; dependency updates via Renovate with `pinDigests: true`
 
 ## One Canonical Release Flow
@@ -494,7 +494,7 @@ Channels differ ONLY in context, never in steps:
 | Channel | Trigger | Tag / version identity | Prerelease | Retention |
 |---------|---------|------------------------|------------|-----------|
 | Stable | Version tag | Tag is the version | No | Permanent |
-| Beta | Push of a `YYYYMMDDHHMMSS-beta` tag | Timestamp-beta tag | Yes | Limited |
+| Beta | Push of a `-beta` tag (`YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`) | Timestamp-beta tag | Yes | Limited |
 | Devel | Schedule and push to `main` | Rolling `devel` tag, deleted and recreated each run; version = short commit id | Yes | Rolling |
 
 Never fork the pipeline logic per channel — one skeleton, parameterized by context.

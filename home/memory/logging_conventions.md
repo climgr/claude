@@ -27,7 +27,7 @@ Example:
 192.168.1.1 - - [13/May/2026:10:58:00 -0400] "GET /server/healthz HTTP/1.1" 200 42 "-" "curl/8.5.0"
 ```
 
-Default format is `apache`; `nginx` and `json` are also available. Use this format for any HTTP-facing service. Keeps compatibility with `fail2ban`, `goaccess`, `awstats`, and standard log analysis tools.
+Default format is `apache` (Combined Log Format plus the request ID as a final quoted field); `nginx` and `json` are also available. Use this format for any HTTP-facing service. Keeps compatibility with `fail2ban`, `goaccess`, `awstats`, and standard log analysis tools.
 
 ### security.log — Security and authentication events
 
@@ -90,6 +90,7 @@ Successful (2xx) health requests are never written to `access.log` or to the con
 ### Startup output
 
 - One event = one line, as a plain-text log line; no decorated duplicates (`✅ ...`, `📡 ...`) — the banner is the only decorated output
+- The startup banner belongs to the server and the agent only; the CLI client prints none (a one-shot command prints only its result, a TUI or GUI opens straight into its interface)
 - Only the banner and log lines go to the console at startup; no separate "Ready" or "feature enabled" lines
 - The banner is built as one string and written in ONE write while holding the logger lock, so no log line lands inside it
 - Banner header: `{app} · {version}`
