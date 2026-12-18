@@ -231,13 +231,13 @@ When the SMTP test passes, the channel transitions to ACTIVE automatically witho
 Environment variable mapping (exactly these names, no aliases):
 
 ```
-SMTP_HOST        → server.notifications.email.smtp.host      (default: autodetect)
-SMTP_PORT        → server.notifications.email.smtp.port      (default 587)
-SMTP_USERNAME    → server.notifications.email.smtp.username
-SMTP_PASSWORD    → server.notifications.email.smtp.password  (goes to secrets.yml)
-SMTP_TLS         → server.notifications.email.smtp.tls       (auto | starttls | tls | none; default auto)
-SMTP_FROM_NAME   → server.notifications.email.from.name      (default: app title)
-SMTP_FROM_EMAIL  → server.notifications.email.from.email     (default: no-reply@{fqdn})
+SMTP_HOST        → notify.email.smtp_host      (default: autodetect)
+SMTP_PORT        → notify.email.smtp_port      (default 587)
+SMTP_USERNAME    → notify.email.smtp_username
+SMTP_PASSWORD    → notify.email.smtp_password  (goes to secrets.yml)
+SMTP_TLS         → notify.email.smtp_tls       (auto | starttls | tls | none; default auto)
+SMTP_FROM_NAME   → notify.email.from_name      (default: app title)
+SMTP_FROM_EMAIL  → notify.email.from_email     (default: no-reply@{fqdn})
 ```
 
 Read them once at startup on a first run only; never at request time.

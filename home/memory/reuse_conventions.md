@@ -69,7 +69,13 @@ the rest contradicting it. Before the first edit:
    reason) or reference.
 4. **Change every place that states the rule**, then grep again; every
    remaining hit is a deliberate keep.
-5. **State the inventory** in the report: terms, hit counts, places kept and
+5. **Verify every claim of new text against its owner** — for each table, file,
+   key, route, section, role, command or ordering the text names or relies on,
+   grep its definition and confirm the property you assert (the store or file
+   it lives in, who owns it, its type, which step runs first, what happens on a
+   crash between two steps); never assume two things named in one sentence live
+   together, and write no claim the definitions do not confirm.
+6. **State the inventory** in the report: terms, hit counts, places kept and
    why.
 
 This is the same topic, not a drive-by: places that merely look similar but

@@ -388,7 +388,7 @@ MAINTENANCE: Temporarily offline
 
 SMTP can be configured through these methods:
 
-1. **Configuration Files** (`server.yml` / `server.d/`, credentials in `secrets.yml`; the admin UI writes the file that supplies the key) under `server.notifications.email.smtp.*` and `server.notifications.email.from.*`
+1. **Configuration Files** (`server.yml` / `server.d/`, credentials in `secrets.yml`; the admin UI writes the file that supplies the key) under `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_password`, `notify.email.smtp_tls`, `notify.email.from_name` and `notify.email.from_email`
 2. **Init-only Environment Variables** (`SMTP_*`; seed the files once on first run, then are ignored)
 3. **Auto-Detection** (local server detection; the detected `host:port` is held in memory for the process and never written to a configuration file)
 
@@ -1407,7 +1407,13 @@ DON'T:
 function loadSMTPConfig() {
   // 1. Merge configuration files (server.yml, server.d/, secrets.yml); on the first run only,
   //    SMTP_* variables seed missing keys (password into secrets.yml) and are ignored afterwards
-  const fileConfig = config.get('server.notifications.email.smtp');
+  const fileConfig = {
+    host: config.get('notify.email.smtp_host'),
+    port: config.get('notify.email.smtp_port'),
+    username: config.get('notify.email.smtp_username'),
+    password: config.get('notify.email.smtp_password'),
+    tls: config.get('notify.email.smtp_tls'),
+  };
 
   if (fileConfig.host) {
     return fileConfig;
