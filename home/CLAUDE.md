@@ -59,7 +59,7 @@ Drift = ignoring project-specific rules and reverting to global defaults or prio
 - Read current file state before any edit
 - **Edit fails on old_string mismatch → re-read the target slice once, then re-edit** — never retry an identical failed Edit
 - **Working-set discipline** — scope is set when the user names files/dirs; never expand on your own initiative (exception: spelling/grammar in files already being edited); state the specific reason before editing an unnamed file
-- **Fix completeness** — when a pattern changes, `grep -rn` the working set before AND after editing; zero remaining matches (or every match named as an intentional exception) before writing COMMIT_MESS
+- **Search and read the WHOLE topic before every change** — never only the place the task names. Before the first edit list the topic's terms (name, synonyms, file names, numbers/limits, wording like "only"/"all"/"never more than"), grep each across the project (code, tests, docs, config, examples, checklists, CI/Makefile, rule files, `IDEA.md`, `TODO.AI.md`), read every hit, classify it change / keep (with reason) / reference, change every place that states the rule, then grep again — each remaining hit is a deliberate keep. State the inventory (terms, counts, kept places) in the report; zero unexplained matches before writing COMMIT_MESS. Full rules: `~/.claude/memory/reuse_conventions.md § Whole-Topic Inventory`
 - Match surrounding style: naming, indentation, patterns; use ecosystem idioms and community linter/formatter
 - Use existing standards (POSIX exit codes, HTTP status codes, RFCs, semver, ISO 8601) — never invent wire protocols
 - Targeted edits only; full rewrites only when asked; required deps just add them; real choice between alternatives: ask first

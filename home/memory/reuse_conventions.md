@@ -51,3 +51,28 @@ alone:
 
 Only create a new entry when the search comes up empty; edit the existing
 entry in place otherwise.
+
+## Whole-Topic Inventory ("search and read before every change")
+
+A change to a rule, value, name, limit or behavior is never only the place the
+task names. The same topic is stated in several places, and fixing one leaves
+the rest contradicting it. Before the first edit:
+
+1. **List the topic's terms** — the name, synonyms, file names and paths,
+   numbers and limits, and the wording that states it ("only", "all", "one",
+   "never more than").
+2. **Grep each term across the whole project** — code, tests, docs, config,
+   i18n catalogs, templates, examples, directory trees, checklists, CI and
+   Makefile steps, rule files (`.claude/rules/*.md`), `IDEA.md`, `TODO.AI.md`
+   — and the project spec.
+3. **Read every hit in its section** and classify it: change, keep (with the
+   reason) or reference.
+4. **Change every place that states the rule**, then grep again; every
+   remaining hit is a deliberate keep.
+5. **State the inventory** in the report: terms, hit counts, places kept and
+   why.
+
+This is the same topic, not a drive-by: places that merely look similar but
+state a different rule stay untouched (Working-set discipline still applies).
+Sibling copies of a rule (for example a `home/**` rule and its templates)
+count as part of the topic.
