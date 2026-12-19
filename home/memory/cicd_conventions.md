@@ -6,7 +6,7 @@ type: user
 
 ## Multi-Provider CI/CD
 
-Every project targets all five CI/CD providers. The goal is zero vendor lock-in: the same build, test, security, and release gates run correctly regardless of where the code is hosted.
+Every project targets all five CI/CD providers. The goal is zero vendor lock-in: the same build, test, security, and release gates run correctly regardless of where the code is hosted. The one exception is `.github/workflows/docs.yml` (MkDocs build and GitHub Pages deploy, only while the repository variable `DOCS_PAGES` is `true`), which exists only on GitHub because GitHub Pages does.
 
 **Exception — `script-collection` and `spec-collection` projects:** repos matching either project type (see `~/.claude/memory/project_type_conventions.md`) do not require CI/CD workflows by default; this entire file is skipped for them unless the user explicitly asks for an automated pipeline (e.g. a release/publish pipeline for scripts, or a link-checker/markdown-lint pipeline for specs). If one is added later, it must still follow this file's rules (SHA-pinned third-party actions, etc.).
 
@@ -15,7 +15,7 @@ Every project targets all five CI/CD providers. The goal is zero vendor lock-in:
 | Principle | Description |
 |-----------|-------------|
 | **Same gates, different syntax** | Build/test/security/release logic is identical across all providers; only the YAML dialect and runner format differ |
-| **No lock-in** | A project that only works on GitHub is not portable — all five workflow formats must be present and passing |
+| **No lock-in** | A project that only works on GitHub is not portable — all five workflow formats must be present and passing (the GitHub-only `docs.yml` is the one exception) |
 | **Jenkinsfile is the escape hatch** | Jenkins runs anywhere, with or without a hosted CI provider; every project ships a `Jenkinsfile` |
 | **Renovate only — never Dependabot** | Renovate (AGPL-3.0, free for self-hosted and public repos) works on all five providers with one config file. Dependabot is GitHub-only and creates duplicate PRs alongside Renovate. Do not add Dependabot to any project |
 

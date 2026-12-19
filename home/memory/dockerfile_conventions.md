@@ -873,6 +873,9 @@ default.env
 binaries/
 releases/
 
+# CI scratch directory, never sent into an image build
+.ci-tmp/
+
 # runtime volume data (never in image)
 volumes/
 docker/volumes/

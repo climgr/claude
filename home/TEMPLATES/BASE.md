@@ -481,7 +481,7 @@ The project MUST have CI that runs on every push and pull request:
 - Security/vulnerability scan
 - Static-binary self-check (confirm artifact has no unexpected dynamic dependencies)
 - Secret scan (truffleHog) — host-runner job; `verified` findings always block, `unknown` only in push/PR range scans; allowlist via inline `trufflehog:ignore`, never gitleaks; `.github/trufflehog-exclude.txt` lists only files the project does not author, `.env.example` / `.env.sample` and fixtures directories
-- All five CI providers ship the same gates; dependency updates via Renovate with `pinDigests: true`
+- All five CI providers ship the same gates (the one exception is `docs.yml`, a GitHub-only GitHub Pages deploy); dependency updates via Renovate with `pinDigests: true`
 
 ## One Canonical Release Flow
 
