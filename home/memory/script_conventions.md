@@ -141,7 +141,7 @@ Use the strictest set of flags your shell supports: `set -eo pipefail` for bash/
 
 | Command | Normal non-zero exit | Why it happens |
 |---------|---------------------|----------------|
-| `grep pattern file` | 1 | no match — not an error |
+| `grep -- pattern file` | 1 | no match — not an error |
 | `diff a b` | 1 | files differ — not an error |
 | `[ condition ]` / `[[ condition ]]` | 1 | condition false — not an error |
 | `(( expr ))` | 1 | result is zero — not an error |
@@ -205,7 +205,7 @@ Place the shell flags immediately after the header block: `set -eo pipefail` for
 set -eo pipefail
 
 __cleanup() {
-  [ -n "${TEMP_DIR:-}" ] && rm -rf "${TEMP_DIR}"
+  [ -n "${TEMP_DIR:-}" ] && rm -r -- "${TEMP_DIR}"
 }
 trap '__cleanup' EXIT
 ```
@@ -238,7 +238,7 @@ set -eo pipefail
 
 TEMP_DIR=
 __cleanup() {
-  [ -n "${TEMP_DIR:-}" ] && rm -rf "${TEMP_DIR}"
+  [ -n "${TEMP_DIR:-}" ] && rm -r -- "${TEMP_DIR}"
 }
 
 # Re-raise TERM and INT so callers see 128+15 / 128+2 instead of 0
@@ -851,11 +851,11 @@ Every `$(...)`, pipe, and external command spawns a subprocess. Minimize forks i
 ```bash
 # BAD
 contents="$(cat file)"
-cat file | grep pattern
+cat file | grep -- pattern
 
 # GOOD
 contents="$(< file)"
-grep pattern file
+grep -- pattern file
 ```
 
 **Exception:** hook scripts (`home/hooks/*.sh`) reading their JSON stdin payload — hook
@@ -887,7 +887,7 @@ stem="${name%.ext}"
 **String matching — `[[ ]]`, NOT `echo | grep`:**
 ```bash
 # BAD
-if echo "$var" | grep -q "pattern"; then
+if echo "$var" | grep -q -- "pattern"; then
 
 # GOOD
 if [[ "$var" == *"pattern"* ]]; then
@@ -920,8 +920,8 @@ fi
 
 **grep — always use `--` before the query:**
 ```bash
-# BAD:  grep -r "pattern" file
-# BAD:  grep "pattern" file
+# BAD:  grep -r -- "pattern" file
+# BAD:  grep -- "pattern" file
 # GOOD: grep -r -- "pattern" file
 ```
 
@@ -1133,7 +1133,7 @@ compdef _GEN_SCRIPT_REPLACE_FILENAME_completion GEN_SCRIPT_REPLACE_FILENAME
 # @@sudo/root        :  GEN_SCRIPT_REPLACE_SUDO
 # @@Template         :  completions/fish
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-set -l LONGOPTS --completions --config --debug --help --version
+set -l LONGOPTS --completions --config --dir --debug --help --version
 set -l ARRAY
 set -l LIST
 

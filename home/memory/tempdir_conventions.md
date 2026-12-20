@@ -25,6 +25,16 @@ ${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-X
 
 `{internal_name}` is used (not `{project_name}`) because it is stable across ordinary project renames.
 
+## Hook Session Marker Exception
+
+Hooks may keep small coordination markers in a deterministic session namespace when a later hook must reconstruct the same path from `session_id`, or when one session can cover multiple projects and no single project namespace applies. Use only:
+
+```
+${TMPDIR:-/tmp}/claude-hooks/{purpose}/{session_id}/
+```
+
+Create marker directories with mode `0700`; store only the minimum marker data; remove a session directory by its exact `session_id` at its relevant lifecycle boundary when available, and otherwise prune stale sessions only inside the hook's own `{purpose}` namespace. This exception is only for hook coordination state — build, test, runtime, download, and other project artifacts still use the project-scoped `{project_org}/{internal_name}/runs/{internal_name}-XXXXXX/` structure above.
+
 ## FORBIDDEN
 
 | Pattern | Why |
@@ -66,7 +76,8 @@ Never call `os.TempDir()` alone — always nest under `{project_org}/{internal_n
 ```rust
 let root = std::env::var_os("TMPDIR")
     .map(std::path::PathBuf::from)
-    .unwrap_or_else(|| std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".local/tmp"));
+    .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/tmp")))
+    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "HOME is not set"))?;
 let base = root.join(&project_org).join(&internal_name).join("runs");
 std::fs::create_dir_all(&base)?;
 // tempfile crate:
@@ -134,16 +145,17 @@ Always use `${TMPDIR:-$HOME/.local/tmp}` (shell) or the equivalent env lookup wi
 
 ## Cleanup
 
+Create artifacts under the required namespaced structure. Before cleanup, inspect each target and remove only the exact file or directory identified as temporary or generated cache data. Never remove a temp root, organization root, home directory, shared cache root, or a broad wildcard such as `/tmp/*`.
+
 ```bash
-# List all temp dirs for this org
-ls -la "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/"
+# Inspect the exact run directory before removing it.
+ls -la -- "$TEMP_DIR"
 
-# Remove all run dirs for this project (guard both vars — an empty var removes the wrong tree)
-[ -n "${PROJECT_ORG}" ] && [ -n "${INTERNAL_NAME}" ] && \
-  rm -rf "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs/${INTERNAL_NAME}-"*
+# Remove the exact disposable directory returned by mktemp earlier in this task.
+rm -r -- "$TEMP_DIR"
 
-# Remove entire org temp tree (only when certain nothing else uses it)
-[ -n "${PROJECT_ORG}" ] && rm -rf "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/"
+# Remove one specifically identified temporary file.
+rm -- "$TEMP_FILE"
 ```
 
 ## AI-Specific Rules

@@ -40,6 +40,9 @@ The only exception: report-only files created by AI itself during the current se
 | `server.yml`, `cli.yml` | Config files are runtime-generated, never in repo |
 | `.env`, `app.env`, `default.env` | Never committed — must always be in `.gitignore`. Use `.env.example` / `.env.sample` variants for committed templates |
 | `.claude/settings.local.json` | Personal Claude Code overrides — gitignored, never committed |
+| `AGENTS.override.md` | Personal Codex instruction override — gitignored, never committed |
+| `.codex/config.toml` | Personal Codex overrides — gitignored, never committed |
+| `.codex/backups/`, `.codex/cache/`, `.codex/file-history/`, `.codex/history.jsonl`, `.codex/.credentials.json`, `.codex/projects/`, `.codex/statsFile`, `.codex/*.lock` | Codex runtime files — gitignored, never committed |
 | `.claude/backups/`, `.claude/cache/`, `.claude/file-history/`, `.claude/history.jsonl`, `.claude/projects/`, `.claude/statsFile`, `.claude/*.lock` | Claude Code runtime files — gitignored, never committed |
 | `.cursor/settings.json` | Personal Cursor settings — gitignored, never committed |
 | `.windsurf/settings.json` | Personal Windsurf settings — gitignored, never committed |
@@ -123,6 +126,7 @@ This table covers files Claude actively manages and files with non-obvious place
 | `CLAUDE.md` | Spec | ✓ | Short loader — points at `AI.md` and `IDEA.md` |
 | `AGENTS.md` | Spec | ✓ | Exact real-file copy of `CLAUDE.md`, kept in sync, never a symlink |
 | `CLAUDE.local.md` | AI tool | | Personal Claude Code notes — gitignored, never committed |
+| `AGENTS.override.md` | AI tool | | Personal local Codex instructions that override shared project guidance — gitignored |
 | `README.md` | Docs | ✓ | Public documentation |
 | `LICENSE.md` | Docs | ✓ | Project license + third-party attributions — not required under `~/Projects/local/system/**` (see `local_system_zone.md`) |
 | `CHANGELOG.md` | Docs | | Release history — allowed at any path (root, `.github/`, etc.) |

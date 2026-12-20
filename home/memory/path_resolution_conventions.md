@@ -6,6 +6,10 @@ type: user
 
 # Path Resolution Conventions
 
+## Project Layout and Names
+
+Projects conventionally live at `~/Projects/{provider_name}/{project_org}/{project_name}`. Resolve `{project_name}` from the project directory's basename, `{project_org}` from its parent directory's basename, and `{provider_name}` from the parent of `{project_org}`. Relative paths resolve from `$PWD`; `{project_dir}` is the Git repository root when inside a repository and otherwise the session's starting directory. Known providers include `github` (`gh`), `gitlab` (`glab`), `gitea` and `private` (`tea`), and `local` (not necessarily a hosted Git provider; see below). Provider CLI details are in `tool_conventions.md`.
+
 ## Provider Inference
 
 Detect first, infer only as a fallback. Run

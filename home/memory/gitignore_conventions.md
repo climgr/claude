@@ -126,8 +126,22 @@ releases/
 volumes/
 docker/volumes/
 
+# AI tool — Codex (personal/secret only)
+AGENTS.override.md
+.codex/config.toml
+# Codex runtime files — session data, edit history, backups, cache
+.codex/backups/
+.codex/cache/
+.codex/file-history/
+.codex/history.jsonl
+.codex/.credentials.json
+.codex/projects/
+.codex/statsFile
+.codex/*.lock
+
 # AI tool — Claude Code (personal/secret only)
 .claude/settings.local.json
+CLAUDE.local.md
 # Claude Code runtime files — session data, edit history, backups, cache
 .claude/backups/
 .claude/cache/
@@ -173,6 +187,7 @@ The same logic applies to every AI tool: **team config is committed; personal ov
 | Tool | Committed (team config) | Gitignored (personal / cache / secret) |
 |------|------------------------|----------------------------------------|
 | Claude Code | `.claude/settings.json`, `.claude/CLAUDE.md`, `.claude/commands/`, `.claude/agents/`, `.claude/hooks/`, `.claude/plans/` | `.claude/settings.local.json`, `CLAUDE.local.md` |
+| Codex | `AGENTS.md`, `.codex/agents/`, `.codex/skills/`, `.codex/hooks/` when shared by the team | `AGENTS.override.md`, `.codex/config.toml` and `.codex` runtime data; user-level `~/.codex/` stays out of the repository |
 | Cursor | `.cursor/rules/`, `.cursor/mcp.json`, `.cursorignore`, `.cursorrules` (legacy) | `.cursor/settings.json` |
 | Windsurf | `.windsurf/rules/`, `.windsurfrules`, `.codeiumignore` | `.windsurf/settings.json` |
 | Aider | `.aider.conf.yml`, `.aiderignore` | `.aider.chat.history.md`, `.aider.input.history`, `.aider.llm.history`, `.aider.tags.cache.v3/` |
