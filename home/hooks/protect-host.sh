@@ -10,7 +10,7 @@
 # @@Created          :  Friday, May 01, 2026 10:22 EDT
 # @@File             :  protect-host.sh
 # @@Description      :  Claude Code PreToolUse hook - block truly destructive Bash ops on host
-# @@Changelog        :  Rule 5 redirect check now reads the command over stdin and blocks only on a printed match — a very long command line exceeded the kernel argv limit, python3 failed to launch, and the non-zero status was misread as a match, blocking harmless calls. Synced VERSION with the header.
+# @@Changelog        :  tee is a write verb; curl/wget output (-o, -O) and -t/--target-directory into /bin, /sbin, /usr/bin, /usr/sbin are blocked, and the block message says to stage and validate in a project temp dir, then use the package manager or a user-level path. Rule 5 redirect check now reads the command over stdin and blocks only on a printed match — a very long command line exceeded the kernel argv limit, python3 failed to launch, and the non-zero status was misread as a match, blocking harmless calls. Synced VERSION with the header.
 # @@TODO             :  See project issues
 # @@Other            :  Container-mediated commands (docker/incus/podman/kubectl exec) are exempted
 # @@Resource         :  github.com/casapps/claude-code-hooks
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202609170001-git"
+VERSION="202612200001-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -41,7 +41,7 @@ set -uo pipefail
 #   • chmod/chown/chgrp on any path (e.g. chmod 700 /etc/wireguard)
 #   • mkdir/cp/mv/install/ln to /etc/*, /var/*, /opt/*, /run/*, /usr/local/*, etc.
 #   • Shell redirects to config files (e.g. > /etc/wireguard/wg0.conf)
-#   • tee, wg genkey, and similar pipe-based generators writing to system config paths
+#   • tee, wg genkey, and similar pipe-based generators writing to system config paths (never into the core binary dirs)
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # Core OS binary dirs — arbitrary writes here = code execution risk.
 PROTECT_HOST_CORE_BINARY='(/bin|/sbin|/usr/bin|/usr/sbin)'
@@ -55,7 +55,7 @@ PROTECT_HOST_HOME_LITERAL="(${PROTECT_HOST_HOME_PATH}|~|\\\$HOME)"
 # Truly destructive verbs: delete and wipe only. chmod/chown are NOT here — they configure, not destroy.
 PROTECT_HOST_DESTRUCTIVE_VERBS='rm|rmd|rmdir|shred|truncate|wipefs'
 # Write verbs that install/overwrite files.
-PROTECT_HOST_WRITE_VERBS='mv|cp|install|ln'
+PROTECT_HOST_WRITE_VERBS='mv|cp|install|ln|tee'
 # Container/VM-mediated command prefixes — anything running INSIDE a container or
 # test VM is exempt from every rule (the blast radius is the disposable guest, not
 # the host). Newline-separated; consumed by both python helpers via the environment
@@ -386,7 +386,14 @@ if __match "${PROTECT_HOST_WORD_START}(${PROTECT_HOST_WRITE_VERBS})${PROTECT_HOS
   __block "mv/cp/install/ln to auth-critical file (/etc/passwd, /etc/shadow, /etc/group, etc.)"
 fi
 if __match "${PROTECT_HOST_WORD_START}(${PROTECT_HOST_WRITE_VERBS})${PROTECT_HOST_TOKEN_GAP}[[:space:]]+${PROTECT_HOST_CORE_BINARY_TAIL}"; then
-  __block "mv/cp/install/ln to core OS binary path — install to /usr/local/bin instead"
+  __block "direct write to a core OS binary directory — stage and validate in a project temp dir, then use the package manager or a user-level path"
+fi
+# Rule 5b: downloaders must not write straight into package-manager-owned executable dirs.
+if __match "${PROTECT_HOST_WORD_START}(curl|wget)([^;&|]*[[:space:]](-o|--output|-O|--output-document)(=|[[:space:]])[\"']?${PROTECT_HOST_CORE_BINARY}([/[:space:]]|\$))"; then
+  __block "curl/wget output to a core OS binary directory — stage and validate the download in a project temp dir, then install through the package manager"
+fi
+if __match "${PROTECT_HOST_WORD_START}(mv|cp|install|ln|tee)([^;&|]*[[:space:]])(-t|--target-directory)(=|[[:space:]])[\"']?${PROTECT_HOST_CORE_BINARY}([/[:space:]]|\$)"; then
+  __block "direct write to a core OS binary directory — use the package manager for system-wide installation or a user-level path"
 fi
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # Rule 8: raw block-device writers targeting host disks.

@@ -114,6 +114,7 @@ Full rules (temp-dir confirmation exception, hard-denied destructive commands, g
 - Confirm before: `rm -rf`, force pushes, dropping tables/branches, anything irreversible — except disposable project-owned temp/cache dirs
 - **Never run unrequested destructive ops, even to "fix"** — stop and ask; a `git status` deletion is not automatically an error to fix
 - **Never auto-bypass a hook block** — if a PreToolUse hook returns `BLOCKED:`, tell the user; only they decide whether to proceed. A plain user statement such as "bypass the hook" is enough: apply that hook's documented prefix (`TEST_LINT_GATE_OVERRIDE=1`, `DOC_SYNC_GATE_OVERRIDE=1`, `DRIFT_GUARD_ALLOW=1`, `SPEC_GUARD_ALLOW=1 true`); a hook with no prefix cannot be bypassed by Claude
+- **Never write into `/bin`, `/sbin`, `/usr/bin` or `/usr/sbin`** — system-wide installs go through the package manager; a downloaded binary is staged in a project temp dir, validated, then installed to a user-level path; test shims live in a per-run temp dir inside a container. Detail: `~/.claude/memory/execution_hierarchy.md § System Binary Directories`
 - Verify APIs/flags exist before using them; run code before calling it done; iterate until verification passes
 
 ## Self-Validation

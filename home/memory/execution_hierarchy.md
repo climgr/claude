@@ -136,6 +136,15 @@ Every container or Incus instance started by AI must have an explicit lifetime �
 
 If a container must remain running after the session (e.g. a dev environment started at user request), document its name/ID explicitly and tell the user — never leave one silently running.
 
+## System Binary Directories
+
+Never create, replace, download, patch or otherwise write a file directly under `/bin/`, `/sbin/`, `/usr/bin/` or `/usr/sbin/` — the operating system package manager owns them. `protect-host.sh` blocks `mv`, `cp`, `install`, `ln`, `tee`, shell redirects, `curl`/`wget` output (`-o`, `-O`) and `-t`/`--target-directory` into them.
+
+- **System-wide install:** the package manager (`dnf`, `apt`, `apk`), never a copy.
+- **Installing a downloaded binary:** stage it in a project temp dir (`${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`), validate it (checksum or signature, file type, `--version` runs), then `install -m 0755` it to a user-level path (`~/.local/bin`); `/usr/local/bin` only when the user asks for a system-wide install. A staged download does not authorize copying it into a package-manager-owned directory.
+- **Test shims and fake commands** (a stub `uname`, `curl`, `systemctl`): they live in a per-run temp dir put first on `PATH` for that one command, and the test runs in a container or VM (see Scope). The path is built from a variable that is checked non-empty and inside the temp dir before anything is written.
+- **Repair:** a replaced system file is restored by reinstalling its package (`dnf reinstall {package}`), never by hand.
+
 ## Scope
 
 **This applies to everything:** build toolchains (`cargo`, `gradle`, `go build`), project binaries, `./scripts/`, `./tests/`, and system install scripts.
