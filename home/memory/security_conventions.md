@@ -312,3 +312,14 @@ These apply to every line of code in every language:
 - Every opened file, socket, or pipe must be closed — `defer f.Close()` (Go), RAII/`Drop` (Rust), `trap`/explicit close (shell)
 - Never `rm -rf "$VAR/"` without a `[ -n "$VAR" ]` guard; never `DROP TABLE` or `DELETE FROM` without a `WHERE`
 - Size-cap all untrusted input before buffering — no `ReadAll`/`read_to_string` on an unbounded network stream without a `LimitedReader`/`take()` guard
+
+## Post-Quantum Readiness
+
+Protect what must stay secret for years against a future quantum computer without waiting for one. A quantum computer breaks RSA and elliptic curves (Shor) but only halves symmetric keys and hashes (Grover), and traffic recorded today can be decrypted later, so key exchange and stored encrypted data come first and signatures follow when the libraries are stable.
+
+- **Symmetric and hash choices stay** (about 128 bits against a quantum attacker): Argon2id with a 32-byte output; AES-256-GCM, never AES-128 or a 128-bit key for anything that must last; SHA-256 or longer, never SHA-1 or MD5; HMAC-SHA-256 with 32 random bytes, never truncated below 256 bits.
+- **TLS key exchange is hybrid:** negotiate `X25519MLKEM768` with a client that offers it. Go: `crypto/tls` (pure Go, so `CGO_ENABLED=0` holds) does this by default since Go 1.24 on every listener and outbound client; never set `tls.Config.CurvePreferences` and never set `GODEBUG=tlsmlkem=0`. Rust follows the static-binary rule (a pure-Rust TLS stack, no C library).
+- **Certificates, passkeys, OIDC, SAML, JWT:** never pin or hardcode an algorithm list that would exclude a newer algorithm; use the library or provider defaults.
+- **Algorithm agility:** every stored or transmitted object names its algorithm (`enc:v1:`, `alg` and `kid` for signatures, `$argon2id$` for password hashes). A verifier accepts a closed list and rejects any other name. A new algorithm is a new value; an existing value never changes its meaning. A post-quantum algorithm is used as a hybrid with the classical one (both must hold) until the standards settle.
+- **No homemade cryptography:** a project never implements its own post-quantum primitives.
+- **Test:** a TLS test connects with a client offering `X25519MLKEM768` and asserts that group is negotiated, and a client offering only classical groups still succeeds; the test fails when a configuration removes the hybrid group.
