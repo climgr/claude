@@ -58,12 +58,14 @@ __present() {
 __absent "no v-only stable tag trigger" "tags:[[:space:]]*\\[?'v\\*'|tag 'v\\*'|^[[:space:]]*- 'v\\*'"
 __absent "no v-only tag validation text" "expected vX\\.Y\\.Z|grep -qE[^|]*'\\^v\\["
 __absent "no v{version} tag naming" "tag v\\{version\\}|the stable \`v\\{version\\}\`|\`v\\{version\\}\` already exists"
+# aws-lc-rs is the rustls provider; ring is deprecated and has no ML-KEM.
+__absent "no ring pre-approval" "ring. is pre-approved|ring is the pre-approved|openssl-sys., .ring."
 # The notification keys are the flat notify.email.* form.
 __absent "no old nested SMTP keys" "server\\.notifications\\.email"
 # The raw-push exception is documented wherever raw git push is called denied.
 __present "CLAUDE.md names the push --delete exception" "${HOME_DIR}/CLAUDE.md" "push --delete"
 __present "gitcommit conventions name the push --delete exception" "${HOME_DIR}/memory/gitcommit_conventions.md" "push --delete"
-__present "system binary rule is in execution_hierarchy.md" "${HOME_DIR}/memory/execution_hierarchy.md" "System Binary Directories"
+__present "system binary rule is in execution_hierarchy.md" "${HOME_DIR}/memory/execution_hierarchy.md" "System Paths Are Never Written"
 
 # __payload <hook> <tool> <json tool_input>: prints blocked or passed for one hook payload.
 __payload() {
@@ -94,7 +96,10 @@ for cmd in \
   "cp ./uname /bin/uname" \
   "cp -t ${BIN} ./uname" \
   "install -m 0755 -t ${BIN} ./uname" \
-  "cat > ${BIN}/uname"; do
+  "cat > ${BIN}/uname" \
+  "cp ./x /boot/vmlinuz" \
+  "cp ./x /lib64/libc.so.6" \
+  "install -m 0755 ./x /usr/lib/systemd/system/x.service"; do
   json="$(CMD="${cmd}" python3 -I -c 'import json,os;print(json.dumps({"command":os.environ["CMD"]}))')"
   __expect protect-host.sh Bash "${json}" blocked "protect-host blocks: ${cmd}"
 done
@@ -111,6 +116,8 @@ for path in "${BIN}/uname" "/bin/tool" "${SBIN}/svc"; do
   __expect no-forbidden-files.sh Write "{\"file_path\":\"${path}\",\"content\":\"x\\n\"}" blocked "Write blocked: ${path}"
   __expect no-forbidden-files.sh Edit "{\"file_path\":\"${path}\",\"old_string\":\"a\",\"new_string\":\"b\"}" blocked "Edit blocked: ${path}"
 done
+__expect no-forbidden-files.sh Write '{"file_path":"/boot/x","content":"x\n"}' blocked "Write blocked: /boot/x"
+__expect no-forbidden-files.sh Write '{"file_path":"/usr/lib64/x.so","content":"x\n"}' blocked "Write blocked: /usr/lib64/x.so"
 __expect no-forbidden-files.sh Write '{"file_path":"/usr/local/bin/tool","content":"x\n"}' passed "Write allowed: /usr/local/bin/tool"
 __expect no-forbidden-files.sh Write '{"file_path":"/work/src/server/static/vendor/lib/a.js","content":"x\n"}' passed "Write allowed: static/vendor asset"
 __expect no-forbidden-files.sh Write '{"file_path":"/work/src/vendor/lib/a.go","content":"x\n"}' blocked "Write blocked: src/vendor"

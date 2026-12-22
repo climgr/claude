@@ -49,7 +49,7 @@ Source: the `dockersrc/rust` base-image repo. Alpine-based, rolling tag, stable 
 
 **Windows MSVC is NOT supported** — the image has no MSVC toolchain, only `mingw-w64-gcc`. Always target `*-pc-windows-gnu` / `*-pc-windows-gnullvm`, never `*-pc-windows-msvc`.
 
-**Cross-compile method by dependency type**: pure-Rust crates → plain `cargo build --target ...`; crates with C deps (`*-sys`, `openssl-sys`, `ring`, etc.) → `cargo zigbuild`; full stdlib/libc needs → `cross` (official cross-rs container via QEMU).
+**Cross-compile method by dependency type**: pure-Rust crates → plain `cargo build --target ...`; crates with C deps (`*-sys`, `openssl-sys`, `aws-lc-sys`, etc.) → `cargo zigbuild`; full stdlib/libc needs → `cross` (official cross-rs container via QEMU).
 
 **Env defaults** (set as Docker `ENV`, active for every `docker run`): `RUSTUP_HOME=/usr/local/share/rustup`, `CARGO_HOME=/usr/local/share/cargo`, `RUSTUP_TOOLCHAIN=stable`, `SCCACHE_DIR=/root/.cache/sccache`, `CARGO_INCREMENTAL=0`. **Not** set as image `ENV` (login-shell only, via `/etc/profile.d/rust.sh`): `RUSTC_WRAPPER=sccache` — see the `RUST_DOCKER` macro note below for why it must be passed explicitly. `CARGO_TARGET_DIR` is intentionally unset so each project keeps its own `./target/`.
 
@@ -440,7 +440,7 @@ Suppress all terminal styling (colors, cursor changes) when `NO_COLOR` is set or
 - **GPL-family code dependencies denied by default** — they need the documented license review and an explicit `{project_dir}/IDEA.md` exception; LGPL may stay compatible with MIT when all LGPL conditions are met, GPL/AGPL integration may require broader copyleft obligations
 - **No `dlopen` or runtime extension loading** — unless `{project_dir}/IDEA.md` defines a hardened plugin contract
 - **No CDN/network fetch on first run** — all assets embedded at build time; binary works air-gapped
-- **`ring` is pre-approved** as a C-vendored exception (crypto)
+- **`aws-lc-rs` is pre-granted as the `rustls` crypto provider** (the one C-vendored crypto exception: it builds static and every release target must still pass the static-binary check); `ring` is deprecated by `rustls`, has no ML-KEM and is not used — `cargo tree -i ring` prints nothing
 - Prefer `rustls` over OpenSSL: `reqwest = { ..., features = ["rustls-tls"], default-features = false }`
 - **Database: `sqlx`, parameterized queries only** — the SQLite Concurrency Contract applies; see `database_conventions.md`
 
@@ -496,7 +496,7 @@ thiserror = "2"
 - **Release path remapping** — every release or CI artifact build loads the release-only `.cargo/release-paths.toml` with `cargo --config .cargo/release-paths.toml build --release …` (also with `zigbuild`); it remaps `/app`, `/work`, `src/` and `./` to `/workspace/project…` so no build path leaks into the binary. Static-link settings stay in `.cargo/config.toml`; never use the `RUSTFLAGS` environment variable for release builds (it overrides configured target flags); debug and test builds omit the remap
 - **Strip release binaries** — `strip = true` in `[profile.release]` (handled by Cargo) plus an explicit `strip {binary} 2>/dev/null || true` in the Makefile after copy, for toolchains that ignore the profile flag. Debug/dev builds (`cargo build` without `--release`) are never stripped — debug symbols are preserved intentionally
 - **No `-musl` suffix** — never include `-musl` in the output binary name; schema is `{name}-{os}-{arch}` regardless of target triple (e.g. `x86_64-unknown-linux-musl` still outputs `{name}-linux-amd64`)
-- **Rust-only source** — no C/C++ in the binary (ring is the pre-approved exception)
+- **Rust-only source** — no C/C++ in the binary (`aws-lc-rs`, the `rustls` crypto provider, is the pre-granted exception; its test is the static check on every release target)
 - **Embed assets at build time** — use `include_bytes!`, `include_str!`, or the `built` crate; never load from filesystem at runtime
 - **No hardcoded temp paths** — use the `$TMPDIR` env var (fallback `$HOME/.local/tmp`) and always nest under `{project_org}/{internal_name}/runs/` (`{internal_name}` is the stable on-disk identifier; never `{project_name}` which may change). See `tempdir_conventions.md`.
 - **No external cron** — never depend on host cron or systemd timers for application-level scheduling. Use in-process scheduling only: `tokio::time::interval` / `tokio::time::sleep` for async periodic tasks; a `std::thread::sleep` loop for sync periodic tasks; the `cron` crate for cron-expression parsing. Never `std::process::Command::new("cron")` or similar.

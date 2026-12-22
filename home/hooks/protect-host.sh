@@ -10,7 +10,7 @@
 # @@Created          :  Friday, May 01, 2026 10:22 EDT
 # @@File             :  protect-host.sh
 # @@Description      :  Claude Code PreToolUse hook - block truly destructive Bash ops on host
-# @@Changelog        :  tee is a write verb; curl/wget output (-o, -O) and -t/--target-directory into /bin, /sbin, /usr/bin, /usr/sbin are blocked, and the block message says to stage and validate in a project temp dir, then use the package manager or a user-level path. Rule 5 redirect check now reads the command over stdin and blocks only on a printed match — a very long command line exceeded the kernel argv limit, python3 failed to launch, and the non-zero status was misread as a match, blocking harmless calls. Synced VERSION with the header.
+# @@Changelog        :  The core path set also covers /lib, /lib64, /usr/lib, /usr/lib64, /usr/libexec and /boot. tee is a write verb; curl/wget output (-o, -O) and -t/--target-directory into /bin, /sbin, /usr/bin, /usr/sbin are blocked, and the block message says to stage and validate in a project temp dir, then use the package manager or a user-level path. Rule 5 redirect check now reads the command over stdin and blocks only on a printed match — a very long command line exceeded the kernel argv limit, python3 failed to launch, and the non-zero status was misread as a match, blocking harmless calls. Synced VERSION with the header.
 # @@TODO             :  See project issues
 # @@Other            :  Container-mediated commands (docker/incus/podman/kubectl exec) are exempted
 # @@Resource         :  github.com/casapps/claude-code-hooks
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612200001-git"
+VERSION="202612220001-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -29,7 +29,7 @@ set -uo pipefail
 # ALWAYS blocked (true non-exemptables):
 #   • Delete/corrupt auth-critical files: /etc/passwd, /etc/shadow, /etc/group,
 #     /etc/gshadow, /etc/sudoers, /etc/master.passwd
-#   • Write arbitrary files into core OS binary dirs: /bin/, /sbin/, /usr/bin/, /usr/sbin/
+#   • Write arbitrary files into core OS binary and library dirs: /bin/, /sbin/, /usr/bin/, /usr/sbin/, /lib/, /lib64/, /usr/lib/, /usr/lib64/, /usr/libexec/, /boot/
 #   • Wipe filesystem root (/) or home directory itself (rm -rf ~)
 #   • Wipe a top-level system dir itself or its contents (rm -rf /etc, rm -rf /etc/*)
 #   • Raw block-device writes (dd/mkfs to /dev/sd*, /dev/nvme*)
@@ -44,7 +44,7 @@ set -uo pipefail
 #   • tee, wg genkey, and similar pipe-based generators writing to system config paths (never into the core binary dirs)
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # Core OS binary dirs — arbitrary writes here = code execution risk.
-PROTECT_HOST_CORE_BINARY='(/bin|/sbin|/usr/bin|/usr/sbin)'
+PROTECT_HOST_CORE_BINARY='(/bin|/sbin|/usr/bin|/usr/sbin|/lib|/lib64|/usr/lib|/usr/lib64|/usr/libexec|/boot)'
 # Auth-critical files — deleting or overwriting breaks authentication/identity.
 PROTECT_HOST_AUTH_CRITICAL='(/etc/(passwd|shadow|gshadow|group|sudoers|master\.passwd))'
 # Home-directory root only — the home dir ITSELF, not subpaths.
@@ -308,7 +308,7 @@ if __match "${PROTECT_HOST_WORD_START}(${PROTECT_HOST_DESTRUCTIVE_VERBS})${PROTE
 fi
 # Rule 2: destructive verb on core OS binary dirs.
 if __match "${PROTECT_HOST_WORD_START}(${PROTECT_HOST_DESTRUCTIVE_VERBS})${PROTECT_HOST_TOKEN_GAP}[[:space:]]+${PROTECT_HOST_CORE_BINARY_TAIL}"; then
-  __block "destructive op on core OS binary path (/bin, /sbin, /usr/bin, /usr/sbin) — use a package manager"
+  __block "destructive op on a core OS binary or library path (/bin, /sbin, /usr/bin, /usr/sbin, /lib, /usr/lib, /boot) — use a package manager"
 fi
 # Rule 3: destructive verb on the home directory root itself (not subpaths).
 if __match "${PROTECT_HOST_WORD_START}(${PROTECT_HOST_DESTRUCTIVE_VERBS})${PROTECT_HOST_TOKEN_GAP}[[:space:]]+${PROTECT_HOST_HOME_TAIL}"; then
@@ -352,7 +352,7 @@ auth_critical = re.compile(
     r"^/etc/(passwd|shadow|gshadow|group|sudoers|master\.passwd)$"
 )
 core_binary = re.compile(
-    r"^/(bin|sbin|usr/bin|usr/sbin)(/|$)"
+    r"^/(bin|sbin|usr/bin|usr/sbin|lib|lib64|usr/lib|usr/lib64|usr/libexec|boot)(/|$)"
 )
 safe_pseudo = re.compile(
     r"^/dev/(null|stdin|stdout|stderr|tty|fd/\d+|pts/\d+)$"

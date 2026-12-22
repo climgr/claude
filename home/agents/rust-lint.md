@@ -75,7 +75,7 @@ Flag any missing field or wrong value.
 - `dlopen` or `libloading` — flag unless IDEA.md defines a hardened plugin contract.
 - OpenSSL (`openssl` crate, `openssl-sys`) — flag; use `rustls` instead (`rustls-tls` feature on `reqwest`, etc.).
 - Any dependency that fetches data from a CDN or network on first run — flag; assets must be embedded at build time.
-- `ring` is pre-approved as a C-vendored exception — do not flag it.
+- `aws-lc-rs` is pre-granted as the `rustls` crypto provider (a C-vendored exception, static-check verified) — do not flag it; flag any use of `ring`, which has no ML-KEM and is deprecated by `rustls`.
 
 ### Assets
 
