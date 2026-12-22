@@ -72,11 +72,11 @@ case "$remote" in
   *gitea.*)                 PROVIDER=gitea ;;
   *)
     base=$(printf '%s' "$remote" | sed -E 's|git@([^:]+):.*|\1|; s|https?://([^/]+)/.*|\1|')
-    if curl -qsSf "https://$base/api/v4/version" 2>/dev/null | grep -q '"version"'; then
+    if curl -qsSf "https://$base/api/v4/version" 2>/dev/null | grep -q -- '"version"'; then
       PROVIDER=gitlab
-    elif curl -qsSfI "https://$base/api/v1/version" 2>/dev/null | grep -qi "x-forgejo-version"; then
+    elif curl -qsSfI "https://$base/api/v1/version" 2>/dev/null | grep -qi -- "x-forgejo-version"; then
       PROVIDER=forgejo
-    elif curl -qsSf "https://$base/api/v1/version" 2>/dev/null | grep -q '"version"'; then
+    elif curl -qsSf "https://$base/api/v1/version" 2>/dev/null | grep -q -- '"version"'; then
       PROVIDER=gitea
     else
       PROVIDER=unknown

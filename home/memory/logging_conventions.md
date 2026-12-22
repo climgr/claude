@@ -19,12 +19,12 @@ type: user
 Apache Combined Log Format:
 
 ```
-{remote_host} {ident} {auth_user} [{day}/{month}/{year}:{hour}:{min}:{sec} {tz}] "{method} {path} {protocol}" {status} {bytes} "{referer}" "{user_agent}"
+{remote_host} {ident} {auth_user} [{day}/{month}/{year}:{hour}:{min}:{sec} {tz}] "{method} {path} {protocol}" {status} {bytes} "{referer}" "{user_agent}" "{request_id}"
 ```
 
 Example:
 ```
-192.168.1.1 - - [13/May/2026:10:58:00 -0400] "GET /server/healthz HTTP/1.1" 200 42 "-" "curl/8.5.0"
+192.168.1.1 - - [13/May/2026:10:58:00 -0400] "GET /server/healthz HTTP/1.1" 200 42 "-" "curl/8.5.0" "01HZ3X..."
 ```
 
 Default format is `apache` (Combined Log Format plus the request ID as a final quoted field); `nginx` and `json` are also available. Use this format for any HTTP-facing service. Keeps compatibility with `fail2ban`, `goaccess`, `awstats`, and standard log analysis tools.

@@ -41,11 +41,11 @@ Check the last byte before assuming:
 
 ```sh
 # empty output = has trailing newline; "missing" = does not
-tail -c 1 -- "$f" | od -An -c | grep -q '\\n' || echo missing
+tail -c 1 -- "$f" | od -An -c | grep -q -- '\\n' || echo missing
 ```
 
 Fix by appending exactly one newline:
 
 ```sh
-tail -c 1 -- "$f" | od -An -c | grep -q '\\n' || printf '\n' >> "$f"
+tail -c 1 -- "$f" | od -An -c | grep -q -- '\\n' || printf '\n' >> "$f"
 ```

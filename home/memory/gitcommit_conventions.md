@@ -85,7 +85,7 @@ Never stop at "edits finished", at "ready for review", or with a message that te
 
 ## Who Commits
 
-**Only the main session ever runs `gitcommit` or raw `git commit`/`git push`.** Agents and subagents — of any type, including forked agents — never commit and never push, under any circumstance, even inside the Local System Management Zone's raw-git exception. Agents also never write `COMMIT_MESS` and never run `make`, tests, lint, or any gate. An agent's job ends at editing its scoped files and reporting back; the main session is the only place that reviews the full diff, writes `COMMIT_MESS`, and invokes the commit. This is a hard rule, mechanically enforced by `no-subagent-commit.sh` (blocks the attempt) — it is not a preference an agent can reason its way around. "Subagent" means an instance spawned from another session's Agent tool: its tool calls carry the `agent_id` field the hook keys on. A session that is itself started as an agent (for example `claude --agent {name}`) is the main session for the Definition of Done: its calls carry no `agent_id`, so it runs steps 1-6 and commits, exactly as the templates say.
+**Only the main session ever runs `gitcommit`, raw `git commit`, or raw `git push`; the only raw-push exception is the exact remote branch deletion form `git -C {dir} push --delete <remote> <branch>`, and subagents never run it.** Agents and subagents — of any type, including forked agents — never commit and never push, under any circumstance, even inside the Local System Management Zone's raw-git exception. Agents also never write `COMMIT_MESS` and never run `make`, tests, lint, or any gate. An agent's job ends at editing its scoped files and reporting back; the main session is the only place that reviews the full diff, writes `COMMIT_MESS`, and invokes the commit. This is a hard rule, mechanically enforced by `no-subagent-commit.sh` (blocks the attempt) — it is not a preference an agent can reason its way around. "Subagent" means an instance spawned from another session's Agent tool: its tool calls carry the `agent_id` field the hook keys on. A session that is itself started as an agent (for example `claude --agent {name}`) is the main session for the Definition of Done: its calls carry no `agent_id`, so it runs steps 1-6 and commits, exactly as the templates say.
 
 ## TODO.AI.md Completion
 
@@ -106,7 +106,7 @@ Commit sequence (one order): (1) implement the task. (2) Delete its item from `T
 
 ## Push Behavior
 
-Push is immediate and irreversible, and `gitcommit` creates the remote if missing. To skip: `touch .no_push` (confirm with user first). If push fails offline: run `gitcommit --dir {dir} push` later — do NOT recreate `COMMIT_MESS`.
+Push is immediate and irreversible, and `gitcommit` creates the remote if missing. To skip: `touch .no_push` (confirm with user first). Remote branch deletion is the one raw push and must use `git -C {dir} push --delete <remote> <branch>`. If push fails offline: run `gitcommit --dir {dir} push` later — do NOT recreate `COMMIT_MESS`.
 
 ## Pre-Commit Gates
 

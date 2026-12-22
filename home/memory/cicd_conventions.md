@@ -33,11 +33,11 @@ case "$remote" in
   *)
     # Self-hosted: probe the API version endpoint
     base=$(printf '%s' "$remote" | sed -E 's|git@([^:]+):.*|\1|; s|https?://([^/]+)/.*|\1|')
-    if curl -qsSf "https://$base/api/v4/version" 2>/dev/null | grep -q '"version"'; then
+    if curl -qsSf "https://$base/api/v4/version" 2>/dev/null | grep -q -- '"version"'; then
       PROVIDER=gitlab
-    elif curl -qsSf "https://$base/api/v1/version" 2>/dev/null | grep -qi "forgejo"; then
+    elif curl -qsSf "https://$base/api/v1/version" 2>/dev/null | grep -qi -- "forgejo"; then
       PROVIDER=forgejo
-    elif curl -qsSf "https://$base/api/v1/version" 2>/dev/null | grep -q '"version"'; then
+    elif curl -qsSf "https://$base/api/v1/version" 2>/dev/null | grep -q -- '"version"'; then
       PROVIDER=gitea
     else
       PROVIDER=unknown
@@ -802,7 +802,7 @@ Always write the message so a developer reading only the step name + message can
 
 ### Release pre-flight validation
 
-The GitHub Releases API returns HTTP 422 with `"tag_name is not a valid tag"` when the tag does not exist at API call time or is malformed. The release is triggered BY a tag push, so that tag exists: the pre-flight verifies it and NEVER deletes, recreates or moves it. `release.yml` and `beta.yml` may carry `workflow_dispatch` only to re-run for an existing tag: the run is started with that tag selected as the ref (a branch ref fails the pre-flight on purpose) and there is no tag input. Tag policy: a stable release tag (`MAJOR.MINOR.PATCH`, optional leading `v` or `V`) and a beta tag (`*-beta`) are immutable once pushed; only the rolling `devel` tag is deleted and recreated (by `devel.yml` and the GitLab `release:devel` job). `make release` likewise stops when `v{version}` already exists locally or on the remote (bump the version instead).
+The GitHub Releases API returns HTTP 422 with `"tag_name is not a valid tag"` when the tag does not exist at API call time or is malformed. The release is triggered BY a tag push, so that tag exists: the pre-flight verifies it and NEVER deletes, recreates or moves it. `release.yml` and `beta.yml` may carry `workflow_dispatch` only to re-run for an existing tag: the run is started with that tag selected as the ref (a branch ref fails the pre-flight on purpose) and there is no tag input. Tag policy: a stable release tag (`MAJOR.MINOR.PATCH`, optional leading `v` or `V`) and a beta tag (`*-beta`) are immutable once pushed; only the rolling `devel` tag is deleted and recreated (by `devel.yml` and the GitLab `release:devel` job). `make release` likewise stops when the `{version}` tag (with or without a leading `v` or `V`) already exists locally or on the remote (bump the version instead).
 
 The `release` job already has `contents: write` to push assets, which covers a tag push as well.
 
@@ -820,7 +820,7 @@ The `release` job already has `contents: write` to push assets, which covers a t
       exit 1
     fi
     tag="${ref#refs/tags/}"
-    if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
+    if printf '%s' "$tag" | grep -qP -- '[[:space:][:cntrl:]]'; then
       echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid GitHub tag name."
       exit 1
     fi

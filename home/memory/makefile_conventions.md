@@ -60,7 +60,7 @@ All projects define these targets (when applicable). All are `.PHONY`.
 | `dev` | Quick single-platform build into a temp dir for local testing |
 | `lint` | Linter/formatter check only (no test suite) |
 | `docker` | Build the host-platform Docker image locally with `--load` so the image check can run it (no push, no multi-arch: both are CI/CD's job) |
-| `release` | Prepare release artifacts in `$PROJECT_TMP_DIR/{go,rust}/release` (Go/Rust templates) or `releases/`; never tags or publishes (the stable `v{version}` tag, beta and devel releases and all publishing are CI/CD's job) |
+| `release` | Prepare release artifacts in `$PROJECT_TMP_DIR/{go,rust}/release` (Go/Rust templates) or `releases/`; never tags or publishes (the stable SemVer tag (optional leading `v` or `V`), beta and devel releases and all publishing are CI/CD's job) |
 | `clean` | Remove build output — never source, `.git`, or base images |
 
 **Go and Rust projects (claudemgr templates) have exactly six targets: `build`, `test`, `release`, `docker`, `clean`, `help` — no `dev`, `local`, `beta`, `release-check`, `lint` or `all`.** Their `build` makes debug binaries and `release` production binaries; lint, secret and vulnerability scans are CI jobs (and part of `make test`), never targets. The table above applies to the other languages.

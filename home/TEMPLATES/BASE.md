@@ -510,7 +510,7 @@ Every workflow (CI and every release channel) must also support an on-demand man
 Before tagging a release:
 
 - [ ] All CI checks green on main
-- [ ] Release tag pushed (`v{version}`); if `release.txt` is present it matches the tag
+- [ ] Release tag pushed (`{version}`, optional leading `v` or `V`); if `release.txt` is present it matches the tag
 - [ ] `IDEA.md` up to date with any new features
 - [ ] `README.md` up to date with any usage changes
 - [ ] `LICENSE.md` up to date with any new dependencies

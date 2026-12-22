@@ -29,7 +29,7 @@ release.txt
     └─> Makefile VERSION variable
             ├─> Binary  — LDFLAGS / env var → --version output
             ├─> Docker  — image tags: :{version}, :latest, :YYMM, :{commit}
-            └─> Release — GitHub release tag v{version}, checksum file, SBOM
+            └─> Release — GitHub release tag {version} (optional leading `v` or `V`), checksum file, SBOM
 ```
 
 Every downstream consumer reads from the single Makefile `VERSION` variable (local builds) — never re-reads `release.txt` directly. CI computes `VERSION` per channel and never reads `release.txt`.
@@ -131,7 +131,7 @@ CI detects a tagged release via `startsWith(github.ref, 'refs/tags/v')`.
 1. Edit `release.txt` (if the project keeps one) — update to the new semver string
 2. For Rust: `[package] version` in `Cargo.toml` is only the fallback when `VERSION` is unset — bump it only when the project keeps it current
 3. Commit: `📦 Bump version to {version} 📦` — standalone commit, no other changes
-4. CI tags on release: `git tag v{version}` (triggered by the release workflow or manually for hotfixes)
+4. CI tags on release: `git tag {version}` (optional leading `v` or `V`; triggered by the release workflow or manually for hotfixes)
 
 Never mix a version bump with feature or fix changes — version bump is always its own commit.
 
