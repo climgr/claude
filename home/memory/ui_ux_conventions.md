@@ -330,7 +330,7 @@ Use semantic system colors where available — they automatically adapt to dark/
 - Progressive enhancement: every page works without JavaScript
 - No client-side routing (SPAs); no business logic in JS
 - No inline CSS or JavaScript; no `<style>` blocks in templates; no inline event handler attributes (`onclick`, `onchange`, `onsubmit`, …) — CSP blocks them; use a native HTML mechanism first, external-JS `addEventListener` only as enhancement
-- No JavaScript `alert()` / `confirm()` — confirmations use native `<dialog>` with `<form method="dialog">` (close/cancel buttons need no JS); status messages use toast notifications
+- No JavaScript `alert()` / `confirm()` — confirmations use native `<dialog>` with `<form method="dialog">` (close/cancel buttons need no JS); a dialog carries the class `modal` and is built from `<div class="modal-header">`, `<div class="modal-body">` and `<div class="modal-actions">`, never from `<header>`, `<main>` or `<footer>`; status messages use toast notifications
 - Prefer native elements over JS re-implementations: `<details>/<summary>` for accordions; `:hover`/`:focus-within`, `popover`, or `title` for dropdowns and tooltips; `loading="lazy"` for image lazy loading; CSS `scroll-behavior: smooth` (with a `prefers-reduced-motion` override) for smooth scroll and back-to-top `<a href="#top">` links; `position: sticky` for sticky headers; `<progress>` for progress bars; `<button type="reset">` for form reset
 - Form validation: HTML5 `required`/`pattern`/`type=` first; style invalid state with CSS `:user-invalid`; JS only mirrors `validationMessage` text as an enhancement — never blur-handler styling
 

@@ -3714,12 +3714,16 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
             </form>
             <!-- Native dialog: focus trap, Escape, and ::backdrop are built in; Cancel closes with zero JS via form method="dialog". -->
             <!-- External JS (addEventListener on [data-confirm]) intercepts submit and calls showModal(); without JS the form submits directly — never inline onclick/confirm() (blocked by CSP). -->
-            <dialog id="revoke-token-{{.ID}}" aria-labelledby="revoke-token-title-{{.ID}}">
-              <p id="revoke-token-title-{{.ID}}">Revoke this token? Applications using it will stop working immediately.</p>
-              <form method="dialog">
-                <button value="cancel" class="btn btn-secondary btn-sm">Cancel</button>
-                <button value="confirm" class="btn btn-danger btn-sm">Revoke</button>
-              </form>
+            <dialog id="revoke-token-{{.ID}}" class="modal" aria-labelledby="revoke-token-title-{{.ID}}">
+              <div class="modal-body">
+                <p id="revoke-token-title-{{.ID}}">Revoke this token? Applications using it will stop working immediately.</p>
+              </div>
+              <div class="modal-actions">
+                <form method="dialog">
+                  <button value="cancel" class="btn btn-secondary btn-sm">Cancel</button>
+                  <button value="confirm" class="btn btn-danger btn-sm">Revoke</button>
+                </form>
+              </div>
             </dialog>
           </td>
         </tr>
