@@ -122,6 +122,43 @@ __expect no-forbidden-files.sh Write '{"file_path":"/usr/local/bin/tool","conten
 __expect no-forbidden-files.sh Write '{"file_path":"/work/src/server/static/vendor/lib/a.js","content":"x\n"}' passed "Write allowed: static/vendor asset"
 __expect no-forbidden-files.sh Write '{"file_path":"/work/src/vendor/lib/a.go","content":"x\n"}' blocked "Write blocked: src/vendor"
 
+# limit-build-cache: host cache mounts are blocked, project temp mounts are not.
+# The payload commands must reach the hook unexpanded.
+__cmd() { CMD="$1" python3 -I -c 'import json,os;print(json.dumps({"command":os.environ["CMD"]}))'; }
+# shellcheck disable=SC2016
+for cmd in \
+  'docker run --rm -v "$HOME/go/pkg/mod":/usr/local/share/go/pkg/mod img' \
+  'docker run --rm -v ~/.cache/go-build/x:/usr/local/share/go/cache img' \
+  'timeout -k 30 600 docker run --rm --name "a-$(head -c6 /dev/urandom | od -An)" -v "${CARGO_CACHE:-${HOME}/.cargo}":/c img' \
+  'docker run --rm --mount type=bind,source=/root/.gradle,target=/g img'; do
+  __expect limit-build-cache.sh Bash "$(__cmd "${cmd}")" blocked "limit-build-cache blocks: ${cmd}"
+done
+# shellcheck disable=SC2016
+for cmd in \
+  'docker run --rm -v "${TMPDIR:-$HOME/.local/tmp}/o/n/go/mod":/usr/local/share/go/pkg/mod img' \
+  'docker run --rm -v "$PWD":/app -v /root/Projects/go/src/x:/x img' \
+  'echo docker run -v ~/.cargo:/c img'; do
+  __expect limit-build-cache.sh Bash "$(__cmd "${cmd}")" passed "limit-build-cache allows: ${cmd}"
+done
+
+# Size cap: a throwaway project whose Go cache is over a 1 MB cap.
+CACHE_TMP="$(mktemp -d)"
+trap 'rm -rf -- "${CACHE_TMP}"' EXIT
+export TMPDIR="${CACHE_TMP}/tmp" GO_BUILD_MAX_MB=1
+mkdir -p "${CACHE_TMP}/org/app" "${CACHE_TMP}/org/trim" "${TMPDIR}/org/app/go/build" "${TMPDIR}/org/trim/go/build"
+head -c 3000000 /dev/urandom >"${TMPDIR}/org/app/go/build/blob"
+head -c 3000000 /dev/urandom >"${TMPDIR}/org/trim/go/build/blob"
+printf 'build:\n\ttrue\n' >"${CACHE_TMP}/org/app/Makefile"
+printf 'TRIM_GO_BUILD = true\nbuild:\n\ttrue\n' >"${CACHE_TMP}/org/trim/Makefile"
+__expect limit-build-cache.sh Bash "$(__cmd "make -C ${CACHE_TMP}/org/app build")" blocked "limit-build-cache blocks make at the cap"
+__expect limit-build-cache.sh Bash "$(__cmd "cd ${CACHE_TMP}/org/app && docker run --rm casjaysdev/go:latest go build")" blocked "limit-build-cache blocks a toolchain run at the cap"
+__expect limit-build-cache.sh Bash "$(__cmd "cd ${CACHE_TMP}/org/app && docker run --rm casjaysdev/go:latest go clean -cache")" passed "limit-build-cache allows the emptying run"
+__expect limit-build-cache.sh Bash "$(__cmd "make -C ${CACHE_TMP}/org/trim build")" passed "limit-build-cache allows a Makefile that trims"
+__expect limit-build-cache.sh Bash "$(__cmd "make -C ${CACHE_TMP}/org/app clean")" passed "limit-build-cache ignores make clean"
+export GO_BUILD_MAX_MB=20480
+__expect limit-build-cache.sh Bash "$(__cmd "make -C ${CACHE_TMP}/org/app build")" passed "limit-build-cache allows make under the cap"
+unset TMPDIR GO_BUILD_MAX_MB
+
 if [ "${FAILURES}" -gt 0 ]; then
   printf 'ERROR: %d check(s) failed\n' "${FAILURES}" >&2
   exit 1

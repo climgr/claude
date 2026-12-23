@@ -143,6 +143,7 @@ Hook scripts in `home/hooks/` run synchronously before or after a matching tool 
 | `no-subagent-commit.sh` | PreToolUse Bash | Blocks `gitcommit`/`git commit`/`git push` when called from a subagent |
 | `no-subagent-gates.sh` | PreToolUse Bash | Blocks `make` and test runners (`go test`, `cargo test`, `pytest`, `npm test`, and the same through `docker`/`podman`/`incus`) when called from a subagent; the main session runs the gates once |
 | `limit-test-instances.sh` | PreToolUse Bash | Blocks creating a VM, Incus instance, or detached container when the project already has 4 running (`CLAUDE_MAX_TEST_INSTANCES`), and blocks launching them from a loop |
+| `limit-build-cache.sh` | PreToolUse Bash | Blocks `docker`/`podman run` that mounts a host build cache (`~/.cache/go-build`, `~/go`, `~/.cargo`, `~/.gradle`), and blocks `make build`/`test`/`release` or a toolchain run while a project cache is at its cap; never deletes |
 | `no-force-push.sh` | PreToolUse Bash | Blocks all force-push forms everywhere, including inside the zone |
 | `no-history-rewrite.sh` | PreToolUse Bash | Blocks `git clean -f*`, `rebase`, `tag -d`, `filter-repo`/`filter-branch`, `stash clear` everywhere; `push --delete`, `stash drop` and `branch -D` only as `git -C {dir} ...` with an absolute `{dir}` |
 | `no-destructive-bypass.sh` | PreToolUse Bash | Re-enforces the `git reset`/`dd`/`shred`/`mkfs*`/`wipefs` deny list against wrapper bypasses |

@@ -292,6 +292,11 @@
           },
           {
             "type": "command",
+            "command": "$HOME/.claude/hooks/limit-build-cache.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
             "command": "$HOME/.claude/hooks/no-force-push.sh",
             "timeout": 10
           },
