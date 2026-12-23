@@ -148,14 +148,14 @@ Login:
 docker login {forgejo_host} -u {username} -p {token}
 ```
 
-In CI:
+In CI the registry rejects the job token, so the login uses an org secret `secrets.PKG_REGISTRY_TOKEN` (a package-scoped token) with `vars.PKG_REGISTRY_USER` (falls back to `github.actor`); API calls keep the job token. Secret and variable names must not start with `GITEA_` or `GITHUB_`:
 
 ```yaml
 - name: Login to Forgejo registry
   run: |
     docker login "${{ github.server_url }}" \
-      -u "${{ github.repository_owner }}" \
-      -p "${{ secrets.FORGEJO_TOKEN }}"
+      -u "${{ vars.PKG_REGISTRY_USER || github.actor }}" \
+      -p "${{ secrets.PKG_REGISTRY_TOKEN }}"
 - name: Build and push
   run: |
     IMAGE="${{ github.server_url }}/${{ github.repository }}:${{ github.sha }}"
