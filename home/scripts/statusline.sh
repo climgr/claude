@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202609031200-git
+##@Version           :  202612230001-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -9,15 +9,15 @@
 # @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
 # @@Created          :  Thursday, September 3, 2026 00:00 EDT
 # @@File             :  statusline.sh
-# @@Description      :  Claude Code statusLine command — 2-line model/usage/cost + dir/agent/worktree summary
-# @@Changelog        :  Initial version, extracted from the inline settings.json jq one-liner; dropped git branch/status (too resource-intensive across many concurrent sessions)
+# @@Description      :  Claude Code statusLine command — 2-line version/model/usage/cost + dir/agent/worktree summary
+# @@Changelog        :  Added the Claude Code version (from the payload, no subprocess) before the model; earlier: extracted from the inline settings.json jq one-liner, dropped git branch/status
 # @@TODO             :
 # @@Other            :  Honors NO_COLOR (no-color.org) — disables both color and emoji
 # @@Resource         :  https://code.claude.com/docs/en/statusline
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202609031200-git"
+VERSION="202612230001-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
 set -euo pipefail
@@ -86,6 +86,7 @@ fields="$(printf '%s' "${payload}" | jq -r '
   def p(v): if v==null then "?" else (v|floor|tostring) end;
   def money(v): if v==null then "?" else ((v*100|round)/100|tostring) end;
   [
+    (.version // "?"),
     (.model.display_name // "?"),
     p(.context_window.used_percentage),
     p(.rate_limits.five_hour.used_percentage),
@@ -106,11 +107,12 @@ if [ -z "${fields}" ]; then
   exit 0
 fi
 
-IFS=$'\t' read -r model ctx_pct five_pct seven_pct spend_pct cost effort dir lines_added lines_removed agent_name worktree_name <<<"${fields}"
+IFS=$'\t' read -r cc_version model ctx_pct five_pct seven_pct spend_pct cost effort dir lines_added lines_removed agent_name worktree_name <<<"${fields}"
 
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Line 1: model | context % | 5h/7d rate limits | cost | effort
+# Line 1: version | model | context % | 5h/7d rate limits | cost | effort
 # - - - - - - - - - - - - - - - - - - - - - - - - -
+version_part="$(__emoji '🤖 ')${c_dim}${cc_version}${c_reset}"
 model_part="$(__emoji '🧠 ')${c_bold}${c_cyan}[${model}]${c_reset}"
 ctx_part="$(__emoji '📊 ')$(__pct_color "${ctx_pct}")% ctx"
 rate_part="$(__emoji '⏱ ')5h $(__pct_color "${five_pct}")% | W $(__pct_color "${seven_pct}")%"
@@ -120,7 +122,7 @@ fi
 cost_part="$(__emoji '💰 ')${c_green}\$${cost}${c_reset}"
 effort_part="$(__emoji '🎚 ')${c_magenta}${effort}${c_reset}"
 
-line1="${model_part} ${ctx_part} | ${rate_part} | ${cost_part} | ${effort_part}"
+line1="${version_part} | ${model_part} | ${ctx_part} | ${rate_part} | ${cost_part} | ${effort_part}"
 
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Line 2: dir + extras
