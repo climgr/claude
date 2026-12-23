@@ -324,8 +324,7 @@ Download and add to `%PATH%`.
 - Always include the `xattr` quarantine removal step for macOS
 - Always include `chmod +x` for every Unix binary
 - Windows binaries get `.exe`; no other platforms do
-- Rust binary naming uses OS names `linux/macos/windows/freebsd` (not `darwin`) and arch names `x86_64/aarch64` (not `amd64/arm64`) — match what the Makefile actually produces
-- Go binary naming uses `darwin` (never `macos`) and `amd64`/`arm64` — match what the Makefile actually produces
+- Go and Rust binary naming uses `darwin` (never `macos`) and `amd64`/`arm64` (never `x86_64`/`aarch64`) — match what the Makefile actually produces
 - If a platform is conditionally built (e.g. macOS cross-compile requires a macOS host), note the constraint; do not silently omit the platform
 
 ### README.md sync rule

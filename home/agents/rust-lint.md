@@ -157,8 +157,8 @@ its exact wording matters:
 7. [FORMAT] [PRE-EXISTING] Makefile: test target missing `cargo fmt --check` before `cargo test`
 8. [PROFILE] [PRE-EXISTING] Cargo.toml: [profile.release] missing `lto = true`
 9. [PROFILE] [PRE-EXISTING] Cargo.toml: opt-level = "s" — must be "z"
-10. [BINARY] [PRE-EXISTING] Makefile line {N}: output name uses `darwin` — must use `macos` (Rust convention)
-11. [BINARY] [PRE-EXISTING] Makefile line {N}: output name uses `amd64` — must use `x86_64` (GNU arch term)
+10. [BINARY] [PRE-EXISTING] Makefile line {N}: output name uses `macos` — must use `darwin`
+11. [BINARY] [PRE-EXISTING] Makefile line {N}: output name uses `x86_64` — must use `amd64`
 12. [BINARY] [PRE-EXISTING] Makefile line {N}: `-musl` suffix in binary name — remove it
 13. [STRIP] [PRE-EXISTING] Makefile line {N}: release binary copied without subsequent `strip` call
 14. [CLIPPY] [NEW] {file} line {N}: `#[allow(clippy::foo)]` missing explanatory comment above
