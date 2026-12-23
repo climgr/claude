@@ -40,7 +40,8 @@ IDEA.md is the project PLAN. AI.md (this file) is the SOURCE OF TRUTH.
 
 (All project variables in `key: value` form. Required keys at minimum: `project_name`,
 `project_org`, `internal_name`, `internal_org`. Add more as the project needs — `app_name` (the display name people see, e.g. `Jokes API`; `project_name` when absent),
-`official_site`, `maintainer_name`, `maintainer_email`, `module_path`, `language`, etc.)
+`official_site`, `maintainer_name`, `maintainer_email`, `module_path`, `language`,
+`coverage_minimum` (raises the 60% test coverage floor, never lowers it), etc.)
 
 Example:
 

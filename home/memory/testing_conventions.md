@@ -300,12 +300,12 @@ addopts = "--cov=src --cov-report=term-missing --cov-fail-under=60"
 
 | Project type | Minimum coverage | Source |
 |-------------|-----------------|--------|
-| Go projects | 60% (override in `IDEA.md` under `## Business logic`) | CI gate |
-| Rust projects | 60% (override in `IDEA.md`) | `cargo tarpaulin` or `cargo llvm-cov` |
-| Node/TypeScript projects | 60% lines/functions/branches (override in `IDEA.md`) | `vitest --coverage` (v8 provider) |
-| Python projects | 60% (override in `IDEA.md`) | `pytest --cov` + `--cov-fail-under` in `pyproject.toml` |
+| Go projects | 60% (raise with `coverage_minimum`) | CI gate |
+| Rust projects | 60% (raise with `coverage_minimum`) | `cargo tarpaulin` or `cargo llvm-cov` |
+| Node/TypeScript projects | 60% lines/functions/branches (raise with `coverage_minimum`) | `vitest --coverage` (v8 provider) |
+| Python projects | 60% (raise with `coverage_minimum`) | `pytest --cov` + `--cov-fail-under` in `pyproject.toml` |
 
-The threshold is defined in `{project_dir}/IDEA.md`. CI fails when coverage drops below it — a passing build with uncovered code is a silent regression. If no threshold is set in `IDEA.md`, default is 60%.
+A higher threshold is declared in `{project_dir}/IDEA.md` under `## Project variables` (`coverage_minimum: 75`); it raises the 60% floor and never lowers it. CI fails when coverage drops below it — a passing build with uncovered code is a silent regression. If `IDEA.md` sets none, the default is 60%.
 
 Coverage is measured on unit tests only (`*_test.go` / `#[cfg(test)]`). Integration test coverage is tracked separately by verifying that every route and endpoint has at least one integration test.
 
