@@ -19,7 +19,7 @@ The only exception: report-only files created by AI itself during the current se
 
 ## File Naming Rules
 
-- Documentation is **always** `README.md` — no other casing or name
+- Documentation is **always** `README.md` in the root — no other casing or name; project-level files (the root and `.github/`) are `UPPERCASE.md`, while the pages under `docs/` and the files of `.claude/` are lowercase snake_case `.md` (`docs/index.md`, `docs/configuration.md`, never `docs/Index.md`)
 - License is **always** `LICENSE.md` — project license first, third-party attributions at the bottom
 
 ## Forbidden Files

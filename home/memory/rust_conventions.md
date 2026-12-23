@@ -144,9 +144,9 @@ All cargo invocations run inside Docker — never directly on host. Every target
 build:
 	@mkdir -p $(BINDIR) $(CARGO_CACHE) $(RUSTUP_CACHE) $(SCCACHE_CACHE) $(CARGO_TARGET)
 	$(RUST_DOCKER) bash -c ' \
-	    cargo --config .cargo/release-paths.toml build --release && \
-	    strip target/release/$(PROJECT_NAME) 2>/dev/null || true && \
-	    cp target/release/$(PROJECT_NAME) $(BINDIR)/$(PROJECT_NAME)-{os}-{arch} && \
+	    cargo --config .cargo/release-paths.toml build --release --target x86_64-unknown-linux-musl && \
+	    strip target/x86_64-unknown-linux-musl/release/$(PROJECT_NAME) 2>/dev/null || true && \
+	    cp target/x86_64-unknown-linux-musl/release/$(PROJECT_NAME) $(BINDIR)/$(PROJECT_NAME)-{os}-{arch} && \
 	    chmod 755 $(BINDIR)/$(PROJECT_NAME)-{os}-{arch}'
 ```
 
@@ -493,7 +493,7 @@ thiserror = "2"
 ## Code Rules
 
 - **No bare `cargo` on host** — all cargo invocations run inside Docker
-- **Release path remapping** — every release or CI artifact build loads the release-only `.cargo/release-paths.toml` with `cargo --config .cargo/release-paths.toml build --release …` (also with `zigbuild`); it remaps `/app`, `/work`, `src/` and `./` to `/workspace/project…` so no build path leaks into the binary. Static-link settings stay in `.cargo/config.toml`; never use the `RUSTFLAGS` environment variable for release builds (it overrides configured target flags); debug and test builds omit the remap
+- **Release path remapping** — every release or CI artifact build loads the release-only `.cargo/release-paths.toml` with `cargo --config .cargo/release-paths.toml build --release --target {triple} …` (also with `zigbuild`); it remaps `/app`, `/work`, `src/` and `./` to `/workspace/project…` so no build path leaks into the binary, and the same release-only file holds the `+crt-static` flags of the four statically linked targets (`x86_64` and `aarch64` musl, `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`). `+crt-static` is never set in `.cargo/config.toml`, `[build] rustflags` or `RUSTFLAGS`: the `casjaysdev/rust` host is musl and a static-linked host cannot build proc-macro crates, so `cargo test`, `cargo clippy` and `cargo llvm-cov` (no `--target`, no release file) must not see it; debug and test builds omit the remap
 - **Strip release binaries** — `strip = true` in `[profile.release]` (handled by Cargo) plus an explicit `strip {binary} 2>/dev/null || true` in the Makefile after copy, for toolchains that ignore the profile flag. Debug/dev builds (`cargo build` without `--release`) are never stripped — debug symbols are preserved intentionally
 - **No `-musl` suffix** — never include `-musl` in the output binary name; schema is `{name}-{os}-{arch}` regardless of target triple (e.g. `x86_64-unknown-linux-musl` still outputs `{name}-linux-amd64`)
 - **Rust-only source** — no C/C++ in the binary (`aws-lc-rs`, the `rustls` crypto provider, is the pre-granted exception; its test is the static check on every release target)
