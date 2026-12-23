@@ -302,7 +302,7 @@ When true-color is unavailable (16-color or 8-color terminal), map tokens to the
 | `--color-error-fg` | `BrightRed` | `Red` |
 | `--color-info-fg` | `BrightBlue` | `Blue` |
 
-Respect `NO_COLOR` — strip all color tokens when set; render plain text only.
+Respect `NO_COLOR` — strip all color tokens and emojis when set; bold, underline and italic may remain.
 
 ### Mobile equivalents
 
@@ -451,7 +451,7 @@ Use the full CSS variable block from the **Design Token System** section above �
 - Detect at startup via `dark-light` crate or OS API
 - React to live changes without restart where the OS API supports it
 - User override stored in config file, takes precedence over detection
-- TUI: respect `NO_COLOR` — strip all ANSI color when set
+- TUI: respect `NO_COLOR` — strip all ANSI color and emojis when set
 
 ---
 
@@ -481,7 +481,7 @@ Use the full CSS variable block from the **Design Token System** section above �
 
 - Use alternate screen buffer — restores terminal cleanly on exit
 - Keyboard-only navigation; mouse support is an enhancement
-- Respect `NO_COLOR` — if set, strip all ANSI colors and use plain text rendering
+- Respect `NO_COLOR` — if set, strip all ANSI colors and emojis; bold, underline and italic may remain
 - Minimum readable width: 80 columns; gracefully degrade at narrower widths
 - Show a spinner or progress indicator for operations >300 ms
 - Escape / `q` always exits a view; `?` always shows help

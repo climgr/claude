@@ -31,18 +31,18 @@ Gitea exposes a GitHub-compatible variable set via the act runner:
 
 | Variable | Value |
 |----------|-------|
-| `${{ gitea.sha }}` | Full commit SHA |
-| `${{ gitea.ref }}` | Full ref (`refs/heads/main`, `refs/tags/v1.0.0`) |
-| `${{ gitea.ref_name }}` | Short branch or tag name |
-| `${{ gitea.repository }}` | `{owner}/{repo}` |
-| `${{ gitea.repository_owner }}` | Owner login |
-| `${{ gitea.server_url }}` | Instance URL (e.g. `https://gitea.example.com`) |
-| `${{ gitea.token }}` | Short-lived job token (read-only by default) |
-| `${{ gitea.actor }}` | Username who triggered the workflow |
-| `${{ gitea.event_name }}` | `push`, `pull_request`, `schedule`, `workflow_dispatch` |
-| `${{ gitea.workspace }}` | Runner workspace path |
+| `${{ github.sha }}` | Full commit SHA |
+| `${{ github.ref }}` | Full ref (`refs/heads/main`, `refs/tags/v1.0.0`) |
+| `${{ github.ref_name }}` | Short branch or tag name |
+| `${{ github.repository }}` | `{owner}/{repo}` |
+| `${{ github.repository_owner }}` | Owner login |
+| `${{ github.server_url }}` | Instance URL (e.g. `https://gitea.example.com`) |
+| `${{ github.token }}` | Short-lived job token (read-only by default) |
+| `${{ github.actor }}` | Username who triggered the workflow |
+| `${{ github.event_name }}` | `push`, `pull_request`, `schedule`, `workflow_dispatch` |
+| `${{ github.workspace }}` | Runner workspace path |
 
-Use `${{ gitea.* }}` instead of `${{ github.* }}` — they are structurally identical but the namespace differs.
+Use `${{ github.* }}`, `GITHUB_ENV` and `GITHUB_OUTPUT` in every workflow. The `gitea.*` context and `GITEA_ENV`-style names are aliases for reading an existing workflow only: an alias exists on its own provider and `act` rejects it.
 
 ---
 
@@ -54,7 +54,7 @@ For all other languages: every workflow in `.gitea/workflows/` must start with a
 
 A separate scheduled workflow at `.gitea/workflows/build-toolchain.yml` rebuilds the `:build` image monthly so the toolchain stays current — analogous to the GitHub `build-toolchain.yml` documented in `cicd_conventions.md`. Push it to the Gitea registry using `${{ secrets.GITEA_TOKEN }}` as the registry password.
 
-OCI annotations on every image pushed by these workflows: `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.created`, `org.opencontainers.image.licenses` — populate from `${{ gitea.repository }}`, `${{ gitea.sha }}`, build timestamp, and the project license.
+OCI annotations on every image pushed by these workflows: `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.created`, `org.opencontainers.image.licenses` — populate from `${{ github.repository }}`, `${{ github.sha }}`, build timestamp, and the project license.
 
 **Never install tooling inline** — no `apk add`, `go install`, `cargo install`, or `npm install -g` in a workflow step. All tools live in the `:build` image (or the maintained language image for Go/Rust/Android).
 
@@ -104,13 +104,13 @@ secret-scan:
     - name: Scope
       id: scope
       run: |
-        if [ "${{ gitea.event_name }}" = "pull_request" ]; then
-          echo "base=${{ gitea.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-          echo "head=${{ gitea.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
           echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-        elif [ "${{ gitea.event_name }}" = "push" ] && [ "${{ gitea.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-          echo "base=${{ gitea.event.before }}" >> "$GITHUB_OUTPUT"
-          echo "head=${{ gitea.event.after }}" >> "$GITHUB_OUTPUT"
+        elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+          echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+          echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
           echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
         else
           echo "base=" >> "$GITHUB_OUTPUT"
@@ -156,7 +156,7 @@ In CI the registry rejects the job token (`secrets.GITEA_TOKEN`), so the login u
       -p "${{ secrets.PKG_REGISTRY_TOKEN }}"
 - name: Build and push
   run: |
-    IMAGE="${{ gitea.server_url }}/${{ gitea.repository }}:${{ gitea.sha }}"
+    IMAGE="${{ github.server_url }}/${{ github.repository }}:${{ github.sha }}"
     docker build -t "$IMAGE" .
     docker push "$IMAGE"
 ```
@@ -268,27 +268,27 @@ In workflow:
 ```yaml
 release:
   runs-on: ubuntu-latest
-  if: startsWith(gitea.ref, 'refs/tags/v')
+  if: startsWith(github.ref, 'refs/tags/v')
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
     - name: Validate tag
       run: |
-        tag="${{ gitea.ref_name }}"
+        tag="${{ github.ref_name }}"
         if ! printf '%s' "$tag" | grep -qE -- '^[vV]?[0-9]+\.[0-9]+\.[0-9]+$'; then
           echo "::error::Tag '$tag' is not a valid semver tag (expected MAJOR.MINOR.PATCH, optional leading v or V)"
           exit 1
         fi
     - name: Build release binaries
-      run: go build -o "binaries/${{ gitea.event.repository.name }}-${{ gitea.ref_name }}" ./...
+      run: go build -o "binaries/${{ github.event.repository.name }}-${{ github.ref_name }}" ./...
     - name: Create Gitea release
       env:
         GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
       run: |
-        tag="${{ gitea.ref_name }}"
+        tag="${{ github.ref_name }}"
         curl -qsSf -X POST \
           -H "Authorization: token $GITEA_TOKEN" \
           -H "Content-Type: application/json" \
-          "${{ gitea.server_url }}/api/v1/repos/${{ gitea.repository }}/releases" \
+          "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases" \
           -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\",\"body\":\"Release $tag\"}"
 ```
 
@@ -301,7 +301,7 @@ Gitea supports Renovate. Run as a scheduled workflow:
 ```yaml
 renovate:
   runs-on: ubuntu-latest
-  if: gitea.event_name == 'schedule'
+  if: github.event_name == 'schedule'
   steps:
     - name: Self-hosted Renovate
       run: |
@@ -309,8 +309,8 @@ renovate:
           --name renovate-$RANDOM \
           -e RENOVATE_TOKEN="${{ secrets.RENOVATE_TOKEN }}" \
           -e RENOVATE_PLATFORM=gitea \
-          -e RENOVATE_ENDPOINT="${{ gitea.server_url }}" \
-          -e RENOVATE_REPOSITORIES="${{ gitea.repository }}" \
+          -e RENOVATE_ENDPOINT="${{ github.server_url }}" \
+          -e RENOVATE_REPOSITORIES="${{ github.repository }}" \
           renovate/renovate:latest
 ```
 

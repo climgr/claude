@@ -430,7 +430,7 @@ Do not manually call `enter_tui`/`leave_tui` when using ratatui — it manages s
 
 ### NO_COLOR
 
-Suppress all terminal styling (colors, cursor changes) when `NO_COLOR` is set or `--color=no` is in effect. Check before emitting any `SetForegroundColor`, `SetAttribute`, or cursor style command. Use the `resolve_color` function from the CLI Flags section.
+Suppress color, emojis and cursor changes when `NO_COLOR` is set or `--color=no` is in effect. Check before emitting any `SetForegroundColor` or cursor style command; bold, underline and italic (`SetAttribute`) may remain. Use the `resolve_color` function from the CLI Flags section.
 
 ---
 
@@ -438,6 +438,7 @@ Suppress all terminal styling (colors, cursor changes) when `NO_COLOR` is set or
 
 - **No `*-sys` dynamic linkage** — vendored C deps must be statically linked; no `.so`/`.dylib`/`.dll` at runtime
 - **GPL-family code dependencies denied by default** — they need the documented license review and an explicit `{project_dir}/IDEA.md` exception; LGPL may stay compatible with MIT when all LGPL conditions are met, GPL/AGPL integration may require broader copyleft obligations
+- **`CDLA-Permissive-2.0` only for `webpki-roots`** (certificate data `reqwest` embeds), as a per-crate exception in `deny.toml` (`exceptions`) and `about.toml`, never a blanket allow; `LICENSE.md` lists the crate and carries the full agreement text
 - **No `dlopen` or runtime extension loading** — unless `{project_dir}/IDEA.md` defines a hardened plugin contract
 - **No CDN/network fetch on first run** — all assets embedded at build time; binary works air-gapped
 - **`aws-lc-rs` is pre-granted as the `rustls` crypto provider** (the one C-vendored crypto exception: it builds static and every release target must still pass the static-binary check); `ring` is deprecated by `rustls`, has no ML-KEM and is not used — `cargo tree -i ring` prints nothing

@@ -443,7 +443,7 @@ jobs:
 | Provider | How |
 |----------|-----|
 | GitLab | Monthly pipeline schedule → job using `$CI_REGISTRY_IMAGE:build` target and `kaniko` or `docker:dind` |
-| Gitea / Forgejo | Same GitHub Actions YAML with `${{ gitea.repository_owner }}` / `${{ gitea.event.repository.name }}` |
+| Gitea / Forgejo | Same GitHub Actions YAML with `${{ github.repository_owner }}` / `${{ github.event.repository.name }}` |
 | Jenkins | Monthly cron trigger: `cron('0 4 1 * *')` → `docker.build("${org}/${name}:build", "-f docker/Dockerfile.build .")` then `docker.push()` |
 
 ---

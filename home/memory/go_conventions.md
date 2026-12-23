@@ -454,7 +454,7 @@ Do not manually call `enterTUI`/`leaveTUI` when using bubbletea — it handles s
 
 ### NO_COLOR
 
-Suppress all ANSI output (colors, cursor sequences) when `NO_COLOR` is set or `--color=no` is in effect. Use the `resolveColor` function from the CLI Flags section — do not emit any escape sequence when color is disabled.
+Suppress color, emojis and cursor sequences when `NO_COLOR` is set or `--color=no` is in effect. Use the `resolveColor` function from the CLI Flags section — do not emit any color or cursor sequence when color is disabled. Bold, underline and italic may remain.
 
 ---
 

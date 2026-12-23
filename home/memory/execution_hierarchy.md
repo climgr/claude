@@ -216,4 +216,8 @@ Never hardcode `/tmp`; use `${TMPDIR:-$HOME/.local/tmp}`; always `{project_org}/
 
 ## Image Cleanup
 
-Never remove base images (`golang`, `alpine`, `ubuntu`, etc.) — only `{project_org}/{internal_name}:*` images.
+- An image this project built is removed once the task no longer needs it (`:latest` from `make docker` included), unless the user asked to keep it
+- Ours means the last part of the repository name is `{internal_name}` or starts with `{internal_name}-`, under any registry or none, so every local image a script or recipe tags is named that way
+- List with `docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '(^|/){internal_name}(-[^/:]*)?:'`, verify, then `docker rmi` one exact `repository:tag` at a time
+- The end-of-task check covers images as well as containers, networks and volumes
+- Never remove a pulled base or service image (`casjaysdev/*`, `golang`, `rust`, `alpine`, `ubuntu`, database or browser images) or another project's image

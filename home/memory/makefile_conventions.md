@@ -201,7 +201,7 @@ All build commands run inside Docker, so host OS differences are mostly irreleva
 
 - Source files (`src/`, `tests/`, `*.go`, `*.rs`, `*.ts`, `*.py`)
 - `.git/` directory
-- Base Docker images (`casjaysdev/go:latest`, `casjaysdev/rust:latest`, `node:alpine`, etc.) — only project images are cleaned
+- Base Docker images (`casjaysdev/go:latest`, `casjaysdev/rust:latest`, `node:alpine`, etc.) — only images this project built are removed (`execution_hierarchy.md § Image Cleanup`)
 - `AI.md`, `IDEA.md`, `CLAUDE.md`, `release.txt` (optional), `Makefile`
 
 `clean` removes only build artifacts: `$PROJECT_TMP_DIR/{go,rust}/bin` and `release` (Go/Rust templates), `dist/`, language caches (`target/`, `__pycache__/`, `.mypy_cache/`, `node_modules/`).
