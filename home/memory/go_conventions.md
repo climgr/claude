@@ -72,10 +72,8 @@ DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
 
-# DOCKER_GUARD and DOCKER_RUN_ID: the block in makefile_conventions.md § Docker Run Pattern
-GO_DOCKER := sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
-	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
 	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
@@ -157,10 +155,8 @@ PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
 GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 
-# DOCKER_GUARD and DOCKER_RUN_ID: the block in makefile_conventions.md § Docker Run Pattern
-GO_DOCKER := sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
-	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
 	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
@@ -211,12 +207,9 @@ test:
 ```makefile
 some-target:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	@sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+	@timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 		--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
-		--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
 		--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
-	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
-	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 		-v $(PWD):/app \
 		-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 		-v $(GO_BUILD):/usr/local/share/go/cache \
@@ -481,10 +474,8 @@ PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
 GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 
-# DOCKER_GUARD and DOCKER_RUN_ID: the block in makefile_conventions.md § Docker Run Pattern
-GO_DOCKER := sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
-	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
 	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
@@ -506,10 +497,8 @@ Use `?=` so a host-set `GO_CACHE` or `GO_BUILD` env var (pointing at custom `GOM
 ```makefile
 GO_VOL := go-state
 
-# DOCKER_GUARD and DOCKER_RUN_ID: the block in makefile_conventions.md § Docker Run Pattern
-GO_DOCKER := sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
-	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
 	-v $(GO_VOL):/usr/local/share/go \

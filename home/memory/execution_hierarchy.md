@@ -63,8 +63,9 @@ where `XXXXXXXX` is EXACTLY 8 random lowercase hex characters — identical to t
 ```bash
 SUFFIX=$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)
 INSTANCE="{project_name}-${SUFFIX}"
+NETWORK="{short_name}-${SUFFIX}"
 
-incus launch {image} "${INSTANCE}" --network {project_name}-test-net
+incus launch {image} "${INSTANCE}" --network "${NETWORK}"
 incus exec "${INSTANCE}" -- {command}
 # ... work ...
 incus delete --force "${INSTANCE}"
@@ -93,12 +94,14 @@ A real VM is used only when the test needs its own kernel, firmware, or a cold p
 Test instances must run on an isolated network — never on the default bridge:
 
 ```bash
-incus network create {project_name}-test-net
-incus launch {image} {project_name}-XXXXXXXX --network {project_name}-test-net
+incus network create {short_name}-XXXXXXXX
+incus launch {image} {project_name}-XXXXXXXX --network {short_name}-XXXXXXXX
 # ... run tests ...
 incus delete --force {project_name}-XXXXXXXX
-incus network delete {project_name}-test-net
+incus network delete {short_name}-XXXXXXXX
 ```
+
+An Incus network name is a host interface name (15 characters at most): `{short_name}` is the first 6 characters of `{project_name}` (the whole name when shorter). Record the exact name and delete the network by it, after its instances.
 
 Rules:
 - Create a dedicated network before the first test instance starts; delete it after the last instance stops
@@ -111,26 +114,24 @@ Rules:
 Test containers must run on an isolated network — never on the default bridge:
 
 ```bash
-docker network create --driver bridge --label owner={project_name} --label deadline="${DEADLINE}" {project_name}-XXXXXXXX
+docker network create --driver bridge {project_name}-XXXXXXXX
 # ... run containers with --network {project_name}-XXXXXXXX ...
 # clean up immediately after
 docker network rm {project_name}-XXXXXXXX
 ```
 
 Rules:
-- A test network is named `{project_name}-XXXXXXXX` (8 lowercase hex characters, never a fixed or task name) and carries the run labels
+- A test network is named `{project_name}-XXXXXXXX` (8 lowercase hex characters, never a fixed or task name)
 - Create a named network before the first test container starts; tear it down after the last container stops
 - Never use `--network host` in tests — it exposes the container to the host network and other services
 - Containers in the test network can communicate by service name; no host port mapping required for inter-container traffic
 - Track the network name/ID alongside container IDs for cleanup
 
-## Run Labels and the Guard
+## One Run Per Project
 
 - **One run per project at any moment.** A run is ONE toolchain or test container plus the sidecars it declares (database engines, a browser), which start after it and are removed before it ends; a second toolchain or test container while one is live is a violation, a "focused" check included
 - **Names:** `{project_name}-XXXXXXXX`, EXACTLY 8 lowercase hex characters (`head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8`); a sidecar puts its service first, `{project_name}-{service}-XXXXXXXX`; never a word or task label
-- **Labels:** every container, sidecar, network and named volume carries `--label owner={project_name}`, `--label deadline={epoch}` (start time plus that run's ceiling plus 60 seconds) and `--label run={run_id}` (one id per make invocation or script run, exported as `DOCKER_RUN_ID`, so a run never counts its own containers as a second run)
 - **Caps:** every container, sidecars included, takes memory and CPU limits and `--no-healthcheck`
-- **Guard before every container start:** it removes this project's exited or past-deadline containers and past-deadline networks by exact name and exits `75` while a live run exists; the caller stops there. It never touches a container without the `owner` label or one of another project. In a Makefile it is the `DOCKER_GUARD` variable (never an extra target, `makefile_conventions.md`); a `tests/*.sh` script carries its own `docker_guard` function, calls it first and never calls `make`
 - **Never keep a container alive to enter it later** (`sleep infinity`, `tail -f /dev/null`)
 - **Cleanup:** `trap cleanup EXIT INT TERM` is registered before the first container starts and removes every container, sidecar, network and volume by the exact recorded names; before reporting done, `docker ps -a`, `docker network ls` and `docker volume ls` filtered by `name=^{project_name}-` list nothing
 
@@ -142,7 +143,7 @@ Every container or Incus instance started by AI must have an explicit lifetime �
 - **Build containers:** `--rm --name {project_name}-XXXXXXXX` on all `docker run` invocations; self-remove on exit. `XXXXXXXX` is exactly 8 random lowercase hex characters (`$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`) — the suffix prevents "container name already in use" collisions when multiple agents run concurrently, and the name makes targeted cleanup (`docker stop {project_name}-XXXXXXXX`) possible when a container hangs. Never launch an unnamed container — an anonymous `--rm` container that hangs can only be found by image-grepping `docker ps`.
 - **Incus instances:** `incus launch {image} {project_name}-XXXXXXXX`; `incus delete --force {project_name}-XXXXXXXX` when done; same 8-char random suffix convention as Docker
 - **Long-running service containers (integration tests):** set a `--stop-timeout` and enforce it; if a container has not exited within 60s of `docker stop`, force-kill with `docker kill`
-- **`--rm` exception for multi-container/multi-instance integration testing:** `--rm` (Docker) is required on every build/one-off/unit-test container, no exception. It is optional only on a **detached** (`-d`/`--detach`) container that is part of a comprehensive integration test — e.g. a server container a client container or test suite talks to across several steps. A crashed `--rm` container is wiped before its logs/state can be inspected, which is what makes that kind of testing "impossible" with `--rm` forced; enforced by `enforce-docker-rm.sh`, which exempts `--rm` only when `-d`/`--detach` is present. `--name`, the caps and the run labels stay mandatory in every case, exempt or not, and no such container outlives its deadline. Anything launched without `--rm` still must be torn down explicitly (`docker stop` then `docker rm -v`; `-v` removes the container's anonymous volumes, which a plain `docker rm` leaves behind) once inspection is done, before the task ends — the exception drops the auto-remove flag, never the cleanup obligation. Incus instances are unaffected here: they were never required to pass an ephemeral (`--ephemeral`/`-e`) flag, so a persistent test instance already follows this same "keep it for inspection, delete it explicitly when done" pattern with no hook change needed.
+- **`--rm` exception for multi-container/multi-instance integration testing:** `--rm` (Docker) is required on every build/one-off/unit-test container, no exception. It is optional only on a **detached** (`-d`/`--detach`) container that is part of a comprehensive integration test — e.g. a server container a client container or test suite talks to across several steps. A crashed `--rm` container is wiped before its logs/state can be inspected, which is what makes that kind of testing "impossible" with `--rm` forced; enforced by `enforce-docker-rm.sh`, which exempts `--rm` only when `-d`/`--detach` is present. `--name` and the caps stay mandatory in every case, exempt or not. Anything launched without `--rm` still must be torn down explicitly (`docker stop` then `docker rm -v`; `-v` removes the container's anonymous volumes, which a plain `docker rm` leaves behind) once inspection is done, before the task ends — the exception drops the auto-remove flag, never the cleanup obligation. Incus instances are unaffected here: they were never required to pass an ephemeral (`--ephemeral`/`-e`) flag, so a persistent test instance already follows this same "keep it for inspection, delete it explicitly when done" pattern with no hook change needed.
 - **No containers or instances survive a session end** — everything started during a session must be stopped before the session ends
 
 If a container must remain running after the session (e.g. a dev environment started at user request), document its name/ID explicitly and tell the user — never leave one silently running.
