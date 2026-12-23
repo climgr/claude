@@ -3,7 +3,7 @@
   "model": "sonnet",
   "language": "english",
   "cleanupPeriodDays": 14,
-  "autoUpdatesChannel": "stable",
+  "autoUpdatesChannel": "latest",
   "remoteControlAtStartup": true,
   "agentPushNotifEnabled": true,
   "inputNeededNotifEnabled": true,
