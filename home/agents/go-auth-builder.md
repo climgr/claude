@@ -5280,7 +5280,7 @@ If `IDEA.md` does not exist, create it with the required three-section layout:
 project_name: {project_name}
 internal_name: {project_name}
 internal_org: {org from go.mod module path}
-fqdn: {fqdn if discoverable, else "localhost"}
+fqdn: {fqdn; omit this line when not discoverable, never localhost}
 data_dir: {data_dir}
 db_dir: {db_dir}
 
