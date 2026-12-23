@@ -2,7 +2,7 @@
   "agent": "general",
   "model": "sonnet",
   "language": "english",
-  "cleanupPeriodDays": 60,
+  "cleanupPeriodDays": 14,
   "autoUpdatesChannel": "stable",
   "remoteControlAtStartup": true,
   "agentPushNotifEnabled": true,
