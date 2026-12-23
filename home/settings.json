@@ -1,5 +1,6 @@
 {
   "agent": "general",
+  "model": "sonnet",
   "language": "english",
   "cleanupPeriodDays": 60,
   "autoUpdatesChannel": "stable",
