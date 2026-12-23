@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202609170001-git
+##@Version           :  202612231200-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612220001-git"
+VERSION="202612231200-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -uo pipefail
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -496,7 +496,7 @@ target project instances by name or add a name={project_name}- filter"
 fi
 # prune subcommands are always a broad sweep — cleanup must target project resources by name.
 if __match_raw "${PROTECT_HOST_WORD_START}(docker|podman)[[:space:]]+(system|builder|buildx|container|image|volume|network)[[:space:]]+prune"; then
-  __block "docker prune is a broad sweep — remove only project-scoped resources by name (docker stop/rm {project_name}-XXXX)"
+  __block "docker prune is a broad sweep — remove only project-scoped resources by name (docker stop/rm {project_name}-XXXXXXXX)"
 fi
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 exit 0

@@ -98,8 +98,10 @@ DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
 
-RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+# DOCKER_GUARD and DOCKER_RUN_ID: the block in makefile_conventions.md § Docker Run Pattern
+RUST_DOCKER := sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-e RUSTC_WRAPPER=sccache \
 	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
@@ -168,8 +170,10 @@ RUST_CARGO_VOL   := rust-cargo
 RUST_RUSTUP_VOL  := rust-rustup
 RUST_SCCACHE_VOL := rust-sccache
 
-RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+# DOCKER_GUARD and DOCKER_RUN_ID: the block in makefile_conventions.md § Docker Run Pattern
+RUST_DOCKER := sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-e RUSTC_WRAPPER=sccache \
 	-v "$(PWD)":/app \

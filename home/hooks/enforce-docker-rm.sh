@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611261400-git
+##@Version           :  202612231200-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -17,7 +17,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202611261400-git"
+VERSION="202612231200-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -euo pipefail
 
@@ -292,9 +292,9 @@ if not violations:
 msg = (
     "BLOCKED: container/instance launch missing required naming or resource caps.\n\n"
     "Every docker container must use --rm (self-remove on exit, no orphans) and\n"
-    "--name {project_name}-XXXX; every incus instance must be launched with\n"
-    "an explicit {project_name}-XXXX instance name (targeted cleanup by name).\n"
-    "XXXX = random 8-character lowercase hex suffix.\n\n"
+    "--name {project_name}-XXXXXXXX; every incus instance must be launched with\n"
+    "an explicit {project_name}-XXXXXXXX instance name (targeted cleanup by name).\n"
+    "XXXXXXXX = exactly 8 random lowercase hex characters.\n\n"
     "Every incus launch also carries resource caps so a test never starves the host:\n"
     "-c limits.cpu=2 -c limits.memory=4GiB (and -c limits.cpu.priority=2 for a\n"
     "container; a --vm has no priority key). A -p/--profile that sets them is fine.\n\n"

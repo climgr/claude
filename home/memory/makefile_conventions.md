@@ -135,10 +135,33 @@ DOCKER_CPU_SHARES ?= 256
 # hard ceiling in seconds for ONE container run, so a hung step never holds a container for hours
 DOCKER_TIMEOUT ?= 3600
 
+# One id per make invocation (or the id a calling script exported): every container of the run carries it as the run label
+DOCKER_RUN_ID := $(if $(DOCKER_RUN_ID),$(DOCKER_RUN_ID),$(shell head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8))
+export DOCKER_RUN_ID
+
+# DOCKER_GUARD: one run per project, a variable and never a target. Removes this project's exited or past-deadline containers and
+# past-deadline networks by exact name (label owner) and exits 75 while a live run exists; the run prefix runs it first
+define DOCKER_GUARD
+now=$$(date +%s); live=0; \
+for row in $$(docker ps -a --filter "label=owner=$(PROJECTNAME)" --format '{{.Names}}|{{.State}}|{{.Label "deadline"}}|{{.Label "run"}}'); do \
+	name=$${row%%|*}; rest=$${row#*|}; state=$${rest%%|*}; rest=$${rest#*|}; deadline=$${rest%%|*}; run=$${rest#*|}; \
+	if [ "$$state" = running ] && [ "$${deadline:-0}" -gt "$$now" ]; then [ -n "$$run" ] && [ "$$run" = "$${DOCKER_RUN_ID:-}" ] || live=1; continue; fi; \
+	docker stop "$$name" >/dev/null 2>&1 || true; \
+	docker rm -v "$$name" >/dev/null && echo "removed leaked container $$name"; \
+done; \
+for row in $$(docker network ls --filter "label=owner=$(PROJECTNAME)" --format '{{.Name}}|{{.Label "deadline"}}'); do \
+	name=$${row%%|*}; deadline=$${row#*|}; \
+	if [ "$${deadline:-0}" -le "$$now" ]; then docker network rm "$$name" >/dev/null 2>&1 && echo "removed leaked network $$name"; fi; \
+done; \
+if [ "$$live" = 1 ]; then echo "another run of $(PROJECTNAME) is active" >&2; exit 75; fi
+endef
+export DOCKER_GUARD
+
 # --no-healthcheck: the toolchain image's service HEALTHCHECK must not poll a one-shot build container
 # timeout -k 30: a hung run is stopped after DOCKER_TIMEOUT seconds and the signal reaches the container
-LANG_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
+LANG_DOCKER := sh -c "$$DOCKER_GUARD" && timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
     --name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+    --label owner=$(PROJECTNAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(DOCKER_RUN_ID) \
     --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
     -v $(PWD):/app \
     -v $(CACHE_DIR):/root/.cache/{lang} \
@@ -172,7 +195,8 @@ LANG_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 
 Go **primary** uses **host bind-mounts** (`GO_CACHE`, `GO_BUILD`) — always `@mkdir -p $(GO_CACHE) $(GO_BUILD)` before the docker run; **fallback** uses the `go-state` named volume (Docker creates it automatically). Rust uses **named volumes** — Docker creates them automatically; no `mkdir -p` needed. Node and Python use **host dir mounts** — always `@mkdir -p` the host dir before the docker run.
 
-- Always `--rm --name $(PROJECTNAME)-XXXX` — never leave build containers running; the name enables targeted cleanup (`docker stop $(PROJECTNAME)-XXXX`); `XXXX` is a random suffix: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`. Never add `-it` to batch build/test targets (breaks CI — no TTY); `-it` only on explicit interactive-shell targets (e.g. `make shell`)
+- Every container carries the `owner`, `deadline` and `run` labels and the `DOCKER_GUARD` variable runs before every container start (`execution_hierarchy.md` § Run Labels and the Guard)
+- Always `--rm --name $(PROJECTNAME)-XXXXXXXX` — never leave build containers running; the name enables targeted cleanup (`docker stop $(PROJECTNAME)-XXXXXXXX`); `XXXXXXXX` is exactly 8 random lowercase hex characters: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`. Never add `-it` to batch build/test targets (breaks CI — no TTY); `-it` only on explicit interactive-shell targets (e.g. `make shell`)
 - Always `-w /app` — explicit working directory
 - Mount project root at `/app` as source; for Go/Rust also mount `$PROJECT_TMP_DIR` at the same path for build output and caches; other languages' output dirs (`dist/`) are subdirs of `/app`
 

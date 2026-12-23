@@ -1206,6 +1206,14 @@ fn forbidden(message: &str) -> Response {
         .into_response()
 }
 
+fn csrf_failed() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        axum::Json(json!({"ok": false, "error": "CSRF_FAILED", "message": "CSRF token validation failed"})),
+    )
+        .into_response()
+}
+
 fn session_cookie(req: &Request<Body>, name: &str) -> Option<String> {
     let header = req.headers().get(axum::http::header::COOKIE)?.to_str().ok()?;
     for part in header.split(';') {
@@ -1431,7 +1439,7 @@ pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
         None => {
             let (parts, body) = req.into_parts();
             let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
-                return forbidden("Invalid or missing CSRF token");
+                return csrf_failed();
             };
             let form_value = url::form_urlencoded::parse(&bytes)
                 .find(|(k, _)| k == "csrf_token")
@@ -1442,10 +1450,10 @@ pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
     };
 
     let Some(submitted) = submitted else {
-        return forbidden("Invalid or missing CSRF token");
+        return csrf_failed();
     };
     if !crate::models::auth::constant_time_eq_str(&submitted, &token) {
-        return forbidden("Invalid or missing CSRF token");
+        return csrf_failed();
     }
     next.run(req).await
 }

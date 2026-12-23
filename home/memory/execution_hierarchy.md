@@ -55,10 +55,10 @@ may hold at once.
 Every Incus instance started by AI must follow the same naming schema as Docker containers:
 
 ```
-{project_name}-XXXX
+{project_name}-XXXXXXXX
 ```
 
-where `XXXX` is a random 8-character lowercase hex suffix — identical to the Docker `--name` convention.
+where `XXXXXXXX` is EXACTLY 8 random lowercase hex characters — identical to the Docker `--name` convention.
 
 ```bash
 SUFFIX=$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)
@@ -83,7 +83,7 @@ Rules:
 A real VM is used only when the test needs its own kernel, firmware, or a cold power cycle (`tests/virt.sh`, OPTIONAL — a project adds it only when a clean OS in a real VM is needed; it is a standalone run, never part of `tests/run_tests.sh`).
 
 - Supported hypervisors: Incus `--vm`, libvirt (`virsh`/`virt-install`), VirtualBox (`VBoxManage`); the script detects what is installed and exits `69` (`EX_UNAVAILABLE`) with the reason on stderr when none is usable or `/dev/kvm` is missing — never `0`
-- Same `{project_name}-XXXX` naming, `trap cleanup EXIT INT TERM`, and count against the instance budget
+- Same `{project_name}-XXXXXXXX` naming, `trap cleanup EXIT INT TERM`, and count against the instance budget
 - **CPU priority, set right after `create` and before the first test:** libvirt `virsh schedinfo NAME --live --config cpu_shares=$VIRT_CPU_SHARES` (default `256`; `--config` keeps it across the power cycle); VirtualBox `VBoxManage modifyvm NAME --vm-process-priority low`; Incus `--vm` has nothing to set (`limits.cpu.priority` is container-only), the caps are its only limit
 - **Secure Boot is platform specific** (`VIRT_SECUREBOOT=off` turns it off): Incus enforces it by default and needs `-c security.secureboot=false` (plus `-c security.csm=true` for a non-UEFI guest) to disable it; libvirt and VirtualBox default to BIOS firmware, so nothing changes unless a UEFI guest is wanted
 - **Delete:** Incus `incus delete --force NAME`; libvirt `virsh destroy NAME` (ignore a stopped VM) then `virsh undefine NAME --remove-all-storage --nvram`; VirtualBox `VBoxManage controlvm NAME poweroff` (ignore a stopped VM) then `VBoxManage unregistervm NAME --delete`
@@ -94,9 +94,9 @@ Test instances must run on an isolated network — never on the default bridge:
 
 ```bash
 incus network create {project_name}-test-net
-incus launch {image} {project_name}-XXXX --network {project_name}-test-net
+incus launch {image} {project_name}-XXXXXXXX --network {project_name}-test-net
 # ... run tests ...
-incus delete --force {project_name}-XXXX
+incus delete --force {project_name}-XXXXXXXX
 incus network delete {project_name}-test-net
 ```
 
@@ -111,27 +111,38 @@ Rules:
 Test containers must run on an isolated network — never on the default bridge:
 
 ```bash
-docker network create --driver bridge {project_name}-test-net
-# ... run containers with --network {project_name}-test-net ...
+docker network create --driver bridge --label owner={project_name} --label deadline="${DEADLINE}" {project_name}-XXXXXXXX
+# ... run containers with --network {project_name}-XXXXXXXX ...
 # clean up immediately after
-docker network rm {project_name}-test-net
+docker network rm {project_name}-XXXXXXXX
 ```
 
 Rules:
+- A test network is named `{project_name}-XXXXXXXX` (8 lowercase hex characters, never a fixed or task name) and carries the run labels
 - Create a named network before the first test container starts; tear it down after the last container stops
 - Never use `--network host` in tests — it exposes the container to the host network and other services
 - Containers in the test network can communicate by service name; no host port mapping required for inter-container traffic
 - Track the network name/ID alongside container IDs for cleanup
+
+## Run Labels and the Guard
+
+- **One run per project at any moment.** A run is ONE toolchain or test container plus the sidecars it declares (database engines, a browser), which start after it and are removed before it ends; a second toolchain or test container while one is live is a violation, a "focused" check included
+- **Names:** `{project_name}-XXXXXXXX`, EXACTLY 8 lowercase hex characters (`head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8`); a sidecar puts its service first, `{project_name}-{service}-XXXXXXXX`; never a word or task label
+- **Labels:** every container, sidecar, network and named volume carries `--label owner={project_name}`, `--label deadline={epoch}` (start time plus that run's ceiling plus 60 seconds) and `--label run={run_id}` (one id per make invocation or script run, exported as `DOCKER_RUN_ID`, so a run never counts its own containers as a second run)
+- **Caps:** every container, sidecars included, takes memory and CPU limits and `--no-healthcheck`
+- **Guard before every container start:** it removes this project's exited or past-deadline containers and past-deadline networks by exact name and exits `75` while a live run exists; the caller stops there. It never touches a container without the `owner` label or one of another project. In a Makefile it is the `DOCKER_GUARD` variable (never an extra target, `makefile_conventions.md`); a `tests/*.sh` script carries its own `docker_guard` function, calls it first and never calls `make`
+- **Never keep a container alive to enter it later** (`sleep infinity`, `tail -f /dev/null`)
+- **Cleanup:** `trap cleanup EXIT INT TERM` is registered before the first container starts and removes every container, sidecar, network and volume by the exact recorded names; before reporting done, `docker ps -a`, `docker network ls` and `docker volume ls` filtered by `name=^{project_name}-` list nothing
 
 ## Container / Instance Lifetime
 
 Every container or Incus instance started by AI must have an explicit lifetime — never leave one running indefinitely:
 
 - **Test containers / instances:** stop and remove immediately after the test completes (pass or fail)
-- **Build containers:** `--rm --name {project_name}-XXXX` on all `docker run` invocations; self-remove on exit. `XXXX` is a random 8-character lowercase hex suffix (`$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`) — the suffix prevents "container name already in use" collisions when multiple agents run concurrently, and the name makes targeted cleanup (`docker stop {project_name}-XXXX`) possible when a container hangs. Never launch an unnamed container — an anonymous `--rm` container that hangs can only be found by image-grepping `docker ps`.
-- **Incus instances:** `incus launch {image} {project_name}-XXXX`; `incus delete --force {project_name}-XXXX` when done; same 8-char random suffix convention as Docker
+- **Build containers:** `--rm --name {project_name}-XXXXXXXX` on all `docker run` invocations; self-remove on exit. `XXXXXXXX` is exactly 8 random lowercase hex characters (`$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`) — the suffix prevents "container name already in use" collisions when multiple agents run concurrently, and the name makes targeted cleanup (`docker stop {project_name}-XXXXXXXX`) possible when a container hangs. Never launch an unnamed container — an anonymous `--rm` container that hangs can only be found by image-grepping `docker ps`.
+- **Incus instances:** `incus launch {image} {project_name}-XXXXXXXX`; `incus delete --force {project_name}-XXXXXXXX` when done; same 8-char random suffix convention as Docker
 - **Long-running service containers (integration tests):** set a `--stop-timeout` and enforce it; if a container has not exited within 60s of `docker stop`, force-kill with `docker kill`
-- **`--rm` exception for multi-container/multi-instance integration testing:** `--rm` (Docker) is required on every build/one-off/unit-test container, no exception. It is optional only on a **detached** (`-d`/`--detach`) container that is part of a comprehensive integration test — e.g. a server container a client container or test suite talks to across several steps. A crashed `--rm` container is wiped before its logs/state can be inspected, which is what makes that kind of testing "impossible" with `--rm` forced; enforced by `enforce-docker-rm.sh`, which exempts `--rm` only when `-d`/`--detach` is present. `--name` stays mandatory in every case, exempt or not. Anything launched without `--rm` still must be torn down explicitly (`docker rm -v`/`docker rm -f -v`; `-v` removes the container's anonymous volumes, which a plain `docker rm` leaves behind) once inspection is done, before the task ends — the exception drops the auto-remove flag, never the cleanup obligation. Incus instances are unaffected here: they were never required to pass an ephemeral (`--ephemeral`/`-e`) flag, so a persistent test instance already follows this same "keep it for inspection, delete it explicitly when done" pattern with no hook change needed.
+- **`--rm` exception for multi-container/multi-instance integration testing:** `--rm` (Docker) is required on every build/one-off/unit-test container, no exception. It is optional only on a **detached** (`-d`/`--detach`) container that is part of a comprehensive integration test — e.g. a server container a client container or test suite talks to across several steps. A crashed `--rm` container is wiped before its logs/state can be inspected, which is what makes that kind of testing "impossible" with `--rm` forced; enforced by `enforce-docker-rm.sh`, which exempts `--rm` only when `-d`/`--detach` is present. `--name`, the caps and the run labels stay mandatory in every case, exempt or not, and no such container outlives its deadline. Anything launched without `--rm` still must be torn down explicitly (`docker stop` then `docker rm -v`; `-v` removes the container's anonymous volumes, which a plain `docker rm` leaves behind) once inspection is done, before the task ends — the exception drops the auto-remove flag, never the cleanup obligation. Incus instances are unaffected here: they were never required to pass an ephemeral (`--ephemeral`/`-e`) flag, so a persistent test instance already follows this same "keep it for inspection, delete it explicitly when done" pattern with no hook change needed.
 - **No containers or instances survive a session end** — everything started during a session must be stopped before the session ends
 
 If a container must remain running after the session (e.g. a dev environment started at user request), document its name/ID explicitly and tell the user — never leave one silently running.
@@ -168,7 +179,7 @@ If the image is not in the registry, do not build it inline — stop and tell th
 
 ## Docker Run Conventions
 
-- **`docker run` must use `--rm --name {project_name}-XXXX`** — every batch build/one-off/unit-test container must self-remove on exit AND carry a name for targeted cleanup. `XXXX` = random 8-character lowercase hex suffix (`$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`; in Makefiles: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`). The random suffix makes concurrent runs collision-free, and `docker stop {project_name}-XXXX` / `docker ps --filter name={project_name}-` gives precise cleanup without broad sweeps. Never use `-it` for batch commands (breaks CI — no TTY); `-it` is only for interactive shells. **Exception:** a detached (`-d`/`--detach`) container in a multi-container integration test may omit `--rm` (see "Container / Instance Lifetime" above) — `--name` is still required.
+- **`docker run` must use `--rm --name {project_name}-XXXXXXXX`** — every batch build/one-off/unit-test container must self-remove on exit AND carry a name for targeted cleanup. `XXXXXXXX` = exactly 8 random lowercase hex characters (`$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`; in Makefiles: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`). The random suffix makes concurrent runs collision-free, and `docker stop {project_name}-XXXXXXXX` / `docker ps --filter name={project_name}-` gives precise cleanup without broad sweeps. Never use `-it` for batch commands (breaks CI — no TTY); `-it` is only for interactive shells. **Exception:** a detached (`-d`/`--detach`) container in a multi-container integration test may omit `--rm` (see "Container / Instance Lifetime" above) — `--name` is still required.
 - **Resource limits on all toolchain containers** — always pass `--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS)` where both vars default to `8g` and `2` respectively (`8g` because a full test run is killed at `4g` and `6g` left no headroom beside the Go vulnerability scan; overrideable per project or per machine), plus `--cpu-shares=$(DOCKER_CPU_SHARES)` (default `256`, so a build never starves the host's other work), `--no-healthcheck` (a one-shot build container must not poll the image's service HEALTHCHECK), and a `timeout -k 30 $(DOCKER_TIMEOUT)` prefix (default `3600` seconds) so a hung step never holds a container for hours. One container per Makefile target: the whole sequence runs in one `sh -c`, never a container per step or platform. When many Claude Code instances each spawn multiple agents that each launch containers, the machine runs out of CPU/memory without per-container caps.
 - **Go build cache must be project-scoped** — `GO_BUILD ?= $(HOME)/.cache/go-build/$(PROJECTNAME)`. The Go compile cache (`~/.cache/go-build`) is NOT safe for concurrent writes from separate `go` processes; a shared path across projects causes corruption and stalls. The module download cache (`GO_CACHE = ~/go/pkg/mod`) IS safe to share (Go uses file locking for writes). Rust's sccache and cargo registry are also safe to share; the Cargo target dir is NOT — scope it per project (`CARGO_TARGET ?= $(HOME)/.cache/cargo-target/$(PROJECTNAME)`).
 - **Dev images: rolling tags** — never pinned

@@ -1266,7 +1266,7 @@ func CSRFDouble(next http.Handler) http.Handler {
             submitted = r.FormValue("csrf_token")
         }
         if !ConstantTimeEqStr(submitted, cookie.Value) {
-            writeJSON(w, 403, `{"ok":false,"error":"CSRF_INVALID","message":"Invalid or missing CSRF token"}`)
+            writeJSON(w, 403, `{"ok":false,"error":"CSRF_FAILED","message":"CSRF token validation failed"}`)
             return
         }
         next.ServeHTTP(w, r)
