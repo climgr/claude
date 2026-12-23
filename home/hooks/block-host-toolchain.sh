@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612231800-git
+##@Version           :  202612231813-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Wednesday, May 14, 2026 00:00 EDT
 # @@File             :  block-host-toolchain.sh
 # @@Description      :  Claude Code PreToolUse hook — block direct host toolchain invocations and suggest the Docker equivalent
-# @@Changelog        :  Exempts more container/VM wrappers (nerdctl, lxc-attach, lxd.lxc, kubectl run, machinectl, multipass, systemd-nspawn, colima, limactl, pct, qm, devcontainer) and also blocks host runs of jest, vitest, mocha, stylelint, playwright, cypress, pytest, mypy, flake8, pylint, black, isort, ruff, bandit, staticcheck, revive, golint, errcheck, gosec, gofumpt, ginkgo, gotestsum and `python -m <those>`; static text checkers (shellcheck, shfmt, hadolint, actionlint, yamllint, markdownlint, bash -n) stay allowed on the host. Earlier: Suggested docker runs default to --memory=8g (the templates raised DOCKER_MEM from 4g to 6g, then 8g). Earlier: Binary execution and copy rules also cover the new out-of-checkout build output ($PROJECT_TMP_DIR, $BINDIR/$RELDIR and {go,rust}/{bin,release} under the project temp root). Earlier: The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
+# @@Changelog        :  Suggested Go and Rust cache mounts use the project temp root, never host caches. Earlier: Exempts more container/VM wrappers (nerdctl, lxc-attach, lxd.lxc, kubectl run, machinectl, multipass, systemd-nspawn, colima, limactl, pct, qm, devcontainer) and also blocks host runs of jest, vitest, mocha, stylelint, playwright, cypress, pytest, mypy, flake8, pylint, black, isort, ruff, bandit, staticcheck, revive, golint, errcheck, gosec, gofumpt, ginkgo, gotestsum and `python -m <those>`; static text checkers (shellcheck, shfmt, hadolint, actionlint, yamllint, markdownlint, bash -n) stay allowed on the host. Earlier: Suggested docker runs default to --memory=8g (the templates raised DOCKER_MEM from 4g to 6g, then 8g). Earlier: Binary execution and copy rules also cover the new out-of-checkout build output ($PROJECT_TMP_DIR, $BINDIR/$RELDIR and {go,rust}/{bin,release} under the project temp root). Earlier: The generated name suffix is the template's `head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8` (a tr pipe into head dies with SIGPIPE under pipefail). Earlier: Binary execution also covers the make dev temp build ($BUILD_DIR/..., {tmpdir}/{org}/{name}-XXXXXX/...), and copying, moving, installing or symlinking binaries/ out is blocked (the templates' NEVER Copy or Symlink Binaries rule). Suggested docker runs now carry --cpu-shares, --no-healthcheck and a timeout ceiling (execution_hierarchy.md), and executing a built binary (binaries/, releases/) directly on the host is blocked with a Docker alternative (testing_conventions.md Binary Execution Rule). Also block govulncheck, cargo-clippy/clippy-driver, and ktlint/detekt on the host (Go/Rust/Android templates' No Host Toolchain rules). Earlier: __split_subcommands now reads the command over stdin instead of argv — a very long command line exceeded the kernel argv limit and the hook silently skipped enforcement.
 #                        docker run; gradle/gradlew and the Android SDK tools now dispatch to
 #                        casjaysdev/android:latest; suggested commands now honor the toolchain-image decision tree
 #                        (project-declared image, then docker/Dockerfile.build, then the language default); the
@@ -404,6 +404,8 @@ BLOCK_HOST_TOOLCHAIN_CWD="$(printf '%s' "$BLOCK_HOST_TOOLCHAIN_INPUT" | __extrac
 BLOCK_HOST_TOOLCHAIN_PROJECT_DIR="$(cd "$BLOCK_HOST_TOOLCHAIN_CWD" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)"
 [[ -z "$BLOCK_HOST_TOOLCHAIN_PROJECT_DIR" ]] && BLOCK_HOST_TOOLCHAIN_PROJECT_DIR="$BLOCK_HOST_TOOLCHAIN_CWD"
 BLOCK_HOST_TOOLCHAIN_PROJECT_NAME="${BLOCK_HOST_TOOLCHAIN_PROJECT_DIR##*/}"
+BLOCK_HOST_TOOLCHAIN_PROJECT_ORG="${BLOCK_HOST_TOOLCHAIN_PROJECT_DIR%/*}"
+BLOCK_HOST_TOOLCHAIN_PROJECT_ORG="${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG##*/}"
 
 # script-collection / spec-collection projects are exempt from the
 # Docker-only Build & Execution requirement entirely (home/CLAUDE.md); skip
@@ -548,8 +550,8 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
     --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
     --memory=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM}\" --cpus=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS}\" --cpu-shares=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES}\" \\
     -v \"\$PWD\":/app \\
-    -v \"\${GO_CACHE:-\${HOME}/go/pkg/mod}\":/usr/local/share/go/pkg/mod \\
-    -v \"\${GO_BUILD:-\${HOME}/.cache/go-build/\${PWD##*/}}\":/usr/local/share/go/cache \\
+    -v \"\${GO_CACHE:-\${TMPDIR:-\${HOME}/.local/tmp}/${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG}/${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}/go/mod}\":/usr/local/share/go/pkg/mod \\
+    -v \"\${GO_BUILD:-\${TMPDIR:-\${HOME}/.local/tmp}/${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG}/${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}/go/build}\":/usr/local/share/go/cache \\
     -w /app \\
     -e CGO_ENABLED=0 \\
     -e GOFLAGS=-buildvcs=false \\
@@ -564,10 +566,10 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
     --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
     --memory=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM}\" --cpus=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS}\" --cpu-shares=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES}\" \\
     -v \"\$PWD\":/app \\
-    -v \"\${CARGO_CACHE:-\${HOME}/.cargo}\":/usr/local/share/cargo \\
-    -v \"\${RUSTUP_CACHE:-\${HOME}/.rustup}\":/usr/local/share/rustup \\
-    -v \"\${SCCACHE_CACHE:-\${HOME}/.cache/sccache}\":/root/.cache/sccache \\
-    -v \"\${CARGO_TARGET:-\${HOME}/.cache/cargo-target/\${PWD##*/}}\":/app/target \\
+    -v \"\${CARGO_CACHE:-\${TMPDIR:-\${HOME}/.local/tmp}/${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG}/${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}/rust/cargo}\":/usr/local/share/cargo \\
+    -v \"\${RUSTUP_CACHE:-\${TMPDIR:-\${HOME}/.local/tmp}/${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG}/${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}/rust/rustup}\":/usr/local/share/rustup \\
+    -v \"\${SCCACHE_CACHE:-\${TMPDIR:-\${HOME}/.local/tmp}/${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG}/${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}/rust/sccache}\":/root/.cache/sccache \\
+    -v \"\${CARGO_TARGET:-\${TMPDIR:-\${HOME}/.local/tmp}/${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG}/${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}/rust/target}\":/app/target \\
     -w /app \\
     -e RUSTC_WRAPPER=sccache \\
     $(__toolchain_image "casjaysdev/rust:latest" "$BLOCK_HOST_TOOLCHAIN_PROJECT_DIR") \\

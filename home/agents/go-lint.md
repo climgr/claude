@@ -24,7 +24,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 - LDFLAGS must include `-s -w` and `-trimpath` for the `release` and `docker` targets. Flag if either is missing. The `build` target (debug binaries) omits `-s -w`.
 - Required targets: exactly `build`, `test`, `release`, `docker`, `clean`, `help`. Flag any that are absent and any extra target (`dev`, `local`, `beta`, `release-check`, `all`, `lint`).
 - When the project ships a Dockerfile, the runtime image must install `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates`. Flag any that is missing.
-- Cache dirs must be mounted into Docker using `GO_CACHE ?= $(HOME)/go/pkg/mod` and `GO_BUILD ?= $(HOME)/.cache/go-build/$(PROJECTNAME)` (prefer host env vars via `?=`; `GO_BUILD` must be project-scoped — flag an unscoped `$(HOME)/.cache/go-build`). Flag Docker run commands that omit both mounts and the `go-state` named volume fallback.
+- Cache dirs must be mounted into Docker using `GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod` and `GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build` (prefer host env vars via `?=`; `GO_BUILD` must be project-scoped — flag any `$(HOME)/.cache/go-build`, `$(HOME)/go` or other host cache, and a `build`, `release` or `test` run that does not empty `GOCACHE` at `GO_BUILD_MAX_MB`, default 20480). Flag Docker run commands that omit both mounts and the `go-state` named volume fallback.
 - Every Makefile target that invokes `GO_DOCKER` must run `@mkdir -p $(GO_CACHE) $(GO_BUILD)` as its first recipe line. Flag any `GO_DOCKER` invocation not preceded by the mkdir guard in the same target.
 
 ### Binary naming

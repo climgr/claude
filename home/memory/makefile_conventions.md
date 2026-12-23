@@ -161,7 +161,7 @@ LANG_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 
 | Language | Cache mechanism | Variable | Container path |
 |----------|----------------|----------|----------------|
-| Go (primary) | Host bind-mount | `GO_CACHE ?= $(HOME)/go/pkg/mod` + `GO_BUILD ?= $(HOME)/.cache/go-build/$(PROJECTNAME)` | `/usr/local/share/go/pkg/mod` + `/usr/local/share/go/cache` |
+| Go (primary) | Host bind-mount | `GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod` + `GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build` (capped, `execution_hierarchy.md`) | `/usr/local/share/go/pkg/mod` + `/usr/local/share/go/cache` |
 | Go (fallback) | Named volume | `GO_VOL := go-state` | `/usr/local/share/go` (GOPATH + GOCACHE + GOMODCACHE combined) |
 | Rust (cargo) | Named volume | `RUST_CARGO_VOL := rust-cargo` | `/usr/local/share/cargo` |
 | Rust (rustup) | Named volume | `RUST_RUSTUP_VOL := rust-rustup` | `/usr/local/share/rustup` |

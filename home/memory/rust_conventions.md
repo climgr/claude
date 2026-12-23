@@ -91,6 +91,9 @@ CARGO_CACHE   ?= $(PROJECT_TMP_DIR)/rust/cargo
 RUSTUP_CACHE  ?= $(PROJECT_TMP_DIR)/rust/rustup
 SCCACHE_CACHE ?= $(PROJECT_TMP_DIR)/rust/sccache
 CARGO_TARGET  ?= $(PROJECT_TMP_DIR)/rust/target
+# Size cap of the Cargo target directory in MB (40 GB): a run that finds it at or over the cap empties it before building
+CARGO_TARGET_MAX_MB ?= 40960
+TRIM_CARGO_TARGET = { [ $$(du -sm target | cut -f1) -lt $(CARGO_TARGET_MAX_MB) ] || find target -mindepth 1 -delete; }
 
 # 8g, not 4g or 6g: a full test run is killed (exit 137) at 4g, and 6g left no headroom beside the Go vulnerability scan (it peaks near 8 GiB unbounded)
 DOCKER_MEM  ?= 8g
@@ -118,6 +121,7 @@ RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 - `CARGO_CACHE`, `RUSTUP_CACHE`, and `SCCACHE_CACHE` use `?=` so host env vars (`CARGO_HOME`, `RUSTUP_HOME`, custom XDG paths) are honored; defaults are `$PROJECT_TMP_DIR/rust/cargo`, `$PROJECT_TMP_DIR/rust/rustup` and `$PROJECT_TMP_DIR/rust/sccache` (outside the checkout, under the one stable project temp root)
 - `CARGO_TARGET ?= $(PROJECT_TMP_DIR)/rust/target` mounts the Cargo target dir at `/app/target` — scoped per project because target artifacts are not safe to share across projects, and it keeps `target/` out of the source tree
 - Every target that uses `RUST_DOCKER` must `@mkdir -p $(CARGO_CACHE) $(RUSTUP_CACHE) $(SCCACHE_CACHE) $(CARGO_TARGET)` first so host dirs exist before Docker mounts them and downloaded crates persist across runs
+- **Size cap:** the Cargo target directory only grows, so `make build`, `make release` and `make test` empty it, inside the run, once it reaches `CARGO_TARGET_MAX_MB` (40 GB); downloaded crates and toolchains stay, and `sccache` keeps its own limit. A script or ad-hoc run uses the same `CARGO_TARGET` directory, never a `target/` in the checkout or a second cache
 - `CARGO_HOME` is `/usr/local/share/cargo` inside the image (not `/usr/local/cargo` as in the official `rust:alpine`)
 - `RUSTUP_HOME` is `/usr/local/share/rustup`; sccache cache is at `/root/.cache/sccache`
 - `CARGO_INCREMENTAL=0` is a `casjaysdev/rust:latest` image `ENV` default (active for every `docker run`, forced off because it conflicts with sccache). `RUSTC_WRAPPER=sccache` is **not** set as an image `ENV` — it is only exported by `/etc/profile.d/rust.sh`, which fires for interactive login shells, not for a plain `docker run cargo ...`. `RUST_DOCKER` above sets `-e RUSTC_WRAPPER=sccache` explicitly so non-interactive Makefile invocations still get compiler caching. Mount `SCCACHE_CACHE` to persist the cache; omit the mount and every build starts cold. To opt out: `-e RUSTC_WRAPPER=`
@@ -144,6 +148,7 @@ All cargo invocations run inside Docker — never directly on host. Every target
 build:
 	@mkdir -p $(BINDIR) $(CARGO_CACHE) $(RUSTUP_CACHE) $(SCCACHE_CACHE) $(CARGO_TARGET)
 	$(RUST_DOCKER) bash -c ' \
+	    $(TRIM_CARGO_TARGET); \
 	    cargo --config .cargo/release-paths.toml build --release --target x86_64-unknown-linux-musl && \
 	    strip target/x86_64-unknown-linux-musl/release/$(PROJECT_NAME) 2>/dev/null || true && \
 	    cp target/x86_64-unknown-linux-musl/release/$(PROJECT_NAME) $(BINDIR)/$(PROJECT_NAME)-{os}-{arch} && \
@@ -205,7 +210,7 @@ macOS and FreeBSD cross-compilation from Linux is generally not supported — do
 ```makefile
 test:
 	$(RUST_DOCKER) bash -c \
-	    'cargo fmt --check && cargo clippy -- -D warnings && cargo audit && cargo test --lib --no-fail-fast'
+	    '$(TRIM_CARGO_TARGET); cargo fmt --check && cargo clippy -- -D warnings && cargo audit && cargo test --lib --no-fail-fast'
 ```
 
 Always inside Docker. Never `cargo test` directly on host.

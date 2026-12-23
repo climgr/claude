@@ -272,7 +272,7 @@ pipeline {
 }
 ```
 
-Go on Jenkins: caches are persistent directories under `${JENKINS_HOME}/cache/{project_org}/{project_name}/` (`GO_CACHE` = `.../go-mod`, `GO_BUILD` = `.../go-build`, created by a Setup stage), never user home paths.
+Go on Jenkins: caches are persistent directories under the project temp root `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` (`GO_CACHE` = `.../go/mod`, `GO_BUILD` = `.../go/build`, created by a Setup stage), never host Go caches.
 
 Language-specific: `casjaysdev/rust:latest` pre-installs `cargo-audit`, `cargo-deny`, etc. — swap `go build`/`go test`/`govulncheck` for `cargo build`/`cargo test`/`cargo audit`. Rust projects default to no `docker/Dockerfile.build` (see Toolchain Image section for the escape hatch). The agent image resolves dynamically from the git remote — no hardcoded org or project name.
 
@@ -459,7 +459,7 @@ jobs:
 | **LDFLAGS** | `-s -w -X 'main.Version=...' -X 'main.CommitID=...' -X 'main.BuildEpoch=...' -X 'main.OfficialSite=...'` (BuildDate is derived from BuildEpoch at runtime, not embedded) |
 | **Docker builds on push to main** | A push to `main`, a version tag or a `*-beta` tag triggers the Docker image build; branches are local and temporary, never pushed |
 | **Docker tags** | Push to `main` → `{commit}`; `*-beta` tag → adds `beta`; tag → `{version}`, `latest`, `YYMM`, `{commit}` |
-| **Devel image is a job in docker.yml** | `:devel` is built from `docker/Dockerfile.dev` by the `build-devel` job inside `docker.yml` (daily schedule `0 4 * * *` + push to `main` + `workflow_dispatch` on `main`) — never a separate workflow file, and never by the `build-standard` job |
+| **Devel image is a job in docker.yml** | `:devel` is built from `docker/Dockerfile.dev` by the `build-devel` job inside `docker.yml` (daily schedule `0 4 * * *`, omitted by application projects, + push to `main` + `workflow_dispatch` on `main`) — never a separate workflow file, and never by the `build-standard` job |
 | **No devel or dev branch** | Devel builds come from `main` only (there is no `master`); the only branch-push workflows are on `main`, and there is no `beta` branch: a beta is the pushed tag `YYYYMMDDHHMMSS-beta`, created by the maintainer with `git tag` and `git push origin refs/tags/{tag}` (never by a Makefile target) |
 | **Pull requests and merges** | A pull request runs `ci.yml` only (build, test, lint, coverage, secret scan, workflow policy) — it never publishes an image or a release, and a fork PR receives no secrets. Merging into `main` is a push to that branch, so it triggers `ci.yml`, `devel.yml` (the rolling `devel` release) and `docker.yml` (the `{commit_id}` image and the `:devel` image). A beta is a pushed `YYYYMMDDHHMMSS-beta` tag and a stable release is a pushed `v*` tag; neither is ever a merge. A PR and its target branch have different refs, so their concurrency groups never cancel each other |
 | **Markdown-only changes never build** | The branch triggers of `ci.yml`, `devel.yml`, `docker.yml` and `docker-aio.yml` carry `paths-ignore` for `**.md`, `docs/**` and `.claude/**`, so a spec, TODO or README commit starts no run; tag pushes, `workflow_dispatch` and the schedule are never filtered, and a commit that also changes code still builds. GitLab CI and Jenkins have no negated path filter, so on a project hosted there the message of a markdown-only commit ends with `[skip ci]` (GitLab honors it natively, Jenkins through the SCM Skip plugin). A GitHub, Gitea or Forgejo project never adds it: `paths-ignore` already skips the code workflows, and on GitHub it would also suppress the `docs.yml` documentation gate. This skips provider workflows only: local test and lint gates remain mandatory for every `gitcommit all`; `gitcommit spec` (Markdown spec files only) is not gated |
@@ -607,8 +607,8 @@ Cache language dependencies between runs. Add to every build job:
 - uses: actions/cache@{sha}
   with:
     path: |
-      ~/.cache/go-build
-      ~/go/pkg/mod
+      /usr/local/share/go/cache
+      /usr/local/share/go/pkg/mod
     key: go-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
     restore-keys: go-${{ runner.os }}-
 ```

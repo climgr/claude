@@ -65,6 +65,9 @@ BINDIR    = $(PROJECT_TMP_DIR)/go/bin
 RELDIR    = $(PROJECT_TMP_DIR)/go/release
 GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
+# Size cap of the compile cache in MB (20 GB): a run that finds it at or over the cap empties it before building
+GO_BUILD_MAX_MB ?= 20480
+TRIM_GO_BUILD = { [ $$(du -sm $$GOCACHE | cut -f1) -lt $(GO_BUILD_MAX_MB) ] || go clean -cache; }
 
 # 8g, not 4g or 6g: a full test run is killed (exit 137) at 4g, and 6g left no headroom beside the Go vulnerability scan (it peaks near 8 GiB unbounded)
 DOCKER_MEM  ?= 8g
@@ -177,6 +180,7 @@ GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 - `-e GOFLAGS=-buildvcs=false` — **required reason**: when `-v $PWD:/app` mounts `.git` into the container, Git 2.35.2+ rejects it as an "unsafe directory" because the host file owner (UID 1000) differs from the container user (root, UID 0). `go build` calls git internally to stamp VCS info and fails with "exit status 128". `GOFLAGS=-buildvcs=false` suppresses VCS stamping globally for all `go build` and `go test` calls inside the container. This is safe because version info is already embedded via `-X main.Version=...` LDFLAGS.
 - `GO_CACHE` and `GO_BUILD` use `?=` so a host-set `GO_CACHE`/`GO_BUILD` (custom XDG or toolchain path) overrides the defaults; defaults are `$PROJECT_TMP_DIR/go/mod` and `$PROJECT_TMP_DIR/go/build` (outside the checkout, under the one stable project temp root) — the compile cache is project-scoped because it is not safe for concurrent writes across projects (see `execution_hierarchy.md`)
 - Every target that uses `GO_DOCKER` must `@mkdir -p $(GO_CACHE) $(GO_BUILD)` first so host dirs exist before Docker mounts them
+- **Size cap:** the compile cache only grows, so `make build`, `make release` and `make test` empty it (`go clean -cache`, inside the run) once it reaches `GO_BUILD_MAX_MB` (20 GB). A script or ad-hoc run uses the same `GO_BUILD` directory, never `~/.cache/go-build`, `/root/.cache/go-build` or any other host cache, which nothing trims
 - Project source is mounted at `/app`; build output goes to `$PROJECT_TMP_DIR/go/bin` and `$PROJECT_TMP_DIR/go/release`, which `GO_DOCKER` mounts at the same path (the mount is the project temp root, never the checkout)
 - See **Module Cache** section for the named-volume fallback (`go-state`) when bind-mounting is not desired
 
@@ -192,11 +196,11 @@ Every target that uses `GO_DOCKER` must create the cache dirs as its first step:
 ```makefile
 build:
 	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
-	$(GO_DOCKER) go build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/$(PROJECT_NAME) ./src
+	$(GO_DOCKER) sh -c '$(TRIM_GO_BUILD); go build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/$(PROJECT_NAME) ./src'
 
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	$(GO_DOCKER) go vet ./...
+	$(GO_DOCKER) sh -c '$(TRIM_GO_BUILD); go vet ./...'
 	$(GO_DOCKER) env GOMEMLIMIT=4GiB govulncheck ./...
 	$(GO_DOCKER) go test -v -cover ./...
 ```
