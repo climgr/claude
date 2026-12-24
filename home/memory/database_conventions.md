@@ -200,7 +200,7 @@ Fixes `database is locked` (`SQLITE_BUSY`). Applies to every SQLite file the app
 - `busy_timeout=10000` on EVERY connection (set through the DSN so each pooled connection gets it)
 - Two handles per SQLite file: `writeDB` (1 open conn, `_txlock=immediate`) and `readDB` (`query_only(1)`, pooled). Only the store layer sees them, through `Write(ctx, fn)` and `Read(ctx)`
 - All writes (and any read-then-write flow) run inside ONE `Write` transaction
-- `Write` retries `SQLITE_BUSY`/`SQLITE_LOCKED` up to 5 times with exponential backoff and jitter
+- `Write` makes at most 5 attempts (the first one and 4 retries) on `SQLITE_BUSY`/`SQLITE_LOCKED`, with exponential backoff and jitter
 - Cleanup, retention and import work in batches of at most 500 rows per transaction
 - Hot counters (rate limits, metrics, `last_used`) live in memory and are flushed periodically and on shutdown — never written per request
 - On shutdown: `PRAGMA wal_checkpoint(TRUNCATE)`, then close `readDB`, then `writeDB`

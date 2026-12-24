@@ -121,6 +121,7 @@ Full rules (temp-dir confirmation exception, hard-denied destructive commands, g
 - **Define success up front**, then **verify against ground truth** (UI → design; logic → expected output; data → spot-check a sample) and **iterate until passing** — don't stop at "compiles"
 - **Add tests for new behavior** — a test that fails before and passes after, then run it
 - **One run, then fix** — don't loop on flaky failures without a hypothesis
+- **Run the test gate once per change set** — after all related changes are made, never after each file or edit, and never again just to claim completion; a rerun is for code that changed after the last passing run
 - **Verification statement required** — before declaring a task done, state the specific ground-truth check performed and its actual result (e.g. "ran `go test ./...`, all pass" or "diffed output against expected.json, matches"); "looks right" or "should work" is not a check and does not count as done
 
 ## Build & Execution

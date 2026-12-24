@@ -181,9 +181,9 @@ Wrong order:   1, 2, 3, a, b, c   (2 runs before its prerequisites)
 ## Compliance schedule (per AI.md)
 
 - Session start: read AI.md if starting a new project, returning after a long break, or after context compaction — otherwise load only what the current task requires
-- Before each task: read only the parts of the spec directly relevant to what you are about to implement; do not pre-load the whole file speculatively
+- Before each task: read only the parts of the spec directly relevant to what you are about to implement; do not pre-load the whole file speculatively; a part already in context is read again only when its file changed or the context was compacted
 - Every 3–5 changes: verify the work against spec by reading only the sections that cover those changes
-- Before task completion: check compliance against the relevant spec sections
+- Before task completion: check compliance once, for the task's own changes, against the sections they touched
 - When uncertain about a spec requirement: read that specific section — never guess, never rely on memory of a prior session
 
 **Hook-enforced, not just advisory:** this closes the gap where the schedule above was previously prose-only and easy to drift from.

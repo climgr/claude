@@ -175,9 +175,9 @@ Update these when their subject changes:
 
 | When | Action | Purpose |
 |------|--------|---------|
-| Before each task | Read only the spec parts relevant to what you are about to implement — do not pre-load speculatively | Prevent token waste |
+| Before each task | Read only the spec parts relevant to what you are about to implement; a part already in context and unchanged is not read again | Prevent token waste |
 | Every 3–5 changes | Stop and verify against spec | Catch drift early |
-| Before task completion | Full compliance check | Ensure correctness |
+| Before task completion | Check, once, the task's own changes against the parts they touched | Ensure correctness |
 | When uncertain | Read that specific section — never guess | Accuracy without waste |
 
 ## Self-Validation Loop

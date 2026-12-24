@@ -19,7 +19,7 @@ All projects have exactly two test phases. They are distinct in purpose, command
 | **Phase 1 — Toolchain Gate** | `make test` | Source-code logic via the language toolchain (`go test`, `cargo test`, etc.) — unit coverage, validation, error paths | Docker — `casjaysdev/go:latest` or `casjaysdev/rust:latest` | Automatic — required before every commit |
 | **Phase 2 — Binary Validation** | `./tests/run_tests.sh` (basic tier, Docker only); `incus.sh`, optional `virt.sh` and `e2e.sh` are separate explicit runs | Compiled binary behavior — routes, auth flows, CLI/server interaction, service installs, container/Incus scenarios | Docker (`alpine:latest`), Incus containers (`debian/trixie` + `alpine`), optional Incus VMs | Basic tier: runs inside `make test` (which already runs `./tests/run_tests.sh`); `incus.sh`, `virt.sh` and `e2e.sh`: manual, developer-initiated |
 
-- **Phase 1 is the commit gate** — `make test` must pass before every `gitcommit`. No exceptions.
+- **Phase 1 is the commit gate** — `make test` must pass before every `gitcommit`. No exceptions. Run it once, after all related changes are made, not after each file or edit.
 - **Phase 2 beyond the basic tier is manual** — `incus.sh`, `virt.sh` and `e2e.sh` are never run automatically; they are developer-initiated (Incus preferred for the explicit full-app check). The basic tier (`./tests/run_tests.sh`) already runs as the binary checks at the end of `make test` in the Go and Rust templates.
 - **Both phases run in containers.** Neither runs directly on the host.
 
