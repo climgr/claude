@@ -134,7 +134,7 @@ RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 | `build` | Debug binaries (symbols kept, no optimization) for all platforms inside Docker in ONE container (one `sh -c` loop, never a container per platform); outputs to `$PROJECT_TMP_DIR/rust/bin/` (outside the checkout) |
 | `release` | Production binaries for all platforms (stripped, optimized), source archive and checksums into `$PROJECT_TMP_DIR/rust/release/` (outside the checkout); builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable SemVer tag (optional leading `v` or `V`), the beta and devel releases and all publishing are CI/CD's job |
 | `docker` | Builds the host-platform image locally (no push: CI/CD publishes) |
-| `test` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo audit`, `cargo deny`, then `cargo test --lib --no-fail-fast` inside Docker, then the binary checks (start, `--help`, `--version`, CLI) |
+| `test` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo audit`, `cargo deny`, then `cargo test --no-fail-fast` inside Docker, then the binary checks (start, `--help`, `--version`, CLI) |
 | `clean` | Removes `$PROJECT_TMP_DIR/rust/bin/` and `$PROJECT_TMP_DIR/rust/release/` only |
 | `help` | Lists the targets; the default goal; builds nothing |
 
@@ -210,7 +210,7 @@ macOS and FreeBSD cross-compilation from Linux is generally not supported — do
 ```makefile
 test:
 	$(RUST_DOCKER) bash -c \
-	    '$(TRIM_CARGO_TARGET); cargo fmt --check && cargo clippy -- -D warnings && cargo audit && cargo test --lib --no-fail-fast'
+	    '$(TRIM_CARGO_TARGET); cargo fmt --check && cargo clippy -- -D warnings && cargo audit && cargo test --no-fail-fast'
 ```
 
 Always inside Docker. Never `cargo test` directly on host.

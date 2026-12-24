@@ -73,7 +73,7 @@ Test script tiers:
 | **Unit tests** (Go) | `*_test.go` alongside source | Pure logic, validation, parsing, config, transforms, error mapping, handler logic with mocks/httptest | `go test -cover` |
 | **Integration tests** | `tests/` at repo root | Full binary behavior: routes, auth flows, content negotiation, CLI↔server interaction, service installs | Shell scripts (`run_tests.sh`, `docker.sh`, `incus.sh`) |
 | **Unit tests** (Rust) | `#[cfg(test)]` blocks in `src/` | Same scope as Go unit tests | `cargo test` |
-| **Integration tests** (Rust) | `tests/` at crate root | Full binary/library integration | `cargo test --test '*'` |
+| **Integration tests** (Rust) | `tests/*.rs` (and `tests/e2e/`) at crate root, beside the `tests/*.sh` scripts | Library public API, in-process routers and databases | `cargo test`, so `make test` runs them |
 | **Unit tests** (Node/TS) | `src/*.test.ts` alongside source | Pure logic, parsing, transforms, component logic | `vitest --coverage` |
 | **Integration tests** (Node/TS) | `tests/` at repo root | Full server/CLI behavior, route responses, auth flows | Shell scripts or Vitest with `--pool=forks` |
 | **Unit tests** (Python) | `tests/test_*.py` | Pure logic, validation, parsing, transforms | `pytest --cov` |
@@ -174,7 +174,7 @@ mod tests {
 
 Running Rust tests — always inside Docker:
 ```bash
-# cargo fmt --check → cargo clippy -- -D warnings → cargo test --lib --no-fail-fast
+# cargo fmt --check → cargo clippy -- -D warnings → cargo test --no-fail-fast
 make test
 ```
 
