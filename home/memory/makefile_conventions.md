@@ -59,7 +59,7 @@ All projects define these targets (when applicable). All are `.PHONY`.
 | `test` | Lint + vet + test suite |
 | `dev` | Quick single-platform build into a temp dir for local testing |
 | `lint` | Linter/formatter check only (no test suite) |
-| `docker` | Build the host-platform Docker image locally with `--load` so the image check can run it (no push, no multi-arch: both are CI/CD's job) |
+| `docker` | Build the local-platform Docker image locally with `--load` so the image check can run it (no push, no multi-arch: both are CI/CD's job) |
 | `release` | Prepare release artifacts in `$PROJECT_TMP_DIR/{go,rust}/release` (Go/Rust templates) or `releases/`; never tags or publishes (the stable SemVer tag (optional leading `v` or `V`), beta and devel releases and all publishing are CI/CD's job) |
 | `clean` | Remove build output — never source, `.git`, or base images |
 

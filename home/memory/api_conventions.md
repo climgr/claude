@@ -55,13 +55,13 @@ The ONLY unversioned API-class paths are: `/api/swagger`, `/api/graphql`, `/api/
 |----------|---------------|---------|
 | Identifying a specific resource | Path | `/api/{api_version}/users/{id}` |
 | Category, type, slug | Path | `/api/{api_version}/jokes/programming` |
-| Pagination | Query | `?page=2&per_page=20` or `?cursor=...&limit=20` |
+| Pagination | Query | `?page=2&limit=20` |
 | Sorting | Query | `?sort=created_at&order=desc` |
 | Filtering / search options | Query | `?status=active&role=admin` |
 
 Prefer path params for resource identity; query params for modifiers. Never duplicate a path param as a query param.
 
-Pagination defaults: `per_page=20`, max `per_page=100` — never unlimited. See `standards_reference.md` for cursor-based and offset-based response shapes.
+Every list route takes `page` (from 1) and `limit` and answers with one `pagination` object (`page`, `limit`, `total`, `pages`); the names `per_page` and `total_pages` do not exist. `limit` defaults to 250 and is at most 250 unless the route states a lower default or maximum — never unlimited. See `standards_reference.md`.
 
 ---
 

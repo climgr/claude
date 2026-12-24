@@ -217,34 +217,19 @@ Always set on every HTTP response from a web-facing service:
 
 ## Pagination
 
-No single RFC; use the established convention for the API style:
-
-### Cursor-based (preferred for large / real-time datasets)
+No single RFC; every list route uses one shape:
 
 ```json
 {
   "data": [...],
-  "next_cursor": "eyJpZCI6MTIzfQ==",
-  "has_more": true
+  "pagination": { "page": 2, "limit": 250, "total": 1000, "pages": 4 }
 }
 ```
 
-Query params: `?cursor={token}&limit={n}`
+Query params: `?page={n}&limit={n}` (`page` from 1)
 
-### Offset-based (acceptable for small stable datasets)
-
-```json
-{
-  "data": [...],
-  "total": 1000,
-  "page": 2,
-  "per_page": 20
-}
-```
-
-Query params: `?page={n}&per_page={n}`
-
-- Default page size: 20; maximum: 100 — never unlimited
+- `limit` defaults to 250 and is at most 250 unless the route states a lower default or maximum — never unlimited
+- The names `per_page` and `total_pages` do not exist
 - Always include `Link` header (RFC 8288) with `rel=next`, `rel=prev`, `rel=first`, `rel=last`
 
 ---
@@ -274,7 +259,8 @@ Use `Cache-Control` on every response. Never rely on heuristic caching.
 | Resource type | Directive | Rationale |
 |---------------|-----------|-----------|
 | HTML pages | `no-cache` | Always revalidate; content changes with deploys |
-| API responses | `no-store` | Never cache; data is per-user or real-time |
+| API responses (public, identical for every visitor) | `public, max-age=30` | Matches the 30 s API response cache TTL |
+| API responses (every other) | `private, no-store` | Per-user or per-request data, health endpoints included |
 | Versioned static assets (JS, CSS, images with hash in URL) | `public, max-age=31536000, immutable` | Hash in URL ensures cache-busting; safe to cache forever |
 | Non-versioned static assets | `public, max-age=3600` | Revalidated hourly |
 | Auth-gated resources | `private, no-store` | Must not be stored in shared caches |

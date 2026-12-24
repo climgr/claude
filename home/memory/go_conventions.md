@@ -97,7 +97,7 @@ GO_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 |--------|-------------|
 | `build` | Debug binaries (symbols kept, no optimization) for all 8 platforms into `$PROJECT_TMP_DIR/go/bin/` (outside the checkout); tidy, download and every platform run in ONE container (one `sh -c` loop, never a container per platform) |
 | `release` | Production binaries for all 8 platforms (stripped, optimized), source archive and checksums into `$PROJECT_TMP_DIR/go/release/` (outside the checkout); builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable SemVer tag (optional leading `v` or `V`), the beta and devel releases and all publishing are CI/CD's job |
-| `docker` | Builds the host platform only via `docker buildx build --load` (no push, no multi-arch: multi-arch publishing is CI/CD's job) |
+| `docker` | Builds the local platform only via `docker buildx build --load` (no push, no multi-arch: multi-arch publishing is CI/CD's job) |
 | `test` | Runs lints, `go vet ./...`, `govulncheck ./...` (with `GOMEMLIMIT=4GiB`, a soft heap limit), the CSS lint test, then `TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"` inside Docker; the total comes from `go tool covdata textfmt` then `go tool cover -func` (never `-coverprofile`), gate at 60% |
 | `clean` | Removes `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` only |
 | `help` | Lists the targets; the default goal; builds nothing |
@@ -119,7 +119,7 @@ Six targets (`build`, `test`, `release`, `docker`, `clean`, `help`) — DO NOT A
 | `freebsd` | `amd64` | `{name}-freebsd-amd64` |
 | `freebsd` | `arm64` | `{name}-freebsd-arm64` |
 
-Schema: **`{project_name}-{GOOS}-{GOARCH}`** — windows appends `.exe`. macOS is always `darwin`, never `macos`. The host-platform binary (no suffix) is also built: `{project_name}` (or `{project_name}.exe` on Windows host).
+Schema: **`{project_name}-{GOOS}-{GOARCH}`** — windows appends `.exe`. macOS is always `darwin`, never `macos`. The local-platform binary (no suffix) is also built: `{project_name}` (or `{project_name}.exe` on Windows host).
 
 ## Toolchain Image Capabilities — `casjaysdev/go:latest`
 
@@ -246,7 +246,7 @@ Never use `VCS_REF` as an alias — `CommitID` is the canonical name.
 
 Always `ghcr.io/{PROJECT_ORG}/{PROJECT_NAME}` — a release is tagged `:{VERSION}`, `:latest`, `:YYMM` and `:{commit_id}`; a push to `main` gets `:{commit_id}` only, a `*-beta` tag adds `:beta`, and `:devel` comes from the separate `build-devel` job in `docker.yml` (built from `Dockerfile.dev`).
 
-Docker target uses `docker buildx build --load` for the host platform only — no `--push`, no multi-arch; pushing and multi-arch publishing are CI/CD's responsibility, not the Makefile's. `PLATFORMS` (space-separated, all 8 OS/arch pairs: linux, darwin, windows, freebsd x amd64, arm64) drives the binary `build` target, not `docker`.
+Docker target uses `docker buildx build --load` for the local platform only — no `--push`, no multi-arch; pushing and multi-arch publishing are CI/CD's responsibility, not the Makefile's. `PLATFORMS` (space-separated, all 8 OS/arch pairs: linux, darwin, windows, freebsd x amd64, arm64) drives the binary `build` target, not `docker`.
 
 ## Minimum Go Version
 
@@ -448,10 +448,14 @@ go func() {
 
 ### bubbletea shortcut
 
-If using `github.com/charmbracelet/bubbletea`, pass `tea.WithAltScreen()` — it manages alt buffer and cursor automatically:
+Bubble Tea is imported as `charm.land/bubbletea/v2` (with `charm.land/bubbles/v2` and `charm.land/lipgloss/v2`). Set `AltScreen` on the view and it manages the alt buffer and cursor:
 
 ```go
-p := tea.NewProgram(model, tea.WithAltScreen())
+func (m model) View() tea.View {
+    v := tea.NewView(m.render())
+    v.AltScreen = true
+    return v
+}
 ```
 
 Do not manually call `enterTUI`/`leaveTUI` when using bubbletea — it handles setup and teardown internally.
