@@ -166,7 +166,7 @@ git diff --stat
 Runtime rules that apply to every merge (DOCKERSRC.md):
 
 - `ENV_ENTRYPOINT`, `ENV_HEALTHCHECK` (JSON arrays) and `ENV_STOPSIGNAL` in `.env.scripts` override the final stage; empty keeps the template default
-- `rootfs/usr/local/etc/docker/env/` is removed: move each setting into `functions/{name}.sh` as `export VAR="${VAR:-value}"`, then delete the directory; never create it. User overrides are read from `/config/env/*.sh`, and there are no generic env files
+- `/root/env.sh` and `rootfs/usr/local/etc/docker/env/` are removed: move each setting into `functions/{name}.sh` as `export VAR="${VAR:-value}"`, then delete the file or directory; never create either. User overrides are read from `/config/env/*.sh`, and there are no generic env files
 - Image-wide code and the `__entrypoint_local` hook go in `rootfs/usr/local/etc/docker/functions/*.sh`
 - A repo that must differ from DOCKERSRC.md records the difference in its own `SPEC.md`, which overrides it for that repo only
 
