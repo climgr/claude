@@ -163,6 +163,13 @@ git status --porcelain
 git diff --stat
 ```
 
+Runtime rules that apply to every merge (DOCKERSRC.md):
+
+- `ENV_ENTRYPOINT`, `ENV_HEALTHCHECK` (JSON arrays) and `ENV_STOPSIGNAL` in `.env.scripts` override the final stage; empty keeps the template default
+- `rootfs/usr/local/etc/docker/env/` is removed: move each setting into `functions/{name}.sh` as `export VAR="${VAR:-value}"`, then delete the directory; never create it. User overrides are read from `/config/env/*.sh`, and there are no generic env files
+- Image-wide code and the `__entrypoint_local` hook go in `rootfs/usr/local/etc/docker/functions/*.sh`
+- A repo that must differ from DOCKERSRC.md records the difference in its own `SPEC.md`, which overrides it for that repo only
+
 Review the diff line by line: confirm every project-specific value from Step 2 survived,
 confirm every `Dockerfile`/`Dockerfile.*` matches the current rules (no `VOLUME`, correct
 OCI label canon — DOCKERSRC.md PART 0), and confirm no file outside `rootfs/`,
@@ -194,7 +201,7 @@ principle as Steps 1-3. For each `*.sh` in `rootfs/usr/local/etc/docker/init.d/`
 `$TEMPLATE_DIR/scripts/other/start-service`. Everything present in the script but absent
 from the template is app-specific: `SERVICE_NAME=`, `EXEC_CMD_BIN=`, `EXEC_CMD_ARGS=`,
 directory variables, `SERVICE_USER`/`SERVICE_GROUP`, extra exports, env-file sourcing,
-custom code inside function bodies, and app-specific functions defined at the top.
+custom code inside function bodies, `*_local()` hook functions (the template ships no stubs, so re-add each one), and app-specific functions defined at the top.
 
 **2. Regenerate into the temp tree** (`$tmpdir` from Step 1, still present):
 
