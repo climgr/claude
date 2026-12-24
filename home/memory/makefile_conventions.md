@@ -7,7 +7,7 @@ type: user
 ## Core Rules
 
 - **`.PHONY` is mandatory** — declare every non-file target; prevents collision with files of the same name
-- **Never hardcode `PROJECTNAME` or `PROJECTORG`** — always infer from git remote
+- **Never hardcode `PROJECT_NAME` or `PROJECT_ORG`** — always infer from git remote
 - **`VERSION` for local builds only** — explicit `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git); never hardcode; CI never uses the Makefile or `release.txt`; see `~/.claude/memory/version_conventions.md`
 - **`@` prefix suppresses echo** — every recipe line that is not intentional debug output uses `@`
 - **`help` is always the first target** — `make` alone prints the help screen
@@ -20,13 +20,13 @@ type: user
 
 ```makefile
 # IDEA.md project variables first (the same source as {project_name}), then the git remote, then the directory path - NEVER hardcode
-PROJECTNAME := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-ifeq ($(PROJECTNAME),)
-PROJECTNAME := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
+PROJECT_NAME := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(PROJECT_NAME),)
+PROJECT_NAME := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
 endif
-PROJECTORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-ifeq ($(PROJECTORG),)
-PROJECTORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
+PROJECT_ORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(PROJECT_ORG),)
+PROJECT_ORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
 endif
 
 # Local builds only: VERSION env (user override, AI never sets it) > non-empty release.txt > devel rule (short commit id, "devel" outside git)
@@ -34,13 +34,13 @@ VERSION       ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < rele
 BUILD_EPOCH   := $(shell date -u +%s)
 BUILD_DATE    := $(shell date -u -d @$(BUILD_EPOCH) +"%Y-%m-%dT%H:%M:%SZ")
 COMMIT_ID     := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
-OFFICIAL_SITE := $(shell [ -f site.txt ] && cat site.txt || echo "$${OFFICIAL_SITE:-}")
+OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "$${OFFICIAL_SITE:-}")
 PLATFORMS     ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64
 ```
 
 - `BUILD_EPOCH` is captured ONCE; `BUILD_DATE` (RFC 3339 UTC) is derived from it, never captured independently
 - `PLATFORMS` is space-separated (consumed by shell for-loops) across 8 OS/arch pairs: linux, darwin, windows, freebsd x amd64, arm64
-- `OFFICIAL_SITE` comes from `site.txt` (single line, URL only), else the env var, else empty — unset means unset: never inferred, never an invented or `example.com` value
+- `OFFICIAL_SITE` comes from the first line of `site.txt` (URL only), else the env var, else empty — unset means unset: never inferred, never an invented or `example.com` value
 
 Use `:=` (immediate) for shell-computed values — evaluated once at parse time.
 Use `?=` for overridable variables — allows `make build VERSION=1.2.3-rc1` or `make docker PLATFORMS=linux/amd64`.
@@ -82,7 +82,7 @@ Declare all non-file targets together near the top of the Makefile (or immediate
 ```makefile
 .PHONY: help
 help: ## Show this help message
-	@printf '\n\033[1;37m  %s v%s\033[0m\n\n' "$(PROJECTNAME)" "$(VERSION)"
+	@printf '\n\033[1;37m  %s v%s\033[0m\n\n' "$(PROJECT_NAME)" "$(VERSION)"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-38s\033[0m- %s\n", $$1, $$2}'
 	@printf '\n'
@@ -138,7 +138,7 @@ DOCKER_TIMEOUT ?= 3600
 # --no-healthcheck: the toolchain image's service HEALTHCHECK must not poll a one-shot build container
 # timeout -k 30: a hung run is stopped after DOCKER_TIMEOUT seconds and the signal reaches the container
 LANG_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-    --name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+    --name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
     --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
     -v $(PWD):/app \
     -v $(CACHE_DIR):/root/.cache/{lang} \
@@ -172,7 +172,7 @@ LANG_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 
 Go **primary** uses **host bind-mounts** (`GO_CACHE`, `GO_BUILD`) — always `@mkdir -p $(GO_CACHE) $(GO_BUILD)` before the docker run; **fallback** uses the `go-state` named volume (Docker creates it automatically). Rust uses **named volumes** — Docker creates them automatically; no `mkdir -p` needed. Node and Python use **host dir mounts** — always `@mkdir -p` the host dir before the docker run.
 
-- Always `--rm --name $(PROJECTNAME)-XXXXXXXX` — never leave build containers running; the name enables targeted cleanup (`docker stop $(PROJECTNAME)-XXXXXXXX`); `XXXXXXXX` is exactly 8 random lowercase hex characters: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`. Never add `-it` to batch build/test targets (breaks CI — no TTY); `-it` only on explicit interactive-shell targets (e.g. `make shell`)
+- Always `--rm --name $(PROJECT_NAME)-XXXXXXXX` — never leave build containers running; the name enables targeted cleanup (`docker stop $(PROJECT_NAME)-XXXXXXXX`); `XXXXXXXX` is exactly 8 random lowercase hex characters: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`. Never add `-it` to batch build/test targets (breaks CI — no TTY); `-it` only on explicit interactive-shell targets (e.g. `make shell`)
 - Always `-w /app` — explicit working directory
 - Mount project root at `/app` as source; for Go/Rust also mount `$PROJECT_TMP_DIR` at the same path for build output and caches; other languages' output dirs (`dist/`) are subdirs of `/app`
 

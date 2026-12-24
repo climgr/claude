@@ -247,6 +247,8 @@ Badges appear at the top of the README, immediately after the H1 title and descr
 
 **Every badge MUST be a linked badge** — `[![alt](image_url)](link_url)` is the only valid form. A bare `![alt](image_url)` with no wrapping link is never acceptable for a badge. A badge that does not link anywhere is useless noise.
 
+**Docs URL (`{docs_url}`), first that applies:** Read the Docs when its URL answers, else GitHub Pages when its URL answers, else the repository's `docs/` on the default branch. The docs badge, footer link, systemd `Documentation=` line and image `documentation` label all follow this order (never the repository root); they are omitted only when none answers.
+
 **Each badge links to the resource it represents:**
 
 | Badge | Links to |

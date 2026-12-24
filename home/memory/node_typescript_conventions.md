@@ -32,13 +32,13 @@ Source always under `src/` — never at repo root. Entry point is `src/index.ts`
 
 ```makefile
 # IDEA.md project variables first (the same source as {project_name}), then the git remote, then the directory path - NEVER hardcode
-PROJECTNAME := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-ifeq ($(PROJECTNAME),)
-PROJECTNAME := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
+PROJECT_NAME := $(shell sed -n 's/^project_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(PROJECT_NAME),)
+PROJECT_NAME := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)$$|\1|; s|\.git$$||' || basename "$$(pwd)")
 endif
-PROJECTORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
-ifeq ($(PROJECTORG),)
-PROJECTORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
+PROJECT_ORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(PROJECT_ORG),)
+PROJECT_ORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
 endif
 
 VERSION    ?= $(shell cat release.txt 2>/dev/null || echo "devel")
@@ -53,7 +53,7 @@ DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 
 NODE_DOCKER := docker run --rm \
-	--name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) \
 	-v $(PWD):/build \
 	-v $(NPM_CACHE):/root/.npm \
@@ -82,7 +82,7 @@ DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 
 NODE_DOCKER := docker run --rm \
-	--name $(PROJECTNAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) \
 	-v $(PWD):/build \
 	-v $(NPM_CACHE):/root/.npm \
@@ -111,8 +111,8 @@ test:
 
 dev:
 	@mkdir -p $(NPM_CACHE)
-	@mkdir -p "$${TMPDIR:-$(HOME)/.local/tmp}/$(PROJECTORG)/$(PROJECTNAME)/runs" && \
-		BUILD_DIR=$$(mktemp -d "$${TMPDIR:-$(HOME)/.local/tmp}/$(PROJECTORG)/$(PROJECTNAME)/runs/$(PROJECTNAME)-XXXXXX") && \
+	@mkdir -p "$${TMPDIR:-$(HOME)/.local/tmp}/$(PROJECT_ORG)/$(PROJECT_NAME)/runs" && \
+		BUILD_DIR=$$(mktemp -d "$${TMPDIR:-$(HOME)/.local/tmp}/$(PROJECT_ORG)/$(PROJECT_NAME)/runs/$(PROJECT_NAME)-XXXXXX") && \
 		echo "Quick dev build..." && \
 		$(NODE_DOCKER) sh -c 'npm ci && npm run build' && \
 		cp -r dist "$$BUILD_DIR/" && \

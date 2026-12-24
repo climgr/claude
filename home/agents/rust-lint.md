@@ -43,7 +43,7 @@ Flag any missing field or wrong value.
 
 ### Cargo.toml — package fields
 
-- `edition` must be `"2021"`. Flag older editions.
+- `edition` must be `"2024"` or a newer stable edition. Flag older editions.
 - `Cargo.lock` must be committed (binary crate). Flag `.gitignore` entries that exclude `Cargo.lock`.
 - `license` must be `"MIT"` unless IDEA.md explicitly documents an exception. Flag GPL/AGPL/LGPL without an IDEA.md exception note.
 

@@ -169,7 +169,7 @@ Split into static (names, URLs) and dynamic (version, date, revision) — pass b
 --annotation "org.opencontainers.image.description=Containerized version of {project_name}"
 --annotation "org.opencontainers.image.url=https://github.com/{project_org}/{project_name}"
 --annotation "org.opencontainers.image.source=https://github.com/{project_org}/{project_name}"
---annotation "org.opencontainers.image.documentation=https://github.com/{project_org}/{project_name}"
+--annotation "org.opencontainers.image.documentation={docs_url}"
 --annotation "org.opencontainers.image.vcs-type=Git"
 --annotation "com.github.containers.toolbox=false"
 ```
@@ -198,7 +198,7 @@ Split into static (names, URLs) and dynamic (version, date, revision) — pass b
       org.opencontainers.image.description=Containerized version of ${{ github.event.repository.name }}
       org.opencontainers.image.url=${{ github.event.repository.html_url }}
       org.opencontainers.image.source=${{ github.event.repository.html_url }}
-      org.opencontainers.image.documentation=${{ github.event.repository.html_url }}
+      org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
       org.opencontainers.image.vcs-type=Git
       com.github.containers.toolbox=false
 

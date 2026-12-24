@@ -356,12 +356,13 @@ All models follow these rules:
 
 ### `src/models/auth.rs` — shared password + token helpers
 
+`Cargo.toml` needs `argon2 = { version = "0.5", features = ["std"] }`: that feature provides the `OsRng` used here and in the middleware.
+
 ```rust
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{rand_core::{OsRng, RngCore}, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2, Params, Version,
 };
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -1431,7 +1432,8 @@ pub fn require_scope(
 // new_csrf_token generates a fresh 32-byte random CSRF token, hex-encoded.
 fn new_csrf_token() -> String {
     let mut b = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    OsRng.fill_bytes(&mut b);
     hex::encode(b)
 }
 

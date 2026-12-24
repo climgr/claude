@@ -18,7 +18,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 
 ### Makefile — required variables and targets
 
-- `PROJECTNAME` and `PROJECTORG` must be inferred from `git remote get-url origin` — never hardcoded strings. Flag literal values.
+- `PROJECT_NAME` and `PROJECT_ORG` must be inferred from `git remote get-url origin` — never hardcoded strings. Flag literal values.
 - Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id, `devel` outside git). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` stripped).
 - `COMMIT_ID` is the canonical name for the short git hash — never `VCS_REF`. Flag `VCS_REF` usage.
 - LDFLAGS must include `-s -w` and `-trimpath` for the `release` and `docker` targets. Flag if either is missing. The `build` target (debug binaries) omits `-s -w`.
@@ -117,7 +117,7 @@ its exact wording matters:
 3. [BUILD] [NEW] {file} line {N}: raw `docker run ... go build` bypasses `make build` — use `make build` (Makefile target exists)
 4. [BUILDVCS] [PRE-EXISTING] Makefile line {N}: GO_DOCKER missing `-e GOFLAGS=-buildvcs=false`
 5. [BUILDVCS] [PRE-EXISTING] Makefile line {N}: `go build` missing `-buildvcs=false`
-6. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: PROJECTNAME hardcoded as "myapp" — must infer from git remote
+6. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: PROJECT_NAME hardcoded as "myapp" — must infer from git remote
 7. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: uses VCS_REF — rename to CommitID
 8. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: golang:1.23 pinned — use casjaysdev/go:latest
 9. [MKDIR] [PRE-EXISTING] Makefile line {N}: GO_DOCKER invoked without preceding `@mkdir -p $(GO_CACHE) $(GO_BUILD)`

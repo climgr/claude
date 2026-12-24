@@ -80,7 +80,7 @@ endif
 VERSION       ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || echo devel; fi)
 COMMIT_ID     := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 BUILD_EPOCH   := $(shell date -u +%s)
-OFFICIAL_SITE := $(shell [ -f site.txt ] && cat site.txt || echo "$${OFFICIAL_SITE:-}")
+OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "$${OFFICIAL_SITE:-}")
 PLATFORMS     ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64
 TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
 PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
@@ -239,15 +239,15 @@ Always optimize for size (`opt-level = "z"`), always strip, always LTO — for r
 [package]
 name        = "{project_name}"
 version     = "0.1.0"
-edition     = "2021"
-rust-version = "1.70"
+edition     = "2024"
+rust-version = "1.85"
 authors     = ["{project_org}"]
 license     = "MIT"
 description = "..."
 repository  = "https://github.com/{project_org}/{project_name}"
 ```
 
-- Edition is always `2021`
+- Edition is `2024`, the current stable edition (or a newer stable one)
 - `rust-version` (MSRV) is required; set to the oldest Rust release the code compiles against; CI must test against this version
 - `Cargo.lock` is always committed for binary crates; library crates should NOT commit `Cargo.lock` (allows consumers to use their own resolution)
 
@@ -372,7 +372,7 @@ Any Rust binary that is a TUI or acts as a TUI must use the alternate screen buf
 
 Add to `Cargo.toml`:
 ```toml
-crossterm = "0.28"
+crossterm = "0.29"
 ```
 
 ### Enter / leave functions

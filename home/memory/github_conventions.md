@@ -218,8 +218,8 @@ Registry URL is determined by the git provider. **Never hardcode** the registry 
 
 ```makefile
 # For GitHub-hosted projects:
-REGISTRY := ghcr.io/$(PROJECTORG)/$(PROJECTNAME)
-# For GitLab: REGISTRY := registry.gitlab.com/$(PROJECTORG)/$(PROJECTNAME)
+REGISTRY := ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
+# For GitLab: REGISTRY := registry.gitlab.com/$(PROJECT_ORG)/$(PROJECT_NAME)
 ```
 
 The Docker target uses `$(REGISTRY):{tag}` — never a hardcoded full image path.
