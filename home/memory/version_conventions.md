@@ -58,7 +58,7 @@ var (
 
 `BuildEpoch` (Unix seconds, UTC) is the only build-time ldflag for the build time; `BuildDate` is derived from it in `init()`.
 
-`--version` output: `{project_name} {Version} ({CommitID}) built {BuildDate}`
+`--version` output: the first line is always `{binary_name} {Version} ({CommitID})` so scripts can parse it, and the build metadata lines follow it. `{binary_name}` is the running binary's name (`{project_name}` unless the user renamed it); `--help` uses the same name.
 
 ### Rust
 

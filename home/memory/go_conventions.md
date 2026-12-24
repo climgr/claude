@@ -346,7 +346,7 @@ Both `--enable featurename` and `--enable=featurename` work — cobra/pflag hand
 
 ### Help output format
 
-**Applies everywhere help is shown** — `--help`, `help` (bare subcommand), and `subcommand help`. All produce identical output via the same function.
+**Applies everywhere help is shown** — `--help`, `help` (bare subcommand), and `subcommand help`. All produce identical output via the same function. Help and version output use the running binary name (`{project_name}` unless the user renamed it).
 
 Item left-aligned in a 38-character field, then `- `, then description ≤ 100 chars (140 max per line):
 
