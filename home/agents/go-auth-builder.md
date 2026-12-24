@@ -1023,6 +1023,8 @@ import (
     "crypto/sha256"
     "crypto/subtle"
     "encoding/hex"
+    "fmt"
+    "html"
     "net/http"
     "strings"
     "time"
@@ -1266,11 +1268,38 @@ func CSRFDouble(next http.Handler) http.Handler {
             submitted = r.FormValue("csrf_token")
         }
         if !ConstantTimeEqStr(submitted, cookie.Value) {
-            writeJSON(w, 403, `{"ok":false,"error":"CSRF_FAILED","message":"CSRF token validation failed"}`)
+            writeCSRFFailed(w, r)
             return
         }
         next.ServeHTTP(w, r)
     })
+}
+
+// CSRFErrorPage renders the 403 page a browser sees; the handler package replaces it at startup with the themed error page.
+var CSRFErrorPage = func(w http.ResponseWriter, r *http.Request) {
+    back := "/" + strings.TrimLeft(r.URL.Path, `/\`)
+    w.Header().Set("Content-Type", "text/html; charset=utf-8")
+    w.WriteHeader(http.StatusForbidden)
+    _, _ = fmt.Fprintf(w, "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>403</title></head>"+
+        "<body><p>CSRF token validation failed</p><p><a href=\"%s\">Back to the form</a></p></body></html>\n",
+        html.EscapeString(back))
+}
+
+// writeCSRFFailed answers 403 in the format the client asked for: JSON, plain text, or the HTML page.
+func writeCSRFFailed(w http.ResponseWriter, r *http.Request) {
+    accept := r.Header.Get("Accept")
+    agent := strings.ToLower(r.UserAgent())
+    tool := strings.HasPrefix(agent, "curl/") || strings.HasPrefix(agent, "wget/") || strings.HasPrefix(agent, "httpie/")
+    switch {
+    case strings.Contains(accept, "application/json"):
+        writeJSON(w, 403, `{"ok":false,"error":"CSRF_FAILED","message":"CSRF token validation failed"}`)
+    case !strings.Contains(accept, "text/html") && (strings.Contains(accept, "text/plain") || tool):
+        w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+        w.WriteHeader(http.StatusForbidden)
+        _, _ = w.Write([]byte("CSRF_FAILED: CSRF token validation failed\n"))
+    default:
+        CSRFErrorPage(w, r)
+    }
 }
 
 // ConstantTimeEqStr compares two strings in constant time, safe for empty input.
@@ -3480,6 +3509,8 @@ untouched when the project has none.
 Create under `{TEMPLATE_DIR}/auth/`. Discover the project's existing layout template name from Step 1 and extend it. If no layout exists, create a minimal standalone layout for the auth pages.
 
 All templates use Go's `html/template` package. All user-supplied values are `{{.Field}}` — never `template.HTML`. Wrap the frontend route group in `middleware.CSRFDouble` (Step 6) so every GET issues a `csrf_token` cookie and every POST/PUT/PATCH/DELETE verifies it; each page handler reads the token back out of the request context (`r.Context().Value(middleware.CtxCSRFToken)` — cast to `string`) and sets it as `.CSRFToken` on the template data before rendering. CSRF token is injected as `{{.CSRFToken}}` on every form.
+
+At startup the handler package replaces `middleware.CSRFErrorPage` with a function that writes status 403 and renders the project's themed error page (`error.tmpl` extending `public.tmpl`, or this project's equivalent layout) with the message `CSRF token validation failed` and a link back to the form. A CSRF failure is never JSON-only: browsers get that page, `Accept: application/json` gets the envelope, plain-text clients get the message line.
 
 ### User registration — `{TEMPLATE_DIR}/auth/register.html`
 

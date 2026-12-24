@@ -1206,12 +1206,54 @@ fn forbidden(message: &str) -> Response {
         .into_response()
 }
 
-fn csrf_failed() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        axum::Json(json!({"ok": false, "error": "CSRF_FAILED", "message": "CSRF token validation failed"})),
-    )
-        .into_response()
+#[derive(askama::Template)]
+#[template(path = "auth/csrf_error.html")]
+struct CsrfErrorTemplate {
+    back: String,
+}
+
+// CsrfClient keeps what csrf_failed needs after the request body is consumed.
+struct CsrfClient {
+    accept: String,
+    agent: String,
+    back: String,
+}
+
+impl CsrfClient {
+    fn of(req: &Request<Body>) -> Self {
+        let header = |name| {
+            req.headers()
+                .get(name)
+                .and_then(|v: &axum::http::HeaderValue| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
+        };
+        Self {
+            accept: header(axum::http::header::ACCEPT),
+            agent: header(axum::http::header::USER_AGENT).to_lowercase(),
+            back: format!("/{}", req.uri().path().trim_start_matches(['/', '\\'])),
+        }
+    }
+}
+
+// csrf_failed answers 403 in the format the client asked for: JSON, plain text, or the themed page.
+fn csrf_failed(client: CsrfClient) -> Response {
+    let tool = ["curl/", "wget/", "httpie/"].iter().any(|p| client.agent.starts_with(p));
+    if client.accept.contains("application/json") {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"ok": false, "error": "CSRF_FAILED", "message": "CSRF token validation failed"})),
+        )
+            .into_response();
+    }
+    let line = "CSRF_FAILED: CSRF token validation failed\n";
+    if !client.accept.contains("text/html") && (client.accept.contains("text/plain") || tool) {
+        return (StatusCode::FORBIDDEN, line).into_response();
+    }
+    match askama::Template::render(&CsrfErrorTemplate { back: client.back }) {
+        Ok(page) => (StatusCode::FORBIDDEN, axum::response::Html(page)).into_response(),
+        Err(_) => (StatusCode::FORBIDDEN, line).into_response(),
+    }
 }
 
 fn session_cookie(req: &Request<Body>, name: &str) -> Option<String> {
@@ -1408,6 +1450,7 @@ pub struct CsrfToken(pub String);
 // every page handler must set `csrf_token` from the request extension
 // `CsrfToken` when rendering the template.
 pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
+    let client = CsrfClient::of(&req);
     let existing = session_cookie(&req, "csrf_token");
     let token = existing.clone().unwrap_or_else(new_csrf_token);
     req.extensions_mut().insert(CsrfToken(token.clone()));
@@ -1439,7 +1482,7 @@ pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
         None => {
             let (parts, body) = req.into_parts();
             let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
-                return csrf_failed();
+                return csrf_failed(client);
             };
             let form_value = url::form_urlencoded::parse(&bytes)
                 .find(|(k, _)| k == "csrf_token")
@@ -1450,10 +1493,10 @@ pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
     };
 
     let Some(submitted) = submitted else {
-        return csrf_failed();
+        return csrf_failed(client);
     };
     if !crate::models::auth::constant_time_eq_str(&submitted, &token) {
-        return csrf_failed();
+        return csrf_failed(client);
     }
     next.run(req).await
 }
@@ -3755,6 +3798,23 @@ pub struct LoginTemplate {
     pub totp_required: bool,
     pub registration_open: bool,
 }
+```
+
+### CSRF failure — `{TEMPLATE_DIR}/auth/csrf_error.html`
+
+The themed 403 page `csrf_double` renders for browsers. `Accept: application/json` gets the envelope and plain-text clients get the message line instead.
+
+```html
+{% extends "layouts/public.html" %}
+{% block content %}
+<div class="auth-container">
+  <div class="auth-card">
+    <h1 class="auth-title">403</h1>
+    <div class="alert alert-error" role="alert">CSRF token validation failed</div>
+    <p class="auth-footer"><a href="{{ back }}">Back to the form</a></p>
+  </div>
+</div>
+{% endblock %}
 ```
 
 ### User registration — `{TEMPLATE_DIR}/auth/register.html`
