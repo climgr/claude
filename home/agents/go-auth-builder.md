@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS admins (
 );
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
-    -- crypto/rand 32-byte hex
+    -- SHA-256 hex of the session cookie value
     id          TEXT PRIMARY KEY,
     admin_id    INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
     ip          TEXT NOT NULL,
@@ -212,6 +212,7 @@ CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
 
 CREATE TABLE IF NOT EXISTS user_sessions (
+    -- SHA-256 hex of the session cookie value
     id          TEXT PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     ip          TEXT NOT NULL,
@@ -1105,6 +1106,23 @@ const (
     CtxCSRFToken   ctxKey = "csrf_token"
 )
 
+// AdminSessionIdle and UserSessionIdle are session.{admin,user}.idle_timeout in seconds; set them at startup.
+var (
+    AdminSessionIdle int64 = 86400
+    UserSessionIdle  int64 = 86400
+)
+
+// sessionHash is how a session is stored and looked up: the cookie value never reaches the database.
+func sessionHash(id string) string {
+    sum := sha256.Sum256([]byte(id))
+    return hex.EncodeToString(sum[:])
+}
+
+func sessionLive(expiresAt, lastSeen, idle int64) bool {
+    now := time.Now().Unix()
+    return now <= expiresAt && now-lastSeen <= idle
+}
+
 // RequireAdmin validates the admin_session cookie. Returns 401 if absent/expired.
 func RequireAdmin(db AuthDB) func(http.Handler) http.Handler {
     return func(next http.Handler) http.Handler {
@@ -1114,12 +1132,16 @@ func RequireAdmin(db AuthDB) func(http.Handler) http.Handler {
                 writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Authentication required"}`)
                 return
             }
-            adminID, expiresAt, err := db.GetAdminSession(r.Context(), id)
-            if err != nil || time.Now().Unix() > expiresAt {
+            key := sessionHash(id)
+            adminID, expiresAt, lastSeen, err := db.GetAdminSession(r.Context(), key)
+            if err != nil || !sessionLive(expiresAt, lastSeen, AdminSessionIdle) {
                 writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Session expired"}`)
                 return
             }
-            go db.TouchAdminSession(context.Background(), id) //nolint:errcheck
+            // HEAD and OPTIONS never extend a session.
+            if r.Method != http.MethodHead && r.Method != http.MethodOptions {
+                go db.TouchAdminSession(context.Background(), key) //nolint:errcheck
+            }
             next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), CtxAdminID, adminID)))
         })
     }
@@ -1134,12 +1156,16 @@ func RequireUser(db AuthDB) func(http.Handler) http.Handler {
                 writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Authentication required"}`)
                 return
             }
-            userID, expiresAt, err := db.GetUserSession(r.Context(), id)
-            if err != nil || time.Now().Unix() > expiresAt {
+            key := sessionHash(id)
+            userID, expiresAt, lastSeen, err := db.GetUserSession(r.Context(), key)
+            if err != nil || !sessionLive(expiresAt, lastSeen, UserSessionIdle) {
                 writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Session expired"}`)
                 return
             }
-            go db.TouchUserSession(context.Background(), id) //nolint:errcheck
+            // HEAD and OPTIONS never extend a session.
+            if r.Method != http.MethodHead && r.Method != http.MethodOptions {
+                go db.TouchUserSession(context.Background(), key) //nolint:errcheck
+            }
             next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), CtxUserID, userID)))
         })
     }
@@ -1150,8 +1176,8 @@ func LoadUser(db AuthDB) func(http.Handler) http.Handler {
     return func(next http.Handler) http.Handler {
         return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
             if id := sessionCookie(r, "user_session"); id != "" {
-                if userID, expiresAt, err := db.GetUserSession(r.Context(), id); err == nil &&
-                    time.Now().Unix() <= expiresAt {
+                if userID, expiresAt, lastSeen, err := db.GetUserSession(r.Context(), sessionHash(id)); err == nil &&
+                    sessionLive(expiresAt, lastSeen, UserSessionIdle) {
                     r = r.WithContext(context.WithValue(r.Context(), CtxUserID, userID))
                 }
             }
@@ -1382,9 +1408,9 @@ func writeJSON(w http.ResponseWriter, status int, body string) {
 // AuthDB is the interface the auth middleware requires.
 // The project's db package must implement it.
 type AuthDB interface {
-    GetAdminSession(ctx context.Context, id string) (adminID int64, expiresAt int64, err error)
+    GetAdminSession(ctx context.Context, idHash string) (adminID int64, expiresAt int64, lastSeen int64, err error)
     TouchAdminSession(ctx context.Context, id string) error
-    GetUserSession(ctx context.Context, id string) (userID int64, expiresAt int64, err error)
+    GetUserSession(ctx context.Context, idHash string) (userID int64, expiresAt int64, lastSeen int64, err error)
     TouchUserSession(ctx context.Context, id string) error
     // GetToken looks a token up by SHA-256 hash; scope is "global", "read-write" or "read".
     GetToken(ctx context.Context, hash string) (ownerType string, ownerID int64, tokenID int64, scope string, expiresAt *int64, err error)
@@ -1645,8 +1671,10 @@ const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA
 
 // Config fallbacks, applied when the YAML left a value at zero (Step 12).
 const (
-    defaultAdminSessionTimeout = 86400
-    defaultUserSessionTimeout  = 2592000
+    // session.admin.max_age: 30 days
+    defaultAdminSessionTimeout = 2592000
+    // session.user.max_age: 7 days
+    defaultUserSessionTimeout  = 604800
     defaultInviteExpiry        = 604800
     passwordResetTTL           = 3600
     emailVerificationTTL       = 86400
@@ -2004,7 +2032,7 @@ func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *mode
     now := time.Now().Unix()
     ttl := orDefault(h.Auth.Admin.SessionTimeout, defaultAdminSessionTimeout)
     session := &model.AdminSession{
-        ID:        sid,
+        ID:        model.HashToken(sid),
         AdminID:   admin.ID,
         IP:        clientIP(r),
         UserAgent: r.UserAgent(),
@@ -2065,13 +2093,13 @@ func safeRedirect(target, fallback string) string {
 // The admin cookie path is "/server", so it reaches this route.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
     if c, err := r.Cookie("admin_session"); err == nil && c.Value != "" {
-        if err := h.DB.DeleteAdminSession(r.Context(), c.Value); err != nil {
+        if err := h.DB.DeleteAdminSession(r.Context(), model.HashToken(c.Value)); err != nil {
             writeInternal(w)
             return
         }
     }
     if c, err := r.Cookie("user_session"); err == nil && c.Value != "" {
-        if err := h.DB.DeleteUserSession(r.Context(), c.Value); err != nil {
+        if err := h.DB.DeleteUserSession(r.Context(), model.HashToken(c.Value)); err != nil {
             writeInternal(w)
             return
         }
@@ -2285,7 +2313,7 @@ func (h *Handler) startUserSession(w http.ResponseWriter, r *http.Request, userI
     now := time.Now().Unix()
     ttl := orDefault(h.Auth.Users.SessionTimeout, defaultUserSessionTimeout)
     if err := h.DB.CreateUserSession(r.Context(), &model.UserSession{
-        ID:        sid,
+        ID:        model.HashToken(sid),
         UserID:    userID,
         IP:        clientIP(r),
         UserAgent: r.UserAgent(),
@@ -4057,9 +4085,9 @@ type AuthConfig struct {
 }
 
 type AdminAuthConfig struct {
-    // default: 86400 (24h)
+    // default: 2592000 (30d)
     SessionTimeout     int  `yaml:"session_timeout"`
-    // default: 3600 (1h idle)
+    // default: 86400 (24h idle)
     SessionIdleTimeout int  `yaml:"session_idle_timeout"`
     // default: false
     RequireTOTP        bool `yaml:"require_totp"`
@@ -4071,7 +4099,7 @@ type UsersAuthConfig struct {
     Registration              RegistrationConfig `yaml:"registration"`
     // default: true
     RequireEmailVerification bool `yaml:"require_email_verification"`
-    // default: 2592000 (30d)
+    // default: 604800 (7d)
     SessionTimeout           int  `yaml:"session_timeout"`
     // default: 86400 (24h)
     SessionIdleTimeout       int  `yaml:"session_idle_timeout"`
@@ -4100,8 +4128,8 @@ type TokensAuthConfig struct {
 server:
   admin_path: administration
   admin:
-    session_timeout: 86400
-    session_idle_timeout: 3600
+    session_timeout: 2592000
+    session_idle_timeout: 86400
     require_totp: false
     max_sessions: 5
   users:
@@ -4109,7 +4137,7 @@ server:
       # open | private
       mode: open
     require_email_verification: true
-    session_timeout: 2592000
+    session_timeout: 604800
     session_idle_timeout: 86400
     max_sessions_per_user: 10
     invite_expiry: 604800
@@ -5284,6 +5312,39 @@ func TestClientIPTrust(t *testing.T) {
     r.Header.Set("X-Forwarded-For", "192.0.2.66, 198.51.100.1, 10.0.0.3")
     if got := ClientIP(r); got != "198.51.100.1" {
         t.Fatalf("trusted peer: ClientIP = %q", got)
+    }
+}
+
+// stubSessionDB answers only the session calls; the embedded AuthDB is never reached.
+type stubSessionDB struct {
+    AuthDB
+    wantKey  string
+    lastSeen int64
+}
+
+func (s stubSessionDB) GetAdminSession(_ context.Context, key string) (int64, int64, int64, error) {
+    if key != s.wantKey {
+        return 0, 0, 0, context.Canceled
+    }
+    return 1, time.Now().Unix() + 3600, s.lastSeen, nil
+}
+
+func (s stubSessionDB) TouchAdminSession(context.Context, string) error { return nil }
+
+// TestSessionLookupByHashAndIdle covers hashed lookup and the idle timeout.
+func TestSessionLookupByHashAndIdle(t *testing.T) {
+    ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
+    for _, tc := range []struct {
+        lastSeen int64
+        want     int
+    }{{time.Now().Unix(), http.StatusOK}, {time.Now().Unix() - AdminSessionIdle - 1, http.StatusUnauthorized}} {
+        r := httptest.NewRequest("GET", "/", nil)
+        r.AddCookie(&http.Cookie{Name: "admin_session", Value: "raw"})
+        w := httptest.NewRecorder()
+        RequireAdmin(stubSessionDB{wantKey: sessionHash("raw"), lastSeen: tc.lastSeen})(ok).ServeHTTP(w, r)
+        if w.Code != tc.want {
+            t.Fatalf("status = %d, want %d", w.Code, tc.want)
+        }
     }
 }
 ```
