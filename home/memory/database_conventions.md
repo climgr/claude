@@ -166,7 +166,7 @@ return tx.Commit()
 
 - Default database path: `{db_dir}/server.db` and `{db_dir}/users.db` (see `{project_dir}/IDEA.md` for platform-specific `{db_dir}`)
 - Concurrency, WAL, busy timeout, handles: see "SQLite Concurrency Contract" below
-- Always open with `?_foreign_keys=on` to enforce FK constraints
+- Always enforce FK constraints on every connection through the DSN (Go `modernc.org/sqlite`: `_pragma=foreign_keys(1)`; `?_foreign_keys=on` is silently ignored by that driver)
 - Use `VACUUM` sparingly — only on user request or scheduled maintenance, never inline
 - Backups: `sqlite3 src.db ".backup dst.db"` or the `VACUUM INTO` statement — never `cp` an open database file
 

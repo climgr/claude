@@ -101,7 +101,7 @@ Writing any of these requires explicit user confirmation first, regardless of di
 
 | Path | Purpose |
 |------|---------|
-| `etc/logrotate.d/{project_name}` | logrotate config |
+| `etc/logrotate.d/{project_name}` | logrotate config (only without built-in rotation) |
 | `etc/systemd/system/{project_name}.service` | systemd unit (Incus/VM builds only) |
 | `etc/cron.d/{project_name}` | cron job (if needed) |
 | `usr/local/bin/entrypoint.sh` | Required — container startup script |

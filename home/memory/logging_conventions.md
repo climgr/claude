@@ -175,23 +175,13 @@ When the container runtime is Kubernetes or a cloud log aggregator (CloudWatch, 
 
 ## Log Rotation
 
-System services must ship a `logrotate` config at `docker/rootfs/etc/logrotate.d/{project_name}`:
+Services rotate their own logs; no external `logrotate` is needed (go/rust shape templates):
 
-```
-/var/log/{project_org}/{project_name}/*.log {
-    daily
-    rotate 14
-    compress
-    delaycompress
-    missingok
-    notifempty
-    sharedscripts
-    postrotate
-        systemctl kill -s HUP {project_name}.service 2>/dev/null || \
-        kill -HUP "$(cat /var/run/{project_name}.pid 2>/dev/null)" 2>/dev/null || true
-    endscript
-}
-```
+- `log.rotate` (default `weekly,50MB`): `never`, `daily`, `weekly`, `monthly`, `yearly`, a size such as `50MB`, or a combination; `log.{name}.rotate` overrides it per log
+- `log.keep` (default `none`): `none` deletes each file right after rotation, `N` keeps N files, `Nd`/`Nw`/`Nm` keep by age, `forever` never deletes
+- The access log defaults to `monthly`, the audit log to `daily`; audit retention follows `log.audit.keep`
+
+Ship a `logrotate` config at `docker/rootfs/etc/logrotate.d/{project_name}` only for a service that has no built-in rotation.
 
 ## Implementation Notes
 
