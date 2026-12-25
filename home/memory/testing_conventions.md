@@ -313,8 +313,8 @@ Coverage is measured on unit tests only (`*_test.go` / `#[cfg(test)]`). Integrat
 
 ## Test Data
 
-- **No test data at repo root** — use `os.TempDir()` / `t.TempDir()` (auto-cleaned by Go)
-- **Fixtures**: small static files go in `tests/testdata/` — never in `src/`
+- **No runtime test data in the project tree** — `t.TempDir()` or a run directory under `$PROJECT_TMP_DIR/runs/`; never a bare `os.TempDir()`
+- **Fixtures**: small static files live only in a `testdata/` directory, with obviously fake values
 - **Generated data**: create in temp dirs; never commit generated test artifacts
 - **Database state**: create fresh schema per test run; never share state between tests
 - **Secrets in tests**: use obviously fake values (`test-api-key-xxxxx`, not real-looking strings)
