@@ -244,7 +244,7 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     email       TEXT NOT NULL,
     token_hash  TEXT UNIQUE NOT NULL,
     created_at  INTEGER NOT NULL,
-    -- 24 hour TTL
+    -- 48 hour TTL
     expires_at  INTEGER NOT NULL,
     used        INTEGER NOT NULL DEFAULT 0
 );
@@ -307,7 +307,7 @@ CREATE TABLE IF NOT EXISTS org_invites (
     invited_by  INTEGER NOT NULL REFERENCES users(id),
     token_hash  TEXT UNIQUE NOT NULL,
     created_at  INTEGER NOT NULL,
-    -- 72 hour TTL
+    -- 7 day TTL
     expires_at  INTEGER NOT NULL,
     accepted    INTEGER NOT NULL DEFAULT 0
 );
@@ -1750,7 +1750,8 @@ const (
     defaultUserSessionTimeout  = 604800
     defaultInviteExpiry        = 604800
     passwordResetTTL           = 3600
-    emailVerificationTTL       = 86400
+    // user.registration.email_verify_ttl: 48 hours
+    emailVerificationTTL       = 172800
 )
 
 type okEnvelope struct {
@@ -1939,6 +1940,8 @@ type Store interface {
     SetUserEmailVerified(ctx context.Context, userID int64) error
     CreateUserSession(ctx context.Context, s *model.UserSession) error
     DeleteUserSession(ctx context.Context, id string) error
+    // DeleteUserSessions removes every session of one user.
+    DeleteUserSessions(ctx context.Context, userID int64) error
     CreatePasswordReset(ctx context.Context, p *model.PasswordReset) error
     GetPasswordResetByTokenHash(ctx context.Context, hash string) (*model.PasswordReset, error)
     MarkPasswordResetUsed(ctx context.Context, id string) error
@@ -2892,6 +2895,11 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
         writeInternal(w)
         return
     }
+    // A reset ends every existing session of the account.
+    if err := h.DB.DeleteUserSessions(r.Context(), reset.UserID); err != nil {
+        writeInternal(w)
+        return
+    }
     writeOK(w, http.StatusOK, nil)
 }
 
@@ -3168,7 +3176,7 @@ import (
     "{MODULE}/src/model"
 )
 
-const orgInviteTTL = 72 * 3600
+const orgInviteTTL = 7 * 24 * 3600
 
 // orgContext loads the org named in the path plus the caller's membership.
 func (h *Handler) orgContext(w http.ResponseWriter, r *http.Request) (*model.Org, *model.OrgMember, bool) {
@@ -4402,6 +4410,8 @@ func (s *stubStore) GetUserByEmail(ctx context.Context, email string) (*model.Us
 func (s *stubStore) CreateUser(ctx context.Context, u *model.User) (int64, error) {
     return s.createUser(ctx, u)
 }
+
+func (s *stubStore) DeleteUserSessions(context.Context, int64) error { return nil }
 
 func (s *stubStore) CreateUserSession(ctx context.Context, sess *model.UserSession) error {
     if s.createUserSess == nil {

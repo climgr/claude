@@ -3,7 +3,7 @@
 - [ ] Audit home/agents/go-auth-builder.md against the go templates
   - [ ] tokens: issue the 24h login-* token on API login, admin "profile" token
   - [ ] login response shape, login budget per identifier, floor on org invite accept
-  - [ ] TOTP, recovery keys, passkeys, password reset and verification flows
+  - [ ] TOTP store and partial sessions (template keeps TOTP outside admins/users), passkeys
   - [ ] routes, error codes, pagination shape, admin and org user management
   - [ ] orgs, custom domains, notification email, profile visibility
 - [ ] Audit home/agents/rust-auth-builder.md against the rust templates

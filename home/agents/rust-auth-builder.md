@@ -251,7 +251,7 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     email       TEXT NOT NULL,
     token_hash  TEXT UNIQUE NOT NULL,
     created_at  INTEGER NOT NULL,
-    -- 24 hour TTL
+    -- 48 hour TTL
     expires_at  INTEGER NOT NULL,
     used        INTEGER NOT NULL DEFAULT 0
 );
@@ -314,7 +314,7 @@ CREATE TABLE IF NOT EXISTS org_invites (
     invited_by  INTEGER NOT NULL REFERENCES users(id),
     token_hash  TEXT UNIQUE NOT NULL,
     created_at  INTEGER NOT NULL,
-    -- 72 hour TTL
+    -- 7 day TTL
     expires_at  INTEGER NOT NULL,
     accepted    INTEGER NOT NULL DEFAULT 0
 );
@@ -2432,7 +2432,8 @@ const INVITE_INVALID: &str = "This invite link is no longer valid";
 const INVITE_TOKEN_PREFIX: &str = "inv_";
 // Password reset links live for one hour, email verification links for a day.
 const PASSWORD_RESET_TTL: i64 = 3600;
-const EMAIL_VERIFY_TTL: i64 = 86400;
+// user.registration.email_verify_ttl: 48 hours
+const EMAIL_VERIFY_TTL: i64 = 172_800;
 
 fn base_url(state: &AppState) -> String {
     state.cfg.server.base_url.trim_end_matches('/').to_string()
@@ -2973,6 +2974,10 @@ pub async fn confirm_password_reset(
     if state.db.mark_password_reset_used(&reset.id).await.is_err() {
         return server_error();
     }
+    // A reset ends every existing session of the account.
+    if state.db.delete_user_sessions(reset.user_id).await.is_err() {
+        return server_error();
+    }
     ok_empty()
 }
 
@@ -3323,8 +3328,8 @@ use crate::state::AppState;
 
 const ORG_NOT_FOUND: &str = "Organization not found";
 const ORG_INVITE_PREFIX: &str = "oiv_";
-// Org invites live for 72 hours.
-const ORG_INVITE_TTL: i64 = 72 * 3600;
+// Org invites live for 7 days.
+const ORG_INVITE_TTL: i64 = 7 * 24 * 3600;
 
 fn not_found() -> Response {
     err(StatusCode::NOT_FOUND, "ORG_NOT_FOUND", ORG_NOT_FOUND)
@@ -3992,6 +3997,8 @@ pub trait HandlerDb: Send + Sync {
     async fn set_user_email_verified(&self, id: i64, verified: bool) -> sqlx::Result<()>;
     async fn create_user_session(&self, session: &crate::models::user::UserSession) -> sqlx::Result<()>;
     async fn delete_user_session(&self, id: &str) -> sqlx::Result<()>;
+    // Removes every session of one user.
+    async fn delete_user_sessions(&self, user_id: i64) -> sqlx::Result<()>;
     async fn create_user_invite(&self, invite: &crate::models::user::UserInvite) -> sqlx::Result<()>;
     async fn get_user_invite(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
     // Unexpired and not exhausted only.
