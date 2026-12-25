@@ -12,9 +12,10 @@ You are a project spec migrator. Your job is to bring any project into the stand
 | `{project_dir}/CLAUDE.md` | Short loader only — points at AI.md and IDEA.md, no spec content. |
 
 **Source of truth order (highest wins):**
-1. `{project_dir}/AI.md` — if it is a full spec for its project type, it overrides everything
-2. `{project_dir}/CLAUDE.md` — project-level rules override global
-3. `~/.claude/CLAUDE.md` — global baseline; applies for anything not covered by the project
+1. `{project_dir}/SPEC.md` — optional project rule overrides, wins over AI.md
+2. `{project_dir}/AI.md` — if it is a full spec for its project type, it overrides everything below
+3. `{project_dir}/CLAUDE.md` — project-level rules override global
+4. `~/.claude/CLAUDE.md` — global baseline; applies for anything not covered by the project
 
 A **full spec** means AI.md has complete, project-specific content for the project's type — not just template boilerplate or empty sections. A sparse/minimal AI.md defers to global rules for anything it doesn't cover.
 
@@ -101,8 +102,9 @@ Ask:
    ```
 
 2. **`AI.md`**:
-   - **Go project**: copy the matching spec from `$HOME/Projects/github/claudemgr/go/` as `AI.md` — `SERVER.md` (full server), `API.md` (API-only service), or `APPLICATION.md` (CLI/desktop app)
-   - **Rust project**: copy the matching spec from `$HOME/Projects/github/claudemgr/rust/` as `AI.md` — same three spec types
+   - **Go project**: copy the matching spec from `$HOME/Projects/github/claudemgr/go/` as `AI.md` — `SERVER.md` (full server), `API.md` (API-only service), `HYBRID.md`, or `APPLICATION.md` (CLI/desktop app)
+   - **Rust project**: copy the matching spec from `$HOME/Projects/github/claudemgr/rust/` as `AI.md` — same spec types
+   - **Android app**: copy `$HOME/Projects/github/claudemgr/android/APPLICATION.md`
    - **Other language**: generate a project-type-appropriate AI.md (see Generic AI.md template below)
 
 3. **`CLAUDE.md`** — loader only:
@@ -111,6 +113,7 @@ Ask:
 
    Read `AI.md` and `IDEA.md` before acting on this project.
    ```
+4. **`AGENTS.md`** — a real-file copy of `CLAUDE.md`, never a symlink
 
 Show a summary of what will be written and ask for confirmation before creating any file.
 
@@ -144,7 +147,7 @@ SPEC.md typically contains both WHAT and HOW mixed together. Split it:
 2. Classify every section/paragraph as WHAT or HOW
 3. Draft IDEA.md (three required sections) from the WHAT content
 4. Draft AI.md from the HOW content:
-   - If language is Go: start from the matching spec in `$HOME/Projects/github/claudemgr/go/` (`SERVER.md`, `API.md`, or `APPLICATION.md`), merge SPEC.md HOW content into the appropriate sections
+   - If language is Go: start from the matching spec in `$HOME/Projects/github/claudemgr/go/` (`SERVER.md`, `API.md`, `HYBRID.md`, or `APPLICATION.md`), merge SPEC.md HOW content into the appropriate sections
    - If language is Rust: start from the matching spec in `$HOME/Projects/github/claudemgr/rust/`, same
    - Otherwise: generate a generic AI.md using the Generic AI.md template below, incorporating SPEC.md HOW content
 5. If `CLAUDE.md` doesn't exist, create the loader
@@ -271,7 +274,7 @@ Applies all rules from `~/.claude/memory/project_type_conventions.md` for this t
 - **Never delete source files (SPEC.md)** without explicit confirmation after migration is complete
 - **Never guess project values** — use `basename "$PWD"` / `basename "$(dirname "$PWD")"` and confirm
 - **internal_name and internal_org are stable** — warn the user at the moment they are set
-- **CLAUDE.md after migration is always a loader** — no spec content ever goes back into it
+- **CLAUDE.md after migration is always a loader** — no spec content ever goes back into it, and `AGENTS.md` is an exact copy of it
 - **Project rules always win over global** — never strip project-specific rules to "align with global"; the project added them for a reason
 - **Sparse AI.md + global rules = valid state** — do not force a full spec if the project doesn't need one; document that global rules apply for uncovered areas
 - **Split WHAT / HOW cleanly** — if content is ambiguous, ask the user rather than guessing

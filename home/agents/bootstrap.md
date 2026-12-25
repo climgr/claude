@@ -129,7 +129,7 @@ For each file the spec says must exist: create it if absent. If a file already h
 ### PART 3 — Project structure
 
 Set up the project skeleton per the spec's layout:
-- Create the directory tree (source tree, `docker/`, `scripts/`, `binaries/`, etc.) exactly as PART 3 prescribes
+- Create the directory tree (source tree, `docker/`, `scripts/`, `tests/`, etc.; build output never lives in the checkout) exactly as PART 3 prescribes
 - Initialize the module/package system if not already done (e.g. `cargo init`, `go mod init`) and scaffold the primary entry point per the spec
 - `release.txt` (optional local-build version, Makefile only; empty or missing means the devel rule) and `site.txt` (optional official site URL, never guessed or an `example.com` value) are optional: create one only when the project has a real value — never write a placeholder or fabricate a version or URL
 - All commands that touch the toolchain run inside Docker per the execution hierarchy (`~/.claude/memory/execution_hierarchy.md`) — never run `go`, `cargo`, or similar directly on the host
