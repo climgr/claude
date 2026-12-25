@@ -132,6 +132,10 @@ CREATE TABLE IF NOT EXISTS admins (
     email           TEXT UNIQUE NOT NULL,
     -- argon2id encoded string
     password_hash   TEXT NOT NULL,
+    -- 'superadmin' is the primary admin (created at setup)
+    role            TEXT NOT NULL DEFAULT 'admin',
+    -- 0 = disabled: no login, sessions and tokens revoked
+    enabled         INTEGER NOT NULL DEFAULT 1,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
     last_login      INTEGER,
@@ -150,6 +154,18 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_id ON admin_sessions(admin_id);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires  ON admin_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS admin_invites (
+    id          TEXT PRIMARY KEY,
+    -- SHA-256 hex of the raw token
+    token_hash  TEXT NOT NULL UNIQUE,
+    created_by  INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    -- 0 = unlimited
+    max_uses    INTEGER NOT NULL DEFAULT 1,
+    used_count  INTEGER NOT NULL DEFAULT 0
+);
 
 -- Two-factor state lives outside admins/users; user_type is 'admin' or 'user'
 CREATE TABLE IF NOT EXISTS totp_secrets (
@@ -253,7 +269,9 @@ CREATE TABLE IF NOT EXISTS users (
     last_login          INTEGER,
     last_login_ip       TEXT,
     suspended           INTEGER NOT NULL DEFAULT 0,
-    suspension_reason   TEXT
+    suspension_reason   TEXT,
+    -- set by a soft delete; the daily cleanup purges the account after this time
+    purge_after         INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
@@ -852,11 +870,33 @@ import (
     "golang.org/x/text/unicode/norm"
 )
 
+// RoleSuperadmin marks the primary admin.
+const RoleSuperadmin = "superadmin"
+
+// AdminInvite maps `admin_invites`.
+type AdminInvite struct {
+    ID        string `db:"id"`
+    TokenHash string `db:"token_hash"`
+    CreatedBy int64  `db:"created_by"`
+    CreatedAt int64  `db:"created_at"`
+    ExpiresAt int64  `db:"expires_at"`
+    MaxUses   int    `db:"max_uses"`
+    UsedCount int    `db:"used_count"`
+}
+
+// Usable reports whether the invite can still be accepted at now.
+func (i *AdminInvite) Usable(now int64) bool {
+    return now <= i.ExpiresAt && (i.MaxUses == 0 || i.UsedCount < i.MaxUses)
+}
+
 type Admin struct {
     ID           int64  `db:"id"`
     Username     string `db:"username"`
     Email        string `db:"email"`
     PasswordHash string `db:"password_hash"`
+    Role         string `db:"role"`
+    // The store maps `enabled = 0` to Disabled.
+    Disabled     bool   `db:"-"`
     CreatedAt    int64  `db:"created_at"`
     UpdatedAt    int64  `db:"updated_at"`
     LastLogin    *int64 `db:"last_login"`
@@ -1011,6 +1051,7 @@ type User struct {
     LastLoginIP      string `db:"last_login_ip"`
     Suspended        bool   `db:"suspended"`
     SuspensionReason string `db:"suspension_reason"`
+    PurgeAfter       *int64 `db:"purge_after"`
 }
 
 type UserSession struct {
@@ -2307,6 +2348,32 @@ type Store interface {
     // ConsumePartialSession is the single-use UPDATE; false when no row was affected.
     ConsumePartialSession(ctx context.Context, tokenHash string, now int64) (bool, error)
 
+    // Admin management
+    CountAdmins(ctx context.Context) (total, enabled int, err error)
+    CreateAdmin(ctx context.Context, a *model.Admin) (int64, error)
+    DeleteAdmin(ctx context.Context, id int64) error
+    SetAdminEnabled(ctx context.Context, id int64, enabled bool) error
+    // DeleteAdminSessions ends every session of the admin and returns how many.
+    DeleteAdminSessions(ctx context.Context, adminID int64) (int, error)
+    DeleteTokensByOwner(ctx context.Context, ownerType string, ownerID int64) error
+    CreateAdminInvite(ctx context.Context, i *model.AdminInvite) error
+    ListAdminInvites(ctx context.Context, createdBy int64) ([]model.AdminInvite, error)
+    GetAdminInviteByTokenHash(ctx context.Context, hash string) (*model.AdminInvite, error)
+    // UseAdminInvite counts one use atomically; false when the invite is no longer usable.
+    UseAdminInvite(ctx context.Context, id string, now int64) (bool, error)
+    // DeleteAdminInvite removes the caller's own invite; false when there is none.
+    DeleteAdminInvite(ctx context.Context, id string, createdBy int64) (bool, error)
+
+    // User moderation
+    ListUsers(ctx context.Context) ([]model.User, error)
+    SetUserSuspended(ctx context.Context, id int64, suspended bool, reason string) error
+    SoftDeleteUser(ctx context.Context, id, purgeAfter int64) error
+    // RevokeUserSessions ends every session of the user and returns how many.
+    RevokeUserSessions(ctx context.Context, userID int64) (int, error)
+    ListUserInvites(ctx context.Context) ([]model.UserInvite, error)
+    GetUserInviteByID(ctx context.Context, id string) (*model.UserInvite, error)
+    DeleteUserInvite(ctx context.Context, id string) error
+
     // Feature 2 — API tokens
     ListTokens(ctx context.Context, ownerType string, ownerID int64) ([]model.Token, error)
     CreateToken(ctx context.Context, t *model.Token) (int64, error)
@@ -2505,7 +2572,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     userOK := model.CheckPassword(userHash, req.Password)
 
     switch {
-    case admin != nil && admin.PasswordHash != "" && adminOK:
+    case admin != nil && !admin.Disabled && admin.PasswordHash != "" && adminOK:
         h.loginAdmin(w, r, admin)
     case user != nil && user.PasswordHash != "" && userOK:
         h.loginUser(w, r, user)
@@ -2576,7 +2643,7 @@ func (h *Handler) finishAdminLogin(w http.ResponseWriter, r *http.Request, admin
 // loginUser handles a password that matched a user account.
 func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.User) {
     // A suspended account answers exactly like a wrong password.
-    if user.Suspended {
+    if user.Suspended || user.PurgeAfter != nil {
         writeInvalidCredentials(w)
         return
     }
@@ -3340,8 +3407,8 @@ Browser routes live under `/server/auth/*`; each has an API mirror under
 `/api/{api_version}/server/auth/*`. Login and logout are the shared handlers in the
 admin section above (`Login`, `Logout`) — there is no user-specific login route.
 Routes: `GET|POST /server/auth/register` and `POST /api/{api_version}/server/auth/register` (`server.auth.register`, 5 / 3600s) ·
-`POST /server/{admin_path}/users/invite` (`auth.invite_create`, 20 / 3600s, RequireAdmin) ·
-`POST /server/{admin_path}/users/create` (RequireAdmin) ·
+`POST /server/{admin_path}/users/invites` (`auth.invite_create`, 20 / 3600s, RequireAdmin) ·
+`POST /server/{admin_path}/users` (RequireAdmin) · the management routes of `management_handler.go` ·
 `GET|POST /server/auth/invite/user/{token}` and `/server/auth/activate/{token}` with their API mirrors (`server.auth.invite.user`, 10 / 3600s; GET is `UserInviteInfo`, POST `UserAcceptInvite`) ·
 `GET|PATCH /api/{api_version}/users` (RequireUser; SERVER.md "Users": current user's profile) ·
 `POST /api/{api_version}/users/security/password` (RequireUser, `auth.password_change`, 3 / 3600s) ·
@@ -3360,6 +3427,7 @@ and already-used tokens alike.
 package handler
 
 import (
+    "context"
     "errors"
     "fmt"
     "net/http"
@@ -3561,7 +3629,7 @@ type inviteCreateRequest struct {
     Username string `json:"username"`
 }
 
-// AdminInviteUser handles POST /server/{admin_path}/users/invite. The raw token
+// AdminInviteUser handles POST /server/{admin_path}/users/invites. The raw token
 // is returned once for the admin to share; only its hash is stored.
 func (h *Handler) AdminInviteUser(w http.ResponseWriter, r *http.Request) {
     var req inviteCreateRequest
@@ -3605,7 +3673,7 @@ type userCreateRequest struct {
     Email    string `json:"email"`
 }
 
-// AdminCreateUser handles POST /server/{admin_path}/users/create. The users row
+// AdminCreateUser handles POST /server/{admin_path}/users. The users row
 // is inserted with an empty password_hash — no login path accepts it until the
 // invited user sets a password through the accept flow.
 func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -3674,7 +3742,7 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 type inviteAcceptRequest struct {
     Password string `json:"password"`
     // Used only by the pure-invite flow, where no users row exists yet; ignored
-    // when the admin already created the row through /users/create.
+    // when the admin already created the row through /users.
     Email string `json:"email"`
 }
 
@@ -3874,28 +3942,8 @@ func (h *Handler) UserPasswordResetRequest(w http.ResponseWriter, r *http.Reques
         writeOK(w, http.StatusOK, map[string]any{"message": generic})
         return
     }
-    raw, hash, err := model.NewTokenRaw("")
-    if err != nil {
-        writeOK(w, http.StatusOK, map[string]any{"message": generic})
-        return
-    }
-    id, err := model.NewSessionID()
-    if err != nil {
-        writeOK(w, http.StatusOK, map[string]any{"message": generic})
-        return
-    }
-    now := time.Now().Unix()
-    if err := h.DB.CreatePasswordReset(r.Context(), &model.PasswordReset{
-        ID:        id,
-        UserID:    user.ID,
-        TokenHash: hash,
-        CreatedAt: now,
-        ExpiresAt: now + passwordResetTTL,
-    }); err == nil && h.Mail != nil && h.Mail.Configured() {
-        link := fmt.Sprintf("%s/server/auth/password/reset/%s", h.BaseURL, raw)
-        _ = h.Mail.Send(r.Context(), user.Email, "Reset your password",
-            "Reset your password: "+link)
-    }
+    // The answer is generic whether or not sending works.
+    _ = h.sendPasswordReset(r.Context(), user)
     writeOK(w, http.StatusOK, map[string]any{"message": generic})
 }
 
@@ -3904,6 +3952,33 @@ type passwordResetConfirmRequest struct {
     Password string `json:"password"`
     // Sent by the web form only.
     ConfirmPassword string `json:"confirm_password"`
+}
+
+// sendPasswordReset stores a one-time reset token and emails its link.
+func (h *Handler) sendPasswordReset(ctx context.Context, user *model.User) error {
+    raw, hash, err := model.NewTokenRaw("")
+    if err != nil {
+        return err
+    }
+    id, err := model.NewSessionID()
+    if err != nil {
+        return err
+    }
+    now := time.Now().Unix()
+    if err := h.DB.CreatePasswordReset(ctx, &model.PasswordReset{
+        ID:        id,
+        UserID:    user.ID,
+        TokenHash: hash,
+        CreatedAt: now,
+        ExpiresAt: now + passwordResetTTL,
+    }); err != nil {
+        return err
+    }
+    if h.Mail == nil || !h.Mail.Configured() {
+        return errors.New("mail is not configured")
+    }
+    link := fmt.Sprintf("%s/server/auth/password/reset/%s", h.BaseURL, raw)
+    return h.Mail.Send(ctx, user.Email, "Reset your password", "Reset your password: "+link)
 }
 
 // UserPasswordResetConfirm handles POST /server/auth/password/reset/{token} (web) and
@@ -3996,6 +4071,507 @@ func (h *Handler) UserEmailVerify(w http.ResponseWriter, r *http.Request) {
         return
     }
     writeOK(w, http.StatusOK, map[string]any{"verified": true})
+}
+```
+
+### Management handler (`src/handler/management_handler.go`)
+
+All routes under `middleware.RequireAdmin`; `{a}` = `/server/{admin_path}` with its
+`/api/{api_version}` mirror.
+
+| Route | Handler |
+|---|---|
+| `GET {a}/admins/count` | `AdminCount` (never a list of admins) |
+| `DELETE {a}/admins/{username}` · `POST .../disable` · `.../enable` | `AdminDelete` · `AdminDisable` · `AdminEnable` |
+| `POST {a}/admins/invite` · `GET {a}/admins/invites` · `DELETE {a}/admins/invites/{id}` | `AdminInviteCreate` · `AdminInviteList` · `AdminInviteRevoke` |
+| `GET|POST /server/auth/invite/server/{token}` (public, `server.auth.invite.server`, 10/3600s) | `AdminInviteInfo` · `AdminInviteAccept` |
+| `GET {a}/moderation/users` · `GET|DELETE {a}/moderation/users/{id}` | `UserList` · `UserDetail` · `UserDelete` |
+| `POST {a}/moderation/users/{id}/disable` · `enable` · `sessions/revoke` · `password-reset` | `UserDisable` · `UserEnable` · `UserSessionsRevoke` · `UserSendReset` |
+| `GET {a}/users/invites` · `GET|DELETE {a}/users/invites/{id}` | `UserInviteList` · `UserInviteGet` · `UserInviteRevoke` |
+
+Role assignment (`PUT .../role`) is not built: it needs the project's role table. The daily
+`user_cleanup` task purges accounts whose `purge_after` has passed.
+
+```go
+package handler
+
+import (
+    "net/http"
+    "strconv"
+    "strings"
+    "time"
+
+    "{MODULE}/src/model"
+)
+
+const (
+    defaultAdminInviteTTL = 7 * 24 * 60 * 60
+    userPurgeDelay        = 30 * 24 * 60 * 60
+)
+
+type reasonRequest struct {
+    Reason string `json:"reason"`
+}
+
+// validReason reports whether an audit reason is 10-500 characters; it answers 422 when not.
+func validReason(w http.ResponseWriter, reason string) bool {
+    if n := len([]rune(strings.TrimSpace(reason))); n < 10 || n > 500 {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "reason must be 10 to 500 characters")
+        return false
+    }
+    return true
+}
+
+func rfc3339(unix int64) string { return time.Unix(unix, 0).UTC().Format(time.RFC3339) }
+
+// AdminCount handles GET .../admins/count.
+func (h *Handler) AdminCount(w http.ResponseWriter, r *http.Request) {
+    total, _, err := h.DB.CountAdmins(r.Context())
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"count": total})
+}
+
+// targetAdmin resolves {username} for a lifecycle action: the primary admin and the caller are
+// never a target.
+func (h *Handler) targetAdmin(w http.ResponseWriter, r *http.Request) (*model.Admin, bool) {
+    admin, err := h.DB.GetAdminByUsername(r.Context(), model.NormalizeName(pathParam(r, "username")))
+    if err != nil || admin == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return nil, false
+    }
+    if admin.Role == model.RoleSuperadmin || admin.ID == adminIDFrom(r) {
+        writeErr(w, http.StatusConflict, "CONFLICT", "That admin cannot be changed")
+        return nil, false
+    }
+    return admin, true
+}
+
+func (h *Handler) revokeAdmin(r *http.Request, id int64) (int, error) {
+    revoked, err := h.DB.DeleteAdminSessions(r.Context(), id)
+    if err != nil {
+        return 0, err
+    }
+    return revoked, h.DB.DeleteTokensByOwner(r.Context(), "admin", id)
+}
+
+// AdminDelete handles DELETE .../admins/{username}.
+func (h *Handler) AdminDelete(w http.ResponseWriter, r *http.Request) {
+    admin, ok := h.targetAdmin(w, r)
+    if !ok {
+        return
+    }
+    if _, err := h.revokeAdmin(r, admin.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.DeleteAdmin(r.Context(), admin.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
+}
+
+func (h *Handler) setAdminEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
+    var req reasonRequest
+    if !decodeJSON(w, r, &req) || !validReason(w, req.Reason) {
+        return
+    }
+    admin, ok := h.targetAdmin(w, r)
+    if !ok {
+        return
+    }
+    status := "active"
+    if !enabled {
+        status = "disabled"
+    }
+    changed, revoked := admin.Disabled == enabled, 0
+    if changed {
+        if err := h.DB.SetAdminEnabled(r.Context(), admin.ID, enabled); err != nil {
+            writeInternal(w)
+            return
+        }
+    }
+    if !enabled {
+        var err error
+        if revoked, err = h.revokeAdmin(r, admin.ID); err != nil {
+            writeInternal(w)
+            return
+        }
+    }
+    writeOK(w, http.StatusOK, map[string]any{
+        "username": admin.Username, "status": status, "changed": changed, "active_sessions_revoked": revoked,
+    })
+}
+
+// AdminDisable and AdminEnable handle POST .../admins/{username}/disable and /enable.
+func (h *Handler) AdminDisable(w http.ResponseWriter, r *http.Request) { h.setAdminEnabled(w, r, false) }
+func (h *Handler) AdminEnable(w http.ResponseWriter, r *http.Request)  { h.setAdminEnabled(w, r, true) }
+
+type adminInviteRequest struct {
+    ExpiresAt *string `json:"expires_at"`
+    MaxUses   *int    `json:"max_uses"`
+}
+
+// AdminInviteCreate handles POST .../admins/invite: an anonymous link, shown once.
+func (h *Handler) AdminInviteCreate(w http.ResponseWriter, r *http.Request) {
+    var req adminInviteRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    now := time.Now().Unix()
+    expires := now + defaultAdminInviteTTL
+    if req.ExpiresAt != nil {
+        at, err := time.Parse(time.RFC3339, *req.ExpiresAt)
+        if err != nil || at.Unix() <= now {
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "expires_at must be a future RFC 3339 time")
+            return
+        }
+        expires = at.Unix()
+    }
+    maxUses := 1
+    if req.MaxUses != nil {
+        maxUses = *req.MaxUses
+    }
+    if maxUses < 0 {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "max_uses must be 0 or more")
+        return
+    }
+    raw, hash, err := model.NewTokenRaw("")
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    id, err := model.NewSessionID()
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.CreateAdminInvite(r.Context(), &model.AdminInvite{
+        ID: id, TokenHash: hash, CreatedBy: adminIDFrom(r), CreatedAt: now, ExpiresAt: expires, MaxUses: maxUses,
+    }); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusCreated, map[string]any{
+        "id":         id,
+        "url":        h.BaseURL + "/server/auth/invite/server/" + raw,
+        "expires_at": rfc3339(expires),
+        "max_uses":   maxUses,
+    })
+}
+
+// AdminInviteList handles GET .../admins/invites: the caller's own, without URL or hash.
+func (h *Handler) AdminInviteList(w http.ResponseWriter, r *http.Request) {
+    invites, err := h.DB.ListAdminInvites(r.Context(), adminIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    out := make([]map[string]any, 0, len(invites))
+    for _, i := range invites {
+        out = append(out, map[string]any{
+            "id": i.ID, "expires_at": rfc3339(i.ExpiresAt), "max_uses": i.MaxUses, "used_count": i.UsedCount,
+        })
+    }
+    writeList(w, r, out)
+}
+
+// AdminInviteRevoke handles DELETE .../admins/invites/{id}.
+func (h *Handler) AdminInviteRevoke(w http.ResponseWriter, r *http.Request) {
+    removed, err := h.DB.DeleteAdminInvite(r.Context(), pathParam(r, "id"), adminIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if !removed {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
+}
+
+func (h *Handler) usableAdminInvite(w http.ResponseWriter, r *http.Request) (*model.AdminInvite, bool) {
+    invite, err := h.DB.GetAdminInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "token")))
+    if err != nil || invite == nil || !invite.Usable(time.Now().Unix()) {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return nil, false
+    }
+    return invite, true
+}
+
+// AdminInviteInfo handles GET .../server/auth/invite/server/{token} without consuming it.
+func (h *Handler) AdminInviteInfo(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
+    if invite, ok := h.usableAdminInvite(w, r); ok {
+        writeOK(w, http.StatusOK, map[string]any{"valid": true, "expires_at": rfc3339(invite.ExpiresAt)})
+    }
+}
+
+type adminAcceptRequest struct {
+    Username        string `json:"username"`
+    Email           string `json:"email"`
+    Password        string `json:"password"`
+    ConfirmPassword string `json:"confirm_password"`
+}
+
+// AdminInviteAccept handles POST .../server/auth/invite/server/{token}. It returns no token:
+// the new admin signs in and issues one from the profile page.
+func (h *Handler) AdminInviteAccept(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
+    var req adminAcceptRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    invite, ok := h.usableAdminInvite(w, r)
+    if !ok {
+        return
+    }
+    username, email := model.NormalizeName(req.Username), model.NormalizeEmail(req.Email)
+    if err := model.ValidateAdminUsername(username, nil); err != nil {
+        writeUsernameInvalid(w, err)
+        return
+    }
+    if err := model.ValidateEmail(email); err != nil {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        return
+    }
+    if req.ConfirmPassword != "" && req.ConfirmPassword != req.Password {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "The passwords do not match")
+        return
+    }
+    if err := model.ValidatePassword(req.Password); err != nil {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        return
+    }
+    if existing, err := h.DB.GetAdminByUsername(r.Context(), username); err == nil && existing != nil {
+        writeErr(w, http.StatusConflict, "CONFLICT", "That username is already taken")
+        return
+    }
+    hash, err := model.HashPassword(req.Password)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    now := time.Now().Unix()
+    used, err := h.DB.UseAdminInvite(r.Context(), invite.ID, now)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if !used {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    if _, err := h.DB.CreateAdmin(r.Context(), &model.Admin{
+        Username: username, Email: email, PasswordHash: hash, Role: "admin", CreatedAt: now, UpdatedAt: now,
+    }); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusCreated, map[string]any{"username": username, "redirect": "/server/auth/login"})
+}
+
+// moderatedUser is what an admin sees of an account: no address, session or bio.
+func moderatedUser(u *model.User) map[string]any {
+    status := "active"
+    switch {
+    case u.PurgeAfter != nil:
+        status = "deleted"
+    case u.Suspended:
+        status = "disabled"
+    case !u.EmailVerified:
+        status = "pending_verification"
+    }
+    return map[string]any{
+        "id": u.ID, "username": u.Username, "email": maskEmail(u.Email), "status": status,
+        "created_at": rfc3339(u.CreatedAt),
+    }
+}
+
+func (h *Handler) targetUser(w http.ResponseWriter, r *http.Request) (*model.User, bool) {
+    id, err := strconv.ParseInt(pathParam(r, "id"), 10, 64)
+    if err != nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return nil, false
+    }
+    user, err := h.DB.GetUserByID(r.Context(), id)
+    if err != nil || user == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return nil, false
+    }
+    return user, true
+}
+
+// UserList handles GET .../moderation/users.
+func (h *Handler) UserList(w http.ResponseWriter, r *http.Request) {
+    users, err := h.DB.ListUsers(r.Context())
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    out := make([]map[string]any, 0, len(users))
+    for i := range users {
+        out = append(out, moderatedUser(&users[i]))
+    }
+    writeList(w, r, out)
+}
+
+// UserDetail handles GET .../moderation/users/{id}.
+func (h *Handler) UserDetail(w http.ResponseWriter, r *http.Request) {
+    if user, ok := h.targetUser(w, r); ok {
+        writeOK(w, http.StatusOK, moderatedUser(user))
+    }
+}
+
+type userDeleteRequest struct {
+    Confirm  any    `json:"confirm"`
+    Username string `json:"username"`
+    Reason   string `json:"reason"`
+}
+
+// UserDelete handles DELETE .../moderation/users/{id}: a soft delete with a purge date.
+func (h *Handler) UserDelete(w http.ResponseWriter, r *http.Request) {
+    var req userDeleteRequest
+    if !decodeJSON(w, r, &req) || !validReason(w, req.Reason) {
+        return
+    }
+    user, ok := h.targetUser(w, r)
+    if !ok {
+        return
+    }
+    if req.Confirm != true || req.Username != user.Username {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "confirm and the exact username are required")
+        return
+    }
+    purgeAfter := time.Now().Unix() + userPurgeDelay
+    if err := h.DB.SoftDeleteUser(r.Context(), user.ID, purgeAfter); err != nil {
+        writeInternal(w)
+        return
+    }
+    if _, err := h.DB.RevokeUserSessions(r.Context(), user.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.DeleteTokensByOwner(r.Context(), "user", user.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusAccepted, map[string]any{"purge_after": rfc3339(purgeAfter)})
+}
+
+// UserDisable handles POST .../moderation/users/{id}/disable: sessions and tokens end.
+func (h *Handler) UserDisable(w http.ResponseWriter, r *http.Request) {
+    user, ok := h.targetUser(w, r)
+    if !ok {
+        return
+    }
+    if err := h.DB.SetUserSuspended(r.Context(), user.ID, true, ""); err != nil {
+        writeInternal(w)
+        return
+    }
+    if _, err := h.DB.RevokeUserSessions(r.Context(), user.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.DeleteTokensByOwner(r.Context(), "user", user.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    user.Suspended = true
+    writeOK(w, http.StatusOK, moderatedUser(user))
+}
+
+// UserEnable handles POST .../moderation/users/{id}/enable.
+func (h *Handler) UserEnable(w http.ResponseWriter, r *http.Request) {
+    user, ok := h.targetUser(w, r)
+    if !ok {
+        return
+    }
+    if err := h.DB.SetUserSuspended(r.Context(), user.ID, false, ""); err != nil {
+        writeInternal(w)
+        return
+    }
+    user.Suspended = false
+    writeOK(w, http.StatusOK, moderatedUser(user))
+}
+
+// UserSessionsRevoke handles POST .../moderation/users/{id}/sessions/revoke.
+func (h *Handler) UserSessionsRevoke(w http.ResponseWriter, r *http.Request) {
+    user, ok := h.targetUser(w, r)
+    if !ok {
+        return
+    }
+    revoked, err := h.DB.RevokeUserSessions(r.Context(), user.ID)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"revoked": revoked})
+}
+
+// UserSendReset handles POST .../moderation/users/{id}/password-reset; the admin never sees the link.
+func (h *Handler) UserSendReset(w http.ResponseWriter, r *http.Request) {
+    var req reasonRequest
+    if !decodeJSON(w, r, &req) || !validReason(w, req.Reason) {
+        return
+    }
+    user, ok := h.targetUser(w, r)
+    if !ok {
+        return
+    }
+    if err := h.sendPasswordReset(r.Context(), user); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusAccepted, map[string]any{"sent": true})
+}
+
+func inviteView(i *model.UserInvite) map[string]any {
+    return map[string]any{
+        "id": i.ID, "username": i.Username, "expires_at": rfc3339(i.ExpiresAt),
+        "max_uses": i.MaxUses, "used_count": i.UsedCount,
+    }
+}
+
+// UserInviteList handles GET .../users/invites.
+func (h *Handler) UserInviteList(w http.ResponseWriter, r *http.Request) {
+    invites, err := h.DB.ListUserInvites(r.Context())
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    out := make([]map[string]any, 0, len(invites))
+    for i := range invites {
+        out = append(out, inviteView(&invites[i]))
+    }
+    writeList(w, r, out)
+}
+
+// UserInviteGet handles GET .../users/invites/{id}.
+func (h *Handler) UserInviteGet(w http.ResponseWriter, r *http.Request) {
+    invite, err := h.DB.GetUserInviteByID(r.Context(), pathParam(r, "id"))
+    if err != nil || invite == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    writeOK(w, http.StatusOK, inviteView(invite))
+}
+
+// UserInviteRevoke handles DELETE .../users/invites/{id}.
+func (h *Handler) UserInviteRevoke(w http.ResponseWriter, r *http.Request) {
+    invite, err := h.DB.GetUserInviteByID(r.Context(), pathParam(r, "id"))
+    if err != nil || invite == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    if err := h.DB.DeleteUserInvite(r.Context(), invite.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
 }
 ```
 
@@ -5746,6 +6322,42 @@ func TestWebForm(t *testing.T) {
     }
     if w := post(func(w http.ResponseWriter, _ *http.Request) { writeInvalidCredentials(w) }); w.Code != http.StatusOK || shown == "" {
         t.Fatalf("status = %d, message = %q", w.Code, shown)
+    }
+}
+
+// adminStore keeps the admins the lifecycle routes act on.
+type adminStore struct {
+    stubStore
+    target  *model.Admin
+    enabled *bool
+}
+
+func (s *adminStore) GetAdminByUsername(context.Context, string) (*model.Admin, error) {
+    return s.target, nil
+}
+func (s *adminStore) SetAdminEnabled(_ context.Context, _ int64, enabled bool) error {
+    s.enabled = &enabled
+    return nil
+}
+func (s *adminStore) DeleteAdminSessions(context.Context, int64) (int, error)    { return 2, nil }
+func (s *adminStore) DeleteTokensByOwner(context.Context, string, int64) error { return nil }
+
+// TestAdminDisable pins the reason rule, the protected primary admin and the revocation.
+func TestAdminDisable(t *testing.T) {
+    store := &adminStore{target: &model.Admin{ID: 2, Username: "bob", Role: "admin"}}
+    h := newTestHandler(store)
+    body := `{"reason":"left the organisation"}`
+    if w := postJSON(h.AdminDisable, "/x", `{"reason":"short"}`); w.Code != http.StatusUnprocessableEntity {
+        t.Fatalf("short reason: status = %d", w.Code)
+    }
+    w := postJSON(h.AdminDisable, "/x", body)
+    data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
+    if w.Code != http.StatusOK || store.enabled == nil || *store.enabled || data["active_sessions_revoked"] != float64(2) {
+        t.Fatalf("disable: status = %d (%q)", w.Code, w.Body.String())
+    }
+    store.target.Role = model.RoleSuperadmin
+    if w := postJSON(h.AdminDisable, "/x", body); w.Code != http.StatusConflict {
+        t.Fatalf("primary admin: status = %d, want 409", w.Code)
     }
 }
 
