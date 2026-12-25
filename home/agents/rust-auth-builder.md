@@ -2112,7 +2112,7 @@ pub async fn login(
         .map(String::as_str)
         .unwrap_or("");
     if ident.is_empty() || body.password.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "INVALID_REQUEST", "Login and password are required");
+        return err(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Login and password are required");
     }
 
     // Usernames and emails are case-insensitive; get_user_by_login also takes an all-digit value as the user ID.
@@ -2169,17 +2169,17 @@ async fn login_admin(
         if totp_code.is_empty() && recovery_key.is_empty() {
             return err(
                 StatusCode::UNAUTHORIZED,
-                "TOTP_REQUIRED",
+                "2FA_REQUIRED",
                 "Two-factor authentication code required",
             );
         }
         if !totp_code.is_empty() {
             if !validate_totp(secret, totp_code) {
-                return err(StatusCode::UNAUTHORIZED, "TOTP_INVALID", "Invalid authenticator code");
+                return err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code");
             }
         } else {
             let Some(remaining) = consume_recovery_key(&admin.recovery_codes, recovery_key) else {
-                return err(StatusCode::UNAUTHORIZED, "TOTP_INVALID", "Invalid recovery key");
+                return err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid recovery key");
             };
             if state.db.set_admin_recovery_codes(admin.id, &remaining).await.is_err() {
                 return server_error();
@@ -2301,7 +2301,7 @@ pub async fn change_password(
         return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
     }
     if let Err(e) = validate_password(&body.new_password) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_PASSWORD", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.new_password) else {
         return server_error();
@@ -2382,7 +2382,7 @@ pub async fn enable_totp(
         return err(StatusCode::BAD_REQUEST, "TOTP_NOT_PENDING", "Start setup first");
     };
     if !validate_totp(secret, &body.code) {
-        return err(StatusCode::UNAUTHORIZED, "TOTP_INVALID", "Invalid authenticator code");
+        return err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code");
     }
     let Ok((keys, hashes_json)) = new_recovery_keys() else {
         return server_error();
@@ -2443,9 +2443,9 @@ fn base_url(state: &AppState) -> String {
 // response a taken name gets, so reserved names cannot be probed.
 fn username_invalid(e: &ValidationError) -> Response {
     if matches!(e, ValidationError::Reserved) {
-        return err(StatusCode::CONFLICT, "USERNAME_TAKEN", "That username is already taken");
+        return err(StatusCode::CONFLICT, "CONFLICT", "That username is already taken");
     }
-    err(StatusCode::BAD_REQUEST, "INVALID_USERNAME", &e.to_string())
+    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string())
 }
 
 // start_user_session creates the session row and returns the Set-Cookie value. It is also
@@ -2501,10 +2501,10 @@ pub async fn register(
     }
     body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = validate_email(&body.email) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     if let Err(e) = validate_password(&body.password) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_PASSWORD", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
 
     // Both lookups always run so a taken username and a taken email cost the same.
@@ -2517,12 +2517,12 @@ pub async fn register(
         Err(_) => return server_error(),
     };
     if by_username.is_some() {
-        return err(StatusCode::CONFLICT, "USERNAME_TAKEN", "That username is already taken");
+        return err(StatusCode::CONFLICT, "CONFLICT", "That username is already taken");
     }
     if by_email.is_some() {
         return err(
             StatusCode::CONFLICT,
-            "EMAIL_TAKEN",
+            "CONFLICT",
             "An account with that email already exists",
         );
     }
@@ -2631,7 +2631,7 @@ pub async fn admin_invite_user(
         Ok(false) => {
             return err(
                 StatusCode::CONFLICT,
-                "USERNAME_TAKEN",
+                "CONFLICT",
                 "That username already has a pending or active account",
             )
         }
@@ -2665,14 +2665,14 @@ pub async fn admin_create_user(
     }
     body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = validate_email(&body.email) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     match username_available(&state, &body.username).await {
         Ok(true) => {}
         Ok(false) => {
             return err(
                 StatusCode::CONFLICT,
-                "USERNAME_TAKEN",
+                "CONFLICT",
                 "That username already has a pending or active account",
             )
         }
@@ -2683,7 +2683,7 @@ pub async fn admin_create_user(
         Ok(Some(_)) => {
             return err(
                 StatusCode::CONFLICT,
-                "EMAIL_TAKEN",
+                "CONFLICT",
                 "An account with that email already exists",
             )
         }
@@ -2745,7 +2745,7 @@ pub async fn accept_invite(
         return err(StatusCode::BAD_REQUEST, "INVITE_INVALID", INVITE_INVALID);
     }
     if let Err(e) = validate_password(&body.password) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_PASSWORD", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.password) else {
         return server_error();
@@ -2767,14 +2767,14 @@ pub async fn accept_invite(
         None => {
             body.email = crate::models::user::normalize_email(&body.email);
             if let Err(e) = validate_email(&body.email) {
-                return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
+                return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
             }
             match state.db.get_user_by_email(&body.email).await {
                 Ok(None) => {}
                 Ok(Some(_)) => {
                     return err(
                         StatusCode::CONFLICT,
-                        "EMAIL_TAKEN",
+                        "CONFLICT",
                         "An account with that email already exists",
                     )
                 }
@@ -2872,7 +2872,7 @@ pub async fn change_password(
         return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
     }
     if let Err(e) = validate_password(&body.new_password) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_PASSWORD", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.new_password) else {
         return server_error();
@@ -2963,7 +2963,7 @@ pub async fn confirm_password_reset(
         );
     }
     if let Err(e) = validate_password(&body.new_password) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_PASSWORD", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.new_password) else {
         return server_error();
@@ -2993,7 +2993,7 @@ pub async fn verify_email(
         Ok(None) => {
             return err(
                 StatusCode::BAD_REQUEST,
-                "VERIFICATION_INVALID",
+                "INVALID_VERIFICATION_TOKEN",
                 "This verification link has expired. Please request a new one",
             )
         }
@@ -3003,7 +3003,7 @@ pub async fn verify_email(
     if used || now > expires_at {
         return err(
             StatusCode::BAD_REQUEST,
-            "VERIFICATION_EXPIRED",
+            "INVALID_VERIFICATION_TOKEN",
             "This verification link has expired. Please request a new one",
         );
     }
@@ -3064,7 +3064,7 @@ async fn org_owner(state: &AppState, slug: &str, user_id: i64) -> Result<(String
     match load_org(state, &slug.to_lowercase(), user_id).await {
         Ok(Some((org, role))) if can_manage(&role) => Ok(("org".to_string(), org.id)),
         Ok(Some(_)) => Err(err(StatusCode::FORBIDDEN, "FORBIDDEN", "Insufficient permissions")),
-        Ok(None) => Err(err(StatusCode::NOT_FOUND, "ORG_NOT_FOUND", "Organization not found")),
+        Ok(None) => Err(err(StatusCode::NOT_FOUND, "NOT_FOUND", "Organization not found")),
         Err(_) => Err(server_error()),
     }
 }
@@ -3100,7 +3100,7 @@ async fn create_for(
 ) -> Response {
     let name = body.name.trim().to_string();
     if name.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "INVALID_NAME", "Token name is required");
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Token name is required");
     }
     // Names starting with "login-" belong to the tokens a successful API login issues.
     if name.to_lowercase().starts_with("login-") {
@@ -3150,7 +3150,7 @@ async fn create_for(
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             return err(
                 StatusCode::CONFLICT,
-                "TOKEN_NAME_TAKEN",
+                "CONFLICT",
                 "You already have a token with that name",
             )
         }
@@ -3177,7 +3177,7 @@ async fn owned_token(
 ) -> Result<Token, Response> {
     match state.db.get_token_by_id(token_id).await {
         Ok(Some(token)) if token.owner_type == owner_type && token.owner_id == owner_id => Ok(token),
-        Ok(_) => Err(err(StatusCode::NOT_FOUND, "TOKEN_NOT_FOUND", "Token not found")),
+        Ok(_) => Err(err(StatusCode::NOT_FOUND, "NOT_FOUND", "Token not found")),
         Err(_) => Err(server_error()),
     }
 }
@@ -3332,7 +3332,7 @@ const ORG_INVITE_PREFIX: &str = "oiv_";
 const ORG_INVITE_TTL: i64 = 7 * 24 * 3600;
 
 fn not_found() -> Response {
-    err(StatusCode::NOT_FOUND, "ORG_NOT_FOUND", ORG_NOT_FOUND)
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", ORG_NOT_FOUND)
 }
 
 fn forbidden() -> Response {
@@ -3388,22 +3388,22 @@ pub async fn create_org(
         if matches!(e, ValidationError::Reserved) {
             return err(
                 StatusCode::CONFLICT,
-                "ORG_SLUG_TAKEN",
+                "CONFLICT",
                 "That organization name is already taken",
             );
         }
-        return err(StatusCode::BAD_REQUEST, "INVALID_SLUG", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     let display_name = body.display_name.trim();
     if display_name.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "INVALID_NAME", "Display name is required");
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Display name is required");
     }
     match state.db.get_org_by_slug(&slug).await {
         Ok(None) => {}
         Ok(Some(_)) => {
             return err(
                 StatusCode::CONFLICT,
-                "ORG_SLUG_TAKEN",
+                "CONFLICT",
                 "That organization name is already taken",
             )
         }
@@ -3547,11 +3547,11 @@ pub async fn add_member(
         return forbidden();
     }
     if body.role != "admin" && body.role != "member" {
-        return err(StatusCode::BAD_REQUEST, "INVALID_ROLE", "Role must be admin or member");
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member");
     }
     let target = match state.db.get_user_by_username(&body.username).await {
         Ok(Some(user)) => user,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "MEMBER_NOT_FOUND", "Member not found"),
+        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
         Err(_) => return server_error(),
     };
     let now = chrono::Utc::now().timestamp();
@@ -3582,11 +3582,11 @@ pub async fn change_member_role(
         return forbidden();
     }
     if body.role != "admin" && body.role != "member" {
-        return err(StatusCode::BAD_REQUEST, "INVALID_ROLE", "Role must be admin or member");
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member");
     }
     let target = match state.db.get_user(member_id).await {
         Ok(Some(user)) => user,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "MEMBER_NOT_FOUND", "Member not found"),
+        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
         Err(_) => return server_error(),
     };
     // The owner row is never demoted through this route.
@@ -3595,7 +3595,7 @@ pub async fn change_member_role(
     }
     match state.db.get_org_member(org.id, target.id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return err(StatusCode::NOT_FOUND, "MEMBER_NOT_FOUND", "Member not found"),
+        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
         Err(_) => return server_error(),
     }
     if state.db.update_org_member_role(org.id, target.id, &body.role).await.is_err() {
@@ -3617,7 +3617,7 @@ pub async fn remove_member(
     };
     let target = match state.db.get_user(member_id).await {
         Ok(Some(user)) => user,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "MEMBER_NOT_FOUND", "Member not found"),
+        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
         Err(_) => return server_error(),
     };
     if target.id != user_id && !can_manage(&role) {
@@ -3655,11 +3655,11 @@ pub async fn create_invite(
         return forbidden();
     }
     if body.role != "admin" && body.role != "member" {
-        return err(StatusCode::BAD_REQUEST, "INVALID_ROLE", "Role must be admin or member");
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member");
     }
     body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = crate::models::user::validate_email(&body.email) {
-        return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
     let (Ok((raw, token_hash)), Ok(invite_id)) = (new_token_raw(ORG_INVITE_PREFIX), new_session_id())
     else {
@@ -3755,7 +3755,7 @@ const DOMAIN_NOT_FOUND: &str = "Domain not found";
 const DNS_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn not_found() -> Response {
-    err(StatusCode::NOT_FOUND, "DOMAIN_NOT_FOUND", DOMAIN_NOT_FOUND)
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", DOMAIN_NOT_FOUND)
 }
 
 // owns checks the caller controls the domain: directly as a user, or through a
@@ -3808,10 +3808,10 @@ pub async fn add_domain(
 ) -> Response {
     let domain = match validate_domain(&body.domain) {
         Ok(domain) => domain,
-        Err(e) => return err(StatusCode::BAD_REQUEST, "INVALID_DOMAIN", &e.to_string()),
+        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string()),
     };
     if body.owner_type != "user" && body.owner_type != "org" {
-        return err(StatusCode::BAD_REQUEST, "INVALID_OWNER", "Owner must be user or org");
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Owner must be user or org");
     }
     // Reuse the ownership rule by testing against a provisional record.
     let provisional = CustomDomain {
@@ -3842,7 +3842,7 @@ pub async fn add_domain(
     match state.db.get_domain(&domain).await {
         Ok(None) => {}
         Ok(Some(_)) => {
-            return err(StatusCode::CONFLICT, "DOMAIN_TAKEN", "That domain is already registered")
+            return err(StatusCode::CONFLICT, "CONFLICT", "That domain is already registered")
         }
         Err(_) => return server_error(),
     }
@@ -5165,7 +5165,7 @@ async fn register_rejects_invalid_input() {
         )
         .await;
         assert_eq!(res.status, StatusCode::CONFLICT, "reserved: {name}");
-        assert_eq!(res.body["error"], json!("USERNAME_TAKEN"), "reserved: {name}");
+        assert_eq!(res.body["error"], json!("CONFLICT"), "reserved: {name}");
         assert_eq!(res.body["message"], json!("That username is already taken"), "reserved: {name}");
     }
 
@@ -5215,7 +5215,7 @@ async fn register_rejects_taken_username_and_email() {
     )
     .await;
     assert_eq!(dup_username.status, StatusCode::CONFLICT);
-    assert_eq!(dup_username.body["error"], json!("USERNAME_TAKEN"));
+    assert_eq!(dup_username.body["error"], json!("CONFLICT"));
 
     let dup_email = call(
         &app,
@@ -5227,7 +5227,7 @@ async fn register_rejects_taken_username_and_email() {
     )
     .await;
     assert_eq!(dup_email.status, StatusCode::CONFLICT);
-    assert_eq!(dup_email.body["error"], json!("EMAIL_TAKEN"));
+    assert_eq!(dup_email.body["error"], json!("CONFLICT"));
 }
 
 #[tokio::test]

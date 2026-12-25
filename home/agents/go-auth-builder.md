@@ -1405,7 +1405,7 @@ func CSRFDouble(next http.Handler) http.Handler {
         if err != nil || cookie.Value == "" {
             token, genErr := NewCSRFToken()
             if genErr != nil {
-                writeJSON(w, 500, `{"ok":false,"error":"INTERNAL","message":"Failed to issue CSRF token"}`)
+                writeJSON(w, 500, `{"ok":false,"error":"SERVER_ERROR","message":"Failed to issue CSRF token"}`)
                 return
             }
             http.SetCookie(w, &http.Cookie{
@@ -1784,7 +1784,7 @@ func writeNotFound(w http.ResponseWriter) {
 }
 
 func writeInternal(w http.ResponseWriter) {
-    writeErr(w, http.StatusInternalServerError, "INTERNAL", "Something went wrong")
+    writeErr(w, http.StatusInternalServerError, "SERVER_ERROR", "Something went wrong")
 }
 
 func writeInvalidCredentials(w http.ResponseWriter) {
@@ -1795,26 +1795,26 @@ func writeInvalidCredentials(w http.ResponseWriter) {
 // exact response a taken name gets, so reserved names cannot be probed.
 func writeUsernameInvalid(w http.ResponseWriter, err error) {
     if errors.Is(err, model.ErrReservedName) {
-        writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "That username is already taken")
+        writeErr(w, http.StatusConflict, "CONFLICT", "That username is already taken")
         return
     }
-    writeErr(w, http.StatusBadRequest, "USERNAME_INVALID", err.Error())
+    writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 }
 
 // writeOrgSlugInvalid is the org-slug twin of writeUsernameInvalid.
 func writeOrgSlugInvalid(w http.ResponseWriter, err error) {
     if errors.Is(err, model.ErrReservedName) {
-        writeErr(w, http.StatusConflict, "ORG_SLUG_TAKEN", "That organization name is already taken")
+        writeErr(w, http.StatusConflict, "CONFLICT", "That organization name is already taken")
         return
     }
-    writeErr(w, http.StatusBadRequest, "ORG_SLUG_INVALID", err.Error())
+    writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 }
 
 // decodeJSON caps the body at 1 MiB and reports whether decoding succeeded.
 // It writes the 400 response itself on failure.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
     if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(dst); err != nil {
-        writeErr(w, http.StatusBadRequest, "INVALID_JSON", "Request body is not valid JSON")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Request body is not valid JSON")
         return false
     }
     return true
@@ -2049,7 +2049,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     // Usernames and emails are case-insensitive; GetUserByLogin also takes an all-digit value as the user ID.
     ident = strings.ToLower(strings.TrimSpace(ident))
     if ident == "" || req.Password == "" {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Login and password are required")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Login and password are required")
         return
     }
 
@@ -2090,18 +2090,18 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *model.Admin, totpCode, recoveryKey string) {
     if admin.TOTPEnabled {
         if totpCode == "" && recoveryKey == "" {
-            writeErr(w, http.StatusUnauthorized, "TOTP_REQUIRED", "Two-factor authentication code required")
+            writeErr(w, http.StatusUnauthorized, "2FA_REQUIRED", "Two-factor authentication code required")
             return
         }
         if totpCode != "" {
             if !model.ValidateTOTP(admin.TOTPSecret, totpCode) {
-                writeErr(w, http.StatusUnauthorized, "TOTP_INVALID", "Invalid authenticator code")
+                writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
                 return
             }
         } else {
             remaining, ok := model.ConsumeRecoveryKey(admin.RecoveryCodes, recoveryKey)
             if !ok {
-                writeErr(w, http.StatusUnauthorized, "TOTP_INVALID", "Invalid recovery key")
+                writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid recovery key")
                 return
             }
             if err := h.DB.SetAdminRecoveryCodes(r.Context(), admin.ID, remaining); err != nil {
@@ -2233,7 +2233,7 @@ func (h *Handler) AdminPasswordChange(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := model.ValidatePassword(req.NewPassword); err != nil {
-        writeErr(w, http.StatusBadRequest, "PASSWORD_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     if !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
@@ -2314,7 +2314,7 @@ func (h *Handler) AdminTOTPEnable(w http.ResponseWriter, r *http.Request) {
         return
     }
     if admin.TOTPSecret == "" || !model.ValidateTOTP(admin.TOTPSecret, req.Code) {
-        writeErr(w, http.StatusUnauthorized, "TOTP_INVALID", "Invalid authenticator code")
+        writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
         return
     }
     keys, hashesJSON, err := model.NewRecoveryKeys()
@@ -2463,11 +2463,11 @@ func (h *Handler) UserRegister(w http.ResponseWriter, r *http.Request) {
     }
     req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
-        writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     if err := model.ValidatePassword(req.Password); err != nil {
-        writeErr(w, http.StatusBadRequest, "PASSWORD_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
 
@@ -2481,11 +2481,11 @@ func (h *Handler) UserRegister(w http.ResponseWriter, r *http.Request) {
         return
     }
     if byName != nil {
-        writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "That username is already taken")
+        writeErr(w, http.StatusConflict, "CONFLICT", "That username is already taken")
         return
     }
     if byEmail != nil {
-        writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "An account with that email already exists")
+        writeErr(w, http.StatusConflict, "CONFLICT", "An account with that email already exists")
         return
     }
 
@@ -2576,7 +2576,7 @@ func (h *Handler) AdminInviteUser(w http.ResponseWriter, r *http.Request) {
         return
     }
     if existing != nil || (pending != nil && pending.Valid()) {
-        writeErr(w, http.StatusConflict, "USERNAME_TAKEN",
+        writeErr(w, http.StatusConflict, "CONFLICT",
             "That username already has a pending or active account")
         return
     }
@@ -2612,7 +2612,7 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
     }
     req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
-        writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     byName, nameErr := h.DB.GetUserByUsername(r.Context(), req.Username)
@@ -2623,11 +2623,11 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
         return
     }
     if byName != nil {
-        writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "That username is already taken")
+        writeErr(w, http.StatusConflict, "CONFLICT", "That username is already taken")
         return
     }
     if byEmail != nil {
-        writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "An account with that email already exists")
+        writeErr(w, http.StatusConflict, "CONFLICT", "An account with that email already exists")
         return
     }
 
@@ -2683,7 +2683,7 @@ func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := model.ValidatePassword(req.Password); err != nil {
-        writeErr(w, http.StatusBadRequest, "PASSWORD_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     hash, err := model.HashPassword(req.Password)
@@ -2708,7 +2708,7 @@ func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
     } else {
         req.Email = model.NormalizeEmail(req.Email)
         if err := model.ValidateEmail(req.Email); err != nil {
-            writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
+            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
             return
         }
         userID, err = h.DB.CreateUser(r.Context(), &model.User{
@@ -2778,7 +2778,7 @@ func (h *Handler) UserPasswordChange(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := model.ValidatePassword(req.NewPassword); err != nil {
-        writeErr(w, http.StatusBadRequest, "PASSWORD_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
@@ -2865,7 +2865,7 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
         return
     }
     if err := model.ValidatePassword(req.NewPassword); err != nil {
-        writeErr(w, http.StatusBadRequest, "PASSWORD_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     reset, err := h.DB.GetPasswordResetByTokenHash(r.Context(), model.HashToken(req.Token))
@@ -2908,12 +2908,12 @@ func (h *Handler) UserEmailVerify(w http.ResponseWriter, r *http.Request) {
     defer responseFloor(time.Now())
     id, userID, _, expiresAt, used, err := h.DB.GetEmailVerification(r.Context(), model.HashToken(pathParam(r, "code")))
     if err != nil || used {
-        writeErr(w, http.StatusBadRequest, "VERIFICATION_INVALID",
+        writeErr(w, http.StatusBadRequest, "INVALID_VERIFICATION_TOKEN",
             "This verification link is no longer valid")
         return
     }
     if time.Now().Unix() > expiresAt {
-        writeErr(w, http.StatusBadRequest, "VERIFICATION_EXPIRED",
+        writeErr(w, http.StatusBadRequest, "INVALID_VERIFICATION_TOKEN",
             "This verification link has expired. Please request a new one")
         return
     }
@@ -3044,14 +3044,14 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
         return
     }
     if req.Name == "" {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Token name is required")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Token name is required")
         return
     }
     if req.Scope == "" {
         req.Scope = model.TokenScopeGlobal
     }
     if !model.ValidTokenScope(req.Scope) {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Scope must be global, read-write or read")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Scope must be global, read-write or read")
         return
     }
 
@@ -3091,7 +3091,7 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
         CreatedAt:   now,
     })
     if errors.Is(err, ErrConflict) {
-        writeErr(w, http.StatusConflict, "TOKEN_NAME_TAKEN", "You already have a token with that name")
+        writeErr(w, http.StatusConflict, "CONFLICT", "You already have a token with that name")
         return
     }
     if err != nil {
@@ -3117,12 +3117,12 @@ func (h *Handler) ownedToken(w http.ResponseWriter, r *http.Request) (*model.Tok
     }
     id, err := strconv.ParseInt(pathParam(r, "token_id"), 10, 64)
     if err != nil {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Token id must be an integer")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Token id must be an integer")
         return nil, false
     }
     token, err := h.DB.GetTokenByID(r.Context(), id)
     if err != nil || token.OwnerType != ownerType || token.OwnerID != ownerID {
-        writeErr(w, http.StatusNotFound, "TOKEN_NOT_FOUND", "Token not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Token not found")
         return nil, false
     }
     return token, true
@@ -3182,7 +3182,7 @@ const orgInviteTTL = 7 * 24 * 3600
 func (h *Handler) orgContext(w http.ResponseWriter, r *http.Request) (*model.Org, *model.OrgMember, bool) {
     org, err := h.DB.GetOrgBySlug(r.Context(), strings.ToLower(pathParam(r, "slug")))
     if err != nil || org == nil {
-        writeErr(w, http.StatusNotFound, "ORG_NOT_FOUND", "Organization not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Organization not found")
         return nil, nil, false
     }
     member, err := h.DB.GetOrgMember(r.Context(), org.ID, userIDFrom(r))
@@ -3192,7 +3192,7 @@ func (h *Handler) orgContext(w http.ResponseWriter, r *http.Request) (*model.Org
     }
     if member == nil {
         // Non-members must not learn that the org exists.
-        writeErr(w, http.StatusNotFound, "ORG_NOT_FOUND", "Organization not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Organization not found")
         return nil, nil, false
     }
     return org, member, true
@@ -3238,7 +3238,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
         return
     }
     if existing != nil {
-        writeErr(w, http.StatusConflict, "ORG_SLUG_TAKEN", "That organization name is already taken")
+        writeErr(w, http.StatusConflict, "CONFLICT", "That organization name is already taken")
         return
     }
     now := time.Now().Unix()
@@ -3361,12 +3361,12 @@ func (h *Handler) AddOrgMember(w http.ResponseWriter, r *http.Request) {
         return
     }
     if req.Role != "admin" && req.Role != "member" {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Role must be admin or member")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Role must be admin or member")
         return
     }
     user, err := h.DB.GetUserByUsername(r.Context(), req.Username)
     if err != nil || user == nil {
-        writeErr(w, http.StatusNotFound, "MEMBER_NOT_FOUND", "Member not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
         return
     }
     if err := h.DB.AddOrgMember(r.Context(), &model.OrgMember{
@@ -3400,7 +3400,7 @@ func (h *Handler) ChangeOrgMemberRole(w http.ResponseWriter, r *http.Request) {
         return
     }
     if req.Role != "owner" && req.Role != "admin" && req.Role != "member" {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Role must be owner, admin or member")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Role must be owner, admin or member")
         return
     }
     if req.Role == "owner" && member.Role != "owner" {
@@ -3409,16 +3409,16 @@ func (h *Handler) ChangeOrgMemberRole(w http.ResponseWriter, r *http.Request) {
     }
     memberID, perr := strconv.ParseInt(pathParam(r, "member_id"), 10, 64)
     if perr != nil {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Member id must be an integer")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Member id must be an integer")
         return
     }
     target, err := h.DB.GetUserByID(r.Context(), memberID)
     if err != nil || target == nil {
-        writeErr(w, http.StatusNotFound, "MEMBER_NOT_FOUND", "Member not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
         return
     }
     if _, err := h.DB.GetOrgMember(r.Context(), org.ID, target.ID); err != nil {
-        writeErr(w, http.StatusNotFound, "MEMBER_NOT_FOUND", "Member not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
         return
     }
     if err := h.DB.UpdateOrgMemberRole(r.Context(), org.ID, target.ID, req.Role); err != nil {
@@ -3437,12 +3437,12 @@ func (h *Handler) RemoveOrgMember(w http.ResponseWriter, r *http.Request) {
     }
     memberID, perr := strconv.ParseInt(pathParam(r, "member_id"), 10, 64)
     if perr != nil {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Member id must be an integer")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Member id must be an integer")
         return
     }
     target, err := h.DB.GetUserByID(r.Context(), memberID)
     if err != nil || target == nil {
-        writeErr(w, http.StatusNotFound, "MEMBER_NOT_FOUND", "Member not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
         return
     }
     self := target.ID == userIDFrom(r)
@@ -3482,11 +3482,11 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
     }
     req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
-        writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     if req.Role != "admin" && req.Role != "member" {
-        writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Role must be admin or member")
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Role must be admin or member")
         return
     }
     raw, hash, err := model.NewTokenRaw("")
@@ -3614,7 +3614,7 @@ func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
     if ownerType == "org" {
         parsed, err := strconv.ParseInt(r.URL.Query().Get("owner_id"), 10, 64)
         if err != nil {
-            writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "owner_id must be an integer")
+            writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "owner_id must be an integer")
             return
         }
         ownerID = parsed
@@ -3650,7 +3650,7 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
     }
     domain := strings.ToLower(strings.TrimSpace(req.Domain))
     if err := model.ValidateDomain(domain); err != nil {
-        writeErr(w, http.StatusBadRequest, "DOMAIN_INVALID", err.Error())
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
     if req.OwnerType == "" {
@@ -3672,7 +3672,7 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
         return
     }
     if existing != nil {
-        writeErr(w, http.StatusConflict, "DOMAIN_TAKEN", "That domain is already registered")
+        writeErr(w, http.StatusConflict, "CONFLICT", "That domain is already registered")
         return
     }
     verifyToken, err := model.NewSessionID()
@@ -3705,7 +3705,7 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) loadOwnedDomain(w http.ResponseWriter, r *http.Request) (*model.CustomDomain, bool) {
     domain, err := h.DB.GetDomainByName(r.Context(), strings.ToLower(pathParam(r, "domain")))
     if err != nil || domain == nil {
-        writeErr(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", "Domain not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Domain not found")
         return nil, false
     }
     allowed, err := h.authorizeOwner(r, domain.OwnerType, domain.OwnerID)
@@ -3714,7 +3714,7 @@ func (h *Handler) loadOwnedDomain(w http.ResponseWriter, r *http.Request) (*mode
         return nil, false
     }
     if !allowed {
-        writeErr(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", "Domain not found")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Domain not found")
         return nil, false
     }
     return domain, true
@@ -4536,7 +4536,7 @@ func TestAdminLogin(t *testing.T) {
                 return nil, nil
             },
             wantStatus: http.StatusBadRequest,
-            wantCode:   "INVALID_JSON",
+            wantCode:   "BAD_REQUEST",
         },
         {
             name: "missing password is rejected before any lookup",
@@ -4546,7 +4546,7 @@ func TestAdminLogin(t *testing.T) {
                 return nil, nil
             },
             wantStatus: http.StatusBadRequest,
-            wantCode:   "INVALID_REQUEST",
+            wantCode:   "BAD_REQUEST",
         },
         {
             name: "wrong password",
@@ -4573,7 +4573,7 @@ func TestAdminLogin(t *testing.T) {
                 return pendingAdmin, nil
             },
             wantStatus: http.StatusBadRequest,
-            wantCode:   "INVALID_REQUEST",
+            wantCode:   "BAD_REQUEST",
         },
     }
 
@@ -4790,8 +4790,8 @@ func TestAdminTOTPRequired(t *testing.T) {
         if w.Code != http.StatusUnauthorized {
             t.Fatalf("status = %d, want 401", w.Code)
         }
-        if env := decodeEnvelope(t, w); env["error"] != "TOTP_REQUIRED" {
-            t.Fatalf("error = %v, want TOTP_REQUIRED", env["error"])
+        if env := decodeEnvelope(t, w); env["error"] != "2FA_REQUIRED" {
+            t.Fatalf("error = %v, want 2FA_REQUIRED", env["error"])
         }
     })
 
@@ -4801,8 +4801,8 @@ func TestAdminTOTPRequired(t *testing.T) {
         if w.Code != http.StatusUnauthorized {
             t.Fatalf("status = %d, want 401", w.Code)
         }
-        if env := decodeEnvelope(t, w); env["error"] != "TOTP_INVALID" {
-            t.Fatalf("error = %v, want TOTP_INVALID", env["error"])
+        if env := decodeEnvelope(t, w); env["error"] != "2FA_INVALID" {
+            t.Fatalf("error = %v, want 2FA_INVALID", env["error"])
         }
         if cookieNamed(w, "admin_session") != nil {
             t.Fatal("a session cookie was issued without a valid TOTP code")
@@ -4858,7 +4858,7 @@ func TestUserLogin(t *testing.T) {
             body:       `{}`,
             lookup:     func(context.Context, string) (*model.User, error) { t.Fatal("unexpected lookup"); return nil, nil },
             wantStatus: http.StatusBadRequest,
-            wantCode:   "INVALID_REQUEST",
+            wantCode:   "BAD_REQUEST",
         },
         {
             name:       "wrong password",
@@ -4954,44 +4954,44 @@ func TestUserRegister(t *testing.T) {
         {
             name: "invalid username", mode: "open",
             body:       `{"username":"a","email":"newbie@example.test","password":"correct-horse-battery-staple"}`,
-            wantStatus: http.StatusBadRequest, wantCode: "USERNAME_INVALID",
+            wantStatus: http.StatusBadRequest, wantCode: "VALIDATION_FAILED",
         },
         {
             name: "invalid email", mode: "open",
             body:       `{"username":"newbie","email":"not-an-email","password":"correct-horse-battery-staple"}`,
-            wantStatus: http.StatusBadRequest, wantCode: "EMAIL_INVALID",
+            wantStatus: http.StatusBadRequest, wantCode: "VALIDATION_FAILED",
         },
         {
             name: "weak password", mode: "open",
             body:       `{"username":"newbie","email":"newbie@example.test","password":"short"}`,
-            wantStatus: http.StatusBadRequest, wantCode: "PASSWORD_INVALID",
+            wantStatus: http.StatusBadRequest, wantCode: "VALIDATION_FAILED",
         },
         {
             name: "reserved username answers exactly like a taken one", mode: "open",
             body:       `{"username":"admin","email":"newbie@example.test","password":"correct-horse-battery-staple"}`,
-            wantStatus: http.StatusConflict, wantCode: "USERNAME_TAKEN",
+            wantStatus: http.StatusConflict, wantCode: "CONFLICT",
         },
         {
             name: "reserved name followed by digits", mode: "open",
             body:       `{"username":"root2","email":"newbie@example.test","password":"correct-horse-battery-staple"}`,
-            wantStatus: http.StatusConflict, wantCode: "USERNAME_TAKEN",
+            wantStatus: http.StatusConflict, wantCode: "CONFLICT",
         },
         {
             name: "NFKC-folded reserved name (fullwidth a)", mode: "open",
             body:       `{"username":"\uff41dmin","email":"newbie@example.test","password":"correct-horse-battery-staple"}`,
-            wantStatus: http.StatusConflict, wantCode: "USERNAME_TAKEN",
+            wantStatus: http.StatusConflict, wantCode: "CONFLICT",
         },
         {
             name: "duplicate username", mode: "open",
             body:       `{"username":"alice","email":"newbie@example.test","password":"correct-horse-battery-staple"}`,
             byUsername: taken(existing), byEmail: notFound,
-            wantStatus: http.StatusConflict, wantCode: "USERNAME_TAKEN",
+            wantStatus: http.StatusConflict, wantCode: "CONFLICT",
         },
         {
             name: "duplicate email", mode: "open",
             body:       `{"username":"newbie","email":"alice@example.test","password":"correct-horse-battery-staple"}`,
             byUsername: notFound, byEmail: taken(existing),
-            wantStatus: http.StatusConflict, wantCode: "EMAIL_TAKEN",
+            wantStatus: http.StatusConflict, wantCode: "CONFLICT",
         },
     }
 
@@ -5053,7 +5053,7 @@ func TestDecodeJSONBodyLimit(t *testing.T) {
     if w.Code != http.StatusBadRequest {
         t.Fatalf("status = %d, want 400", w.Code)
     }
-    if env := decodeEnvelope(t, w); env["error"] != "INVALID_JSON" {
+    if env := decodeEnvelope(t, w); env["error"] != "BAD_REQUEST" {
         t.Fatalf("error = %v, want INVALID_JSON", env["error"])
     }
 }

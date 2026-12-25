@@ -66,28 +66,26 @@ Use the existing standard. Never invent a custom scheme when an RFC, ISO spec, o
 - **404 vs 410**: use 410 when the resource existed and was deliberately removed
 - **400 vs 422**: 400 = unparseable, 422 = parsed but invalid business logic
 - Never use `200` with an error payload — use the appropriate 4xx/5xx code
-- Always return a body on 4xx/5xx — use RFC 7807 Problem Details format (see below)
+- Always return a body on 4xx/5xx — use the canonical error envelope (see below)
 
 ---
 
-## API Error Body — RFC 7807 Problem Details
+## API Error Body
+
+The canonical envelope (RFC 7807-inspired, not the RFC 7807 wire format), served as `application/json`:
 
 ```json
 {
-  "type": "https://example.com/errors/validation-failed",
-  "title": "Validation Failed",
-  "status": 422,
-  "detail": "The 'email' field must be a valid email address.",
-  "instance": "/api/users/register"
+  "ok": false,
+  "error": "VALIDATION_FAILED",
+  "message": "Please enter a valid email address",
+  "details": { "field": "email" }
 }
 ```
 
-- `type`: URI identifying the error class (may be a docs URL or `about:blank`)
-- `title`: short human-readable summary — does not change per occurrence
-- `status`: HTTP status code (integer)
-- `detail`: human-readable explanation specific to this occurrence
-- `instance`: URI of the specific request that failed (optional)
-- `Content-Type` header: `application/problem+json`
+- `error`: machine-readable SCREAMING_SNAKE_CASE code; common ones: `BAD_REQUEST`, `VALIDATION_FAILED` (400), `UNAUTHORIZED`, `TOKEN_EXPIRED`, `TOKEN_INVALID`, `2FA_REQUIRED`, `2FA_INVALID` (401), `FORBIDDEN`, `CSRF_FAILED` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405), `CONFLICT` (409), `CONTENT_TOO_LARGE` (413), `RATE_LIMITED` (429), `SERVER_ERROR` (500), `MAINTENANCE` (503)
+- `message`: human-readable and safe to show; `details`: optional structured context, never stack traces or internals
+- Success is `{ "ok": true, "data": ... }`
 
 ---
 
@@ -127,7 +125,6 @@ Examples: `1.0.0`, `2.3.1`, `1.0.0-alpha.1`, `1.0.0+20260513`
 | Type | Use |
 |------|-----|
 | `application/json` | JSON API responses |
-| `application/problem+json` | RFC 7807 error responses |
 | `application/octet-stream` | Binary / unknown file download |
 | `application/x-www-form-urlencoded` | HTML form POST |
 | `multipart/form-data` | File upload forms |

@@ -83,14 +83,14 @@ Every list route takes `page` (from 1) and `limit` and answers with one `paginat
 }
 ```
 
-### Error body — RFC 7807 Problem Details
+### Error body
 
 See `standards_reference.md` for the full format. Short reference:
 
 ```json
 {
   "ok": false,
-  "error": "VALIDATION_ERROR",
+  "error": "VALIDATION_FAILED",
   "message": "Please enter a valid email address",
   "details": { "field": "email" }
 }
