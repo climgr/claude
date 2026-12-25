@@ -50,60 +50,39 @@ GeoIP is a **risk signal** — a hint that helps layer defense. It is never the 
 
 **Why not sole control:** VPNs and proxies trivially bypass country checks. GeoIP is meaningful when combined with other signals (failed auth, unusual patterns, known bad ASNs), not as a standalone gate.
 
+GeoIP is always active (no enable/disable setting), deny-only, and fails open: a missing database or failed lookup never blocks a request. Private and loopback addresses are never looked up.
+
 ### Database
 
-| Field | Value |
-|-------|-------|
-| Source | [ip-location-db](https://github.com/sapics/ip-location-db) — GitHub Releases (mixed licenses: PDDL, CC BY 4.0, CC BY-SA 4.0) |
-| Formats | ASN (`.mmdb`), country (`.mmdb`), city (`.mmdb` — IPv4/IPv6 split only) |
-| Storage path | `{data_dir}/security/geoip/` |
-| Update cadence | Daily (PDDL), monthly (CC BY 4.0), twice weekly (GeoLite2/CC BY-SA 4.0) |
-| On first run | Download databases before serving any GeoIP-dependent request |
+- Source: [ip-location-db](https://github.com/sapics/ip-location-db) GitHub Release assets; the jsDelivr npm packages stopped updating June 17, 2026 — never use them
+- Base URL: `https://github.com/sapics/ip-location-db/releases/download/latest/{filename}`
+- Storage: `{data_dir}/security/geoip/`; never embedded in the binary
+- Download on first run; update weekly (built-in scheduler); older than 21 days is stale (health `degraded`, still used)
+- Upstream `.sha256` sidecars are wrong — no checksum gate
+- **No MaxMind GeoLite2** (EULA), as source or fallback
 
-MMDB files are downloaded from GitHub Releases. The npm/jsDelivr distribution was deprecated June 18, 2026. Base URL:
+| Category | File | License |
+|----------|------|---------|
+| ASN | `origin-asn.mmdb` | PDDL |
+| Country | `user-country.mmdb` | PDDL |
+| City IPv4 | `dbip-city-ipv4.mmdb` | CC BY 4.0 |
+| City IPv6 | `dbip-city-ipv6.mmdb` | CC BY 4.0 |
 
-```
-https://github.com/sapics/ip-location-db/releases/download/latest/{filename}
-```
-
-Representative files (all tiers, all enabled by default):
-
-```
-# Country — PDDL (daily, no attribution)
-user-country.mmdb        server-country.mmdb        iptoasn-country.mmdb
-# Country — CC BY 4.0 (monthly, credit: DB-IP.com)
-dbip-country.mmdb
-# Country — GeoLite2/CC BY-SA 4.0 (twice weekly; free redistribution, no MaxMind account)
-geolite2-country.mmdb
-
-# City — CC BY 4.0 (monthly; IPv4 and IPv6 separate — no combined MMDB available)
-dbip-city-ipv4.mmdb      dbip-city-ipv6.mmdb
-# City — GeoLite2/CC BY-SA 4.0 (twice weekly)
-geolite2-city-ipv4.mmdb  geolite2-city-ipv6.mmdb
-
-# ASN — PDDL (daily, no attribution)
-origin-asn.mmdb          iptoasn-asn.mmdb
-# ASN — CC BY 4.0 (monthly, credit: DB-IP.com)
-dbip-asn.mmdb
-# ASN — GeoLite2/CC BY-SA 4.0 (twice weekly)
-geolite2-asn.mmdb
-```
+City data requires `<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>` on the about page and in `LICENSE.md`.
 
 ### Middleware order
 
-GeoIP applies **after** the allowlist. Allowlisted IPs bypass blocklist, rate limit, and GeoIP — they do NOT bypass authentication or authorization.
+GeoIP runs after the allowlist, blocklist and rate limiter, before authentication. Allowlisted IPs bypass blocklist, rate limit, and GeoIP — they do NOT bypass authentication or authorization.
 
 ```
-Allowlist(4) → RateLimit(6) → GeoIP(7) → Auth(8+)
+Allowlist → Blocklist → RateLimit → GeoIP → Auth
 ```
-
-Numbers match a priority-ordered middleware chain; adapt to your framework's conventions.
 
 ### Configuration
 
 - `deny_countries`: ISO 3166-1 alpha-2 list — block these countries
 - `allow_countries`: whitelist mode — only allow these countries (overrides deny)
-- Both default to empty (off); opt-in from admin panel or config file
+- Both default to empty (nothing blocked); set from admin panel or config file
 - Document the active policy in `{project_dir}/IDEA.md` for any production deployment that uses country blocking
 
 ### Privacy
@@ -115,22 +94,18 @@ IP-derived location is **PII under GDPR** and similar regulations in most jurisd
 
 ### Go Implementation
 
-**Do NOT use `geoip2-golang`** (`github.com/oschwald/geoip2-golang`) with ip-location-db files. That library enforces an allowlist of MaxMind-branded `database_type` strings (`GeoLite2-ASN`, `GeoIP2-City`, etc.). ip-location-db uses its own type strings — `geoip2.Open()` returns `InvalidDatabaseError`.
+**Do NOT use `geoip2-golang`** (`github.com/oschwald/geoip2-golang`) with ip-location-db files. That library accepts only MaxMind `database_type` strings and rejects the ip-location-db ones.
 
 **Use `maxminddb-golang`** (`github.com/oschwald/maxminddb-golang`) directly — the underlying low-level library with no type restriction.
 
 #### `database_type` strings (embedded in the MMDB binary)
 
-| File pattern | `database_type` |
+| File | `database_type` |
 |---|---|
-| `*-asn-ipv4.mmdb` | `asn ipv4` |
-| `*-asn-ipv6.mmdb` | `asn ipv6` |
-| `*-asn.mmdb` (combined) | `asn ipvAll` |
-| `*-country-ipv4.mmdb` | `country ipv4` |
-| `*-country-ipv6.mmdb` | `country ipv6` |
-| `*-country.mmdb` (combined) | `country ipvAll` |
-| `*-city-ipv4.mmdb` | `city ipv4` |
-| `*-city-ipv6.mmdb` | `city ipv6` |
+| `origin-asn.mmdb` | `ASN (compat=GeoLite2-ASN)` |
+| `user-country.mmdb` | `Country (compat=GeoLite2-Country)` |
+| `dbip-city-ipv4.mmdb` | `city ipv4` |
+| `dbip-city-ipv6.mmdb` | `city ipv6` |
 
 #### Go struct definitions (tag names match actual MMDB field names)
 
@@ -145,8 +120,10 @@ type ASNRecord struct {
 
 // Country lookup
 type CountryRecord struct {
-    // ISO 3166-1 alpha-2
-    CountryCode string `maxminddb:"country_code"`
+    // ISO 3166-1 alpha-2; the top-level country_code is deprecated
+    Country struct {
+        ISOCode string `maxminddb:"iso_code"`
+    } `maxminddb:"country"`
 }
 
 // City lookup — all fields are present; empty string when not populated
@@ -182,7 +159,7 @@ if err := db.Lookup(ip, &record); err != nil {
 // record.ASN == 15169, record.Org == "Google LLC"
 ```
 
-Use separate `db` handles for IPv4 and IPv6 files when splitting by protocol, or the combined `asn.mmdb` / `country.mmdb` for both. The combined files accept both address families.
+The ASN and Country files cover both address families; City needs one `db` handle per family.
 
 ---
 
@@ -213,8 +190,8 @@ Run the vulnerability scanner as part of the commit pre-flight (alongside the li
 | Database | Storage path | Source | Cadence |
 |----------|-------------|--------|---------|
 | NVD/NIST CVE feeds | `{data_dir}/security/cve/` | NIST NVD | Daily |
-| Trivy DB | `{data_dir}/security/trivy/` | `ghcr.io/aquasecurity/trivy-db` | Daily |
-| IP Blocklists | `{data_dir}/security/blocklists/` | Configurable per project | Daily |
+| Trivy DB (opt-in) | `{data_dir}/security/trivy/` | `ghcr.io/aquasecurity/trivy-db` | Daily |
+| IP/domain blocklists | `{data_dir}/security/blocklists/` | Configurable per project | Daily |
 
 Update all security databases on a built-in scheduler. Never depend on host cron or systemd timers.
 
