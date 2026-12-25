@@ -1095,6 +1095,7 @@ import (
     "html"
     "net/http"
     "strings"
+    "sync"
     "time"
 )
 
@@ -1190,6 +1191,71 @@ func LoadUser(db AuthDB) func(http.Handler) http.Handler {
     }
 }
 
+// limit.auth_failures (set from config at startup): failed authentications per IP, per token prefix and server-wide.
+var (
+    AuthFailureLimit        = 5
+    AuthFailureWindow int64 = 900
+    AuthFailurePrefixLimit  = 20
+    AuthFailureGlobalLimit  = 1000
+)
+
+var authFailures = struct {
+    sync.Mutex
+    m map[string][]int64
+}{m: map[string][]int64{}}
+
+func failureCount(key string, record bool) int {
+    authFailures.Lock()
+    defer authFailures.Unlock()
+    now := time.Now().Unix()
+    kept := authFailures.m[key][:0]
+    for _, at := range authFailures.m[key] {
+        if at > now-AuthFailureWindow {
+            kept = append(kept, at)
+        }
+    }
+    if record {
+        kept = append(kept, now)
+    }
+    authFailures.m[key] = kept
+    return len(kept)
+}
+
+// AuthLocked reports whether ip has spent its failure budget; every request from it is then refused.
+func AuthLocked(ip string) bool { return failureCount("ip:"+ip, false) >= AuthFailureLimit }
+
+// RecordAuthFailure counts one failed authentication and reports whether the prefix or
+// server-wide budget is now spent; those two never block a request that presents a valid token.
+func RecordAuthFailure(ip, prefix string) (spent bool) {
+    failureCount("ip:"+ip, true)
+    spent = failureCount("global", true) > AuthFailureGlobalLimit
+    if prefix != "" {
+        spent = failureCount("prefix:"+prefix, true) > AuthFailurePrefixLimit || spent
+    }
+    return spent
+}
+
+// ResetAuthFailures clears every counter.
+func ResetAuthFailures() {
+    authFailures.Lock()
+    defer authFailures.Unlock()
+    authFailures.m = map[string][]int64{}
+}
+
+// rejectToken answers a failed bearer check: 429 once a shared budget is spent, else 401.
+func rejectToken(w http.ResponseWriter, r *http.Request, realm, raw string) {
+    prefix := ""
+    if len(raw) >= 8 {
+        prefix = raw[:8]
+    }
+    if RecordAuthFailure(ClientIP(r), prefix) {
+        writeRateLimited(w, AuthFailureWindow)
+        return
+    }
+    bearerChallenge(w, realm, "invalid_token")
+    writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Invalid or expired token"}`)
+}
+
 // bearerToken returns the token from `Authorization: Bearer {token}`. Bearer is the
 // ONLY accepted form: X-API-Key, API-Key, X-Auth-Token, X-Access-Token, X-Token, Token,
 // Basic, Digest and a `?token=` query parameter are never read, so such a request is
@@ -1230,6 +1296,10 @@ var tokenPrefixOwner = map[string]string{"adm": "admin", "usr": "user", "org": "
 func RequireToken(db AuthDB, realm string) func(http.Handler) http.Handler {
     return func(next http.Handler) http.Handler {
         return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+            if AuthLocked(ClientIP(r)) {
+                writeRateLimited(w, AuthFailureWindow)
+                return
+            }
             raw := bearerToken(r)
             if raw == "" {
                 bearerChallenge(w, realm, "")
@@ -1241,16 +1311,14 @@ func RequireToken(db AuthDB, realm string) func(http.Handler) http.Handler {
             prefix, body, found := strings.Cut(raw, "_")
             wantOwner, known := tokenPrefixOwner[prefix]
             if !found || !known || len(body) != 32 {
-                bearerChallenge(w, realm, "invalid_token")
-                writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Invalid or expired token"}`)
+                rejectToken(w, r, realm, raw)
                 return
             }
             sum := sha256.Sum256([]byte(raw))
             hash := hex.EncodeToString(sum[:])
             ownerType, ownerID, tokenID, scope, expiresAt, err := db.GetToken(r.Context(), hash)
             if err != nil || ownerType != wantOwner || (expiresAt != nil && time.Now().Unix() > *expiresAt) {
-                bearerChallenge(w, realm, "invalid_token")
-                writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Invalid or expired token"}`)
+                rejectToken(w, r, realm, raw)
                 return
             }
             // An agent token (adm_/usr_/org_ with scope `agent`) is valid only on the agents/*
@@ -1631,6 +1699,7 @@ helpers. `{MODULE}` is the Go module path discovered in Step 1.
 package handler
 
 import (
+    "time"
     "context"
     "encoding/json"
     "errors"
@@ -1808,6 +1877,14 @@ func (h *Handler) adminCookiePath() string {
     return "/server"
 }
 
+// authResponseFloor is the constant minimum time of a response that could reveal whether an account exists.
+const authResponseFloor = 100 * time.Millisecond
+
+// responseFloor, deferred at the top of a covered handler, holds the response until the floor has passed.
+func responseFloor(start time.Time) {
+    time.Sleep(authResponseFloor - time.Since(start))
+}
+
 // clientIP is the trusted-proxy aware client address (Step 7).
 func clientIP(r *http.Request) string { return middleware.ClientIP(r) }
 ```
@@ -1929,6 +2006,7 @@ import (
     "strings"
     "time"
 
+    "{MODULE}/src/middleware"
     "{MODULE}/src/model"
 )
 
@@ -1953,6 +2031,7 @@ type loginRequest struct {
 // never differ in timing or in the response. On success admins are sent to
 // `/server/{admin_path}` and users to `/users` (or a same-site `?redirect=` path).
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
     var req loginRequest
     if !decodeJSON(w, r, &req) {
         return
@@ -1999,6 +2078,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     case user != nil && user.PasswordHash != "" && userOK:
         h.loginUser(w, r, user)
     default:
+        middleware.RecordAuthFailure(clientIP(r), "")
         writeInvalidCredentials(w)
     }
 }
@@ -2364,6 +2444,7 @@ type registerRequest struct {
 // runs before body parsing so that in "private" mode the route is
 // indistinguishable from one that does not exist.
 func (h *Handler) UserRegister(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
     if h.Auth.Users.Registration.Mode != "open" {
         writeNotFound(w)
         return
@@ -2588,6 +2669,7 @@ type inviteAcceptRequest struct {
 
 // UserAcceptInvite handles POST /api/{api_version}/server/auth/invite/user/{code}.
 func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
     var req inviteAcceptRequest
     if !decodeJSON(w, r, &req) {
         return
@@ -2725,6 +2807,7 @@ type passwordResetRequest struct {
 // Every path returns the same body — the response never confirms whether the
 // address has an account.
 func (h *Handler) UserPasswordResetRequest(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
     const generic = "If an account exists, a reset link was sent"
 
     var req passwordResetRequest
@@ -2773,6 +2856,7 @@ type passwordResetConfirmRequest struct {
 
 // UserPasswordResetConfirm handles POST /server/auth/password/reset and its /api/{api_version}/server/auth/password/reset mirror.
 func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
     var req passwordResetConfirmRequest
     if !decodeJSON(w, r, &req) {
         return
@@ -2813,6 +2897,7 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
 
 // UserEmailVerify handles GET /server/auth/verify/{code} and its /api/{api_version}/server/auth/verify/{code} mirror.
 func (h *Handler) UserEmailVerify(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
     id, userID, _, expiresAt, used, err := h.DB.GetEmailVerification(r.Context(), model.HashToken(pathParam(r, "code")))
     if err != nil || used {
         writeErr(w, http.StatusBadRequest, "VERIFICATION_INVALID",
@@ -3437,6 +3522,7 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
 // AcceptOrgInvite handles GET /api/{api_version}/orgs/invites/{token} for any
 // logged-in user.
 func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
     invite, err := h.DB.GetOrgInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "token")))
     if err != nil || invite == nil || invite.Accepted {
         writeErr(w, http.StatusBadRequest, "INVITE_INVALID", "This invite link is no longer valid")
@@ -5360,6 +5446,21 @@ func TestSessionLookupByHashAndIdle(t *testing.T) {
         if w.Code != tc.want {
             t.Fatalf("status = %d, want %d", w.Code, tc.want)
         }
+    }
+}
+
+// TestAuthFailureLockout covers the per-IP lockout and the shared budgets.
+func TestAuthFailureLockout(t *testing.T) {
+    ResetAuthFailures()
+    defer ResetAuthFailures()
+    for i := 0; i < AuthFailureLimit; i++ {
+        if AuthLocked("198.51.100.7") {
+            t.Fatalf("locked after %d failures", i)
+        }
+        RecordAuthFailure("198.51.100.7", "usr_abcd")
+    }
+    if !AuthLocked("198.51.100.7") || AuthLocked("198.51.100.8") {
+        t.Fatal("only the failing address is locked")
     }
 }
 ```

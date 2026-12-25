@@ -1452,6 +1452,57 @@ pub async fn load_user(
     next.run(req).await
 }
 
+// limit.auth_failures: failed authentications per IP, per token prefix and server-wide, in a 900 s window.
+pub const AUTH_FAILURE_LIMIT: usize = 5;
+pub const AUTH_FAILURE_WINDOW: i64 = 900;
+pub const AUTH_FAILURE_PREFIX_LIMIT: usize = 20;
+pub const AUTH_FAILURE_GLOBAL_LIMIT: usize = 1000;
+
+fn failure_count(key: &str, record: bool) -> usize {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static FAILURES: OnceLock<Mutex<HashMap<String, Vec<i64>>>> = OnceLock::new();
+    let now = chrono::Utc::now().timestamp();
+    let mut map = FAILURES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let hits = map.entry(key.to_string()).or_default();
+    hits.retain(|at| *at > now - AUTH_FAILURE_WINDOW);
+    if record {
+        hits.push(now);
+    }
+    hits.len()
+}
+
+// auth_locked reports whether ip has spent its failure budget; every request from it is then refused.
+pub fn auth_locked(ip: &str) -> bool {
+    failure_count(&format!("ip:{ip}"), false) >= AUTH_FAILURE_LIMIT
+}
+
+// record_auth_failure counts one failed authentication and reports whether the prefix or server-wide
+// budget is now spent; those two never block a request that presents a valid token.
+pub fn record_auth_failure(ip: &str, prefix: &str) -> bool {
+    failure_count(&format!("ip:{ip}"), true);
+    let mut spent = failure_count("global", true) > AUTH_FAILURE_GLOBAL_LIMIT;
+    if !prefix.is_empty() {
+        spent = failure_count(&format!("prefix:{prefix}"), true) > AUTH_FAILURE_PREFIX_LIMIT || spent;
+    }
+    spent
+}
+
+pub fn too_many_failures() -> Response {
+    let body = json!({"ok": false, "error": "RATE_LIMITED", "message": "Too many requests"});
+    let mut res = (StatusCode::TOO_MANY_REQUESTS, axum::Json(body)).into_response();
+    res.headers_mut().insert("Retry-After", axum::http::HeaderValue::from(AUTH_FAILURE_WINDOW));
+    res
+}
+
+// reject_token answers a failed bearer check: 429 once a shared budget is spent, else 401.
+fn reject_token(ip: &str, raw: &str, realm: &str) -> Response {
+    if record_auth_failure(ip, raw.get(..8).unwrap_or("")) {
+        return too_many_failures();
+    }
+    with_challenge(unauthorized("Invalid or expired token"), bearer_challenge(realm, Some("invalid_token")))
+}
+
 // require_token validates the Bearer token and sets the owner ID (AdminId, UserId or OrgId)
 // plus TokenContext in the request extensions. The realm is `state.cfg.server.name`
 // ({project_name}). A missing token is 401 with `WWW-Authenticate: Bearer realm="{project_name}"`;
@@ -1463,6 +1514,15 @@ pub async fn require_token(
     next: Next,
 ) -> Response {
     let realm = state.cfg.server.name.clone();
+    // Without connection info the peer is unspecified, which shares one budget.
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)), |c| c.0);
+    let ip = crate::middlewares::rate_limit::client_ip(req.headers(), peer);
+    if auth_locked(&ip) {
+        return too_many_failures();
+    }
     let Some(raw) = bearer_token(&req) else {
         return with_challenge(
             unauthorized("Authentication required"),
@@ -1476,10 +1536,7 @@ pub async fn require_token(
         Some(("usr", body)) if body.len() == 32 => "user",
         Some(("org", body)) if body.len() == 32 => "org",
         _ => {
-            return with_challenge(
-                unauthorized("Invalid or expired token"),
-                bearer_challenge(&realm, Some("invalid_token")),
-            );
+            return reject_token(&ip, &raw, &realm);
         }
     };
     let hash = hash_token(&raw);
@@ -1514,10 +1571,7 @@ pub async fn require_token(
             }
             next.run(req).await
         }
-        _ => with_challenge(
-            unauthorized("Invalid or expired token"),
-            bearer_challenge(&realm, Some("invalid_token")),
-        ),
+        _ => reject_token(&ip, &raw, &realm),
     }
 }
 
@@ -1677,28 +1731,48 @@ pub fn rate_limit_for(
           req: Request<Body>,
           next: Next| {
         Box::pin(async move {
-            let bucket = format!("{key}:{}", client_ip(req.headers(), addr));
-            let now = chrono::Utc::now().timestamp();
-            let window_start = now - window_secs;
-
-            let count = match state.db.count_rate_limit_hits(&bucket, window_start).await {
-                Ok(c) => c,
-                // The limit stays enforced from memory while the counter store is down; it never fails open.
-                Err(_) => {
-                    if !memory_allow(&bucket, max, window_start, now) {
-                        return rate_limited(window_secs);
-                    }
-                    return next.run(req).await;
-                }
-            };
-            if count >= max {
-                return rate_limited(window_secs);
+            // Responses that could reveal whether an account exists never return before the floor.
+            let floor = key
+                .starts_with("server.auth.")
+                .then(|| tokio::time::Instant::now() + std::time::Duration::from_millis(100));
+            let response = limited(key, max, window_secs, state, addr, req, next).await;
+            if let Some(deadline) = floor {
+                tokio::time::sleep_until(deadline).await;
             }
-            // Non-fatal — proceed even if we couldn't record the hit
-            let _ = state.db.record_rate_limit_hit(&bucket, now).await;
-            next.run(req).await
+            response
         })
     }
+}
+
+async fn limited(
+    key: &str,
+    max: i64,
+    window_secs: i64,
+    state: Arc<crate::state::AppState>,
+    addr: SocketAddr,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let bucket = format!("{key}:{}", client_ip(req.headers(), addr));
+    let now = chrono::Utc::now().timestamp();
+    let window_start = now - window_secs;
+
+    let count = match state.db.count_rate_limit_hits(&bucket, window_start).await {
+        Ok(c) => c,
+        // The limit stays enforced from memory while the counter store is down; it never fails open.
+        Err(_) => {
+            if !memory_allow(&bucket, max, window_start, now) {
+                return rate_limited(window_secs);
+            }
+            return next.run(req).await;
+        }
+    };
+    if count >= max {
+        return rate_limited(window_secs);
+    }
+    // Non-fatal — proceed even if we couldn't record the hit
+    let _ = state.db.record_rate_limit_hit(&bucket, now).await;
+    next.run(req).await
 }
 
 fn rate_limited(retry_after: i64) -> Response {
@@ -2074,6 +2148,8 @@ pub async fn login(
             return login_user(&state, &headers, peer, user, safe_redirect(query.get("redirect"), "/users")).await;
         }
     }
+    // A failed password login counts against the same per-IP budget.
+    crate::middlewares::auth::record_auth_failure(&request_ip(&headers, peer), "");
     err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS)
 }
 
