@@ -376,7 +376,11 @@ CREATE INDEX IF NOT EXISTS idx_password_resets_user  ON password_resets(user_id)
 
 CREATE TABLE IF NOT EXISTS email_verifications (
     id          TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- user or admin; user_id is users.id or admins.id
+    user_type   TEXT NOT NULL DEFAULT 'user',
+    user_id     INTEGER NOT NULL,
+    -- account or notification
+    purpose     TEXT NOT NULL DEFAULT 'account',
     email       TEXT NOT NULL,
     token_hash  TEXT UNIQUE NOT NULL,
     created_at  INTEGER NOT NULL,
@@ -385,7 +389,18 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     used        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_email_verif_token ON email_verifications(token_hash);
-CREATE INDEX IF NOT EXISTS idx_email_verif_user  ON email_verifications(user_id);
+CREATE INDEX IF NOT EXISTS idx_email_verif_user  ON email_verifications(user_type, user_id);
+
+-- created on first save; a missing row means the defaults
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    theme         TEXT NOT NULL DEFAULT 'dark',
+    font_size     TEXT NOT NULL DEFAULT 'medium',
+    date_format   TEXT NOT NULL DEFAULT 'auto',
+    time_format   TEXT NOT NULL DEFAULT 'auto',
+    reduce_motion INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
 
 CREATE TABLE IF NOT EXISTS user_invites (
     -- crypto/rand 32-byte hex
@@ -1357,6 +1372,20 @@ import (
     "strings"
 )
 
+// Appearance maps the appearance columns of `user_preferences`.
+type Appearance struct {
+    Theme        string `db:"theme" json:"theme"`
+    FontSize     string `db:"font_size" json:"font_size"`
+    DateFormat   string `db:"date_format" json:"date_format"`
+    TimeFormat   string `db:"time_format" json:"time_format"`
+    ReduceMotion bool   `db:"reduce_motion" json:"reduce_motion"`
+}
+
+// DefaultAppearance is what an account without saved preferences has.
+func DefaultAppearance() Appearance {
+    return Appearance{Theme: "dark", FontSize: "medium", DateFormat: "auto", TimeFormat: "auto"}
+}
+
 type CustomDomain struct {
     ID     int64  `db:"id" json:"id"`
     Domain string `db:"domain" json:"domain"`
@@ -2238,7 +2267,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 // formBooleans are the fields a form sends as a checkbox or hidden flag.
-var formBooleans = map[string]bool{"acknowledged": true}
+var formBooleans = map[string]bool{
+    "acknowledged": true, "show_email": true, "show_orgs": true, "org_visibility": true,
+    "allow_invites": true, "reduce_motion": true,
+}
 
 func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
     r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -2252,7 +2284,9 @@ func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
             continue
         }
         if formBooleans[key] {
-            fields[key] = values[0] != "" && values[0] != "false" && values[0] != "0"
+            // a checkbox follows its hidden 0 field, so the last value wins
+            last := values[len(values)-1]
+            fields[key] = last != "" && last != "false" && last != "0"
             continue
         }
         fields[key] = values[0]
@@ -2602,6 +2636,16 @@ type Store interface {
     CreateEmailVerification(ctx context.Context, id string, userID int64, email, tokenHash string, createdAt, expiresAt int64) error
     GetEmailVerification(ctx context.Context, tokenHash string) (id string, userID int64, email string, expiresAt int64, used bool, err error)
     MarkEmailVerificationUsed(ctx context.Context, id string) error
+    // The two methods above act on user_type 'user' rows only; admin address changes use these.
+    CreateAdminEmailVerification(ctx context.Context, id string, adminID int64, purpose, email, tokenHash string, createdAt, expiresAt int64) error
+    // GetAdminEmailVerification returns ErrNotFound when no admin row has this token.
+    GetAdminEmailVerification(ctx context.Context, tokenHash string) (id string, adminID int64, purpose, email string, expiresAt int64, used bool, err error)
+    // SetAdminEmail and SetAdminUsername return ErrConflict when another admin holds the value.
+    SetAdminEmail(ctx context.Context, adminID int64, email string) error
+    SetAdminUsername(ctx context.Context, adminID int64, username string) error
+    // GetAppearance returns ErrNotFound when the account saved none.
+    GetAppearance(ctx context.Context, userID int64) (model.Appearance, error)
+    SaveAppearance(ctx context.Context, userID int64, a model.Appearance) error
     CreateUserInvite(ctx context.Context, i *model.UserInvite) error
     GetUserInviteByTokenHash(ctx context.Context, hash string) (*model.UserInvite, error)
     GetUserInviteByUsername(ctx context.Context, username string) (*model.UserInvite, error)
@@ -4846,6 +4890,10 @@ func (h *Handler) UserEmailVerify(w http.ResponseWriter, r *http.Request) {
         token = req.Token
     }
     id, userID, _, expiresAt, used, err := h.DB.GetEmailVerification(r.Context(), model.HashToken(token))
+    if errors.Is(err, ErrNotFound) {
+        h.verifyAdminEmail(w, r, token)
+        return
+    }
     if err != nil || used {
         writeErr(w, http.StatusBadRequest, "INVALID_VERIFICATION_TOKEN",
             "This verification link is no longer valid")
@@ -4857,6 +4905,34 @@ func (h *Handler) UserEmailVerify(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := h.DB.SetUserEmailVerified(r.Context(), userID); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.MarkEmailVerificationUsed(r.Context(), id); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"verified": true})
+}
+
+// verifyAdminEmail applies a pending admin address change; the old address stays until then.
+func (h *Handler) verifyAdminEmail(w http.ResponseWriter, r *http.Request, token string) {
+    id, adminID, purpose, email, expiresAt, used, err := h.DB.GetAdminEmailVerification(r.Context(), model.HashToken(token))
+    if err != nil || used || time.Now().Unix() > expiresAt {
+        writeErr(w, http.StatusBadRequest, "INVALID_VERIFICATION_TOKEN",
+            "This verification link is no longer valid")
+        return
+    }
+    if purpose == "notification" {
+        err = h.DB.SetAdminNotificationEmail(r.Context(), adminID, email)
+    } else {
+        err = h.DB.SetAdminEmail(r.Context(), adminID, email)
+    }
+    if errors.Is(err, ErrConflict) {
+        writeErr(w, http.StatusConflict, "CONFLICT", "An account with that email already exists")
+        return
+    }
+    if err != nil {
         writeInternal(w)
         return
     }
@@ -5429,16 +5505,21 @@ func (h *Handler) UserInviteRevoke(w http.ResponseWriter, r *http.Request) {
 |---|---|---|
 | `GET\|PATCH /users/settings` | `UserSettings` · `UserSettingsUpdate` (web page `/users/settings`) | RequireUser |
 | `GET\|PATCH /users/settings/privacy` | `UserPrivacy` · `UserPrivacyUpdate` | RequireUser |
+| `GET\|PATCH /users/settings/appearance` (web form: `POST` to the same path) | `UserAppearance` · `UserAppearanceUpdate` | RequireUser |
 | `GET /users/{username}` | `PublicProfile` (register after every fixed `/users/*` route) | none |
 | `PATCH /server/{admin_path}/{admin_username}/profile` | `AdminProfileUpdate` (notification email; current password) | RequireAdmin |
 | `GET\|PATCH /orgs/{slug}/settings` | `OrgSettings` · `OrgSettingsUpdate` (change: owner only) | RequireUser |
 
-An admin's username and account-email change (with verification of the new address) is not built.
+A new admin address waits for its verification link while verification is in effect (`GET|POST /server/auth/verify/{token}`).
 
 ```go
 package handler
 
 import (
+    "slices"
+    "errors"
+    "encoding/json"
+    "context"
     "net/http"
     "net/url"
     "strings"
@@ -5599,12 +5680,40 @@ func (h *Handler) PublicProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 type adminProfileRequest struct {
-    NotificationEmail string `json:"notification_email"`
-    CurrentPassword   string `json:"current_password"`
+    // an omitted key is kept; an empty notification_email clears it
+    Username          *string `json:"username"`
+    Email             *string `json:"email"`
+    NotificationEmail *string `json:"notification_email"`
+    // required when an address changes; a new account email also needs the second factor
+    CurrentPassword string          `json:"current_password"`
+    TOTPCode        string          `json:"totp_code"`
+    ChallengeID     string          `json:"challenge_id"`
+    Credential      json.RawMessage `json:"credential"`
 }
 
-// AdminProfileUpdate handles PATCH .../{admin_username}/profile. An empty notification_email
-// clears it.
+// emailProofRequired reports whether a new address waits for its verification link.
+func (h *Handler) emailProofRequired() bool {
+    return h.Auth.Users.RequireEmailVerification && h.Mail != nil && h.Mail.Configured()
+}
+
+func (h *Handler) sendAdminVerification(ctx context.Context, adminID int64, purpose, email string) error {
+    raw, err := model.NewSessionID()
+    if err != nil {
+        return err
+    }
+    id, err := model.NewSessionID()
+    if err != nil {
+        return err
+    }
+    now := time.Now().Unix()
+    if err := h.DB.CreateAdminEmailVerification(ctx, id, adminID, purpose, email, model.HashToken(raw), now, now+emailVerificationTTL); err != nil {
+        return err
+    }
+    return h.Mail.Send(ctx, email, "Verify your email address",
+        "Confirm the change: "+h.BaseURL+"/server/auth/verify/"+raw)
+}
+
+// AdminProfileUpdate handles PATCH .../{admin_username}/profile.
 func (h *Handler) AdminProfileUpdate(w http.ResponseWriter, r *http.Request) {
     admin, ok := h.adminSelf(w, r)
     if !ok {
@@ -5614,22 +5723,173 @@ func (h *Handler) AdminProfileUpdate(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
-    if !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
-        writeInvalidCredentials(w)
-        return
+    invalid := func(message string) { writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", message) }
+
+    username := admin.Username
+    if req.Username != nil {
+        username = model.NormalizeName(*req.Username)
     }
-    email := model.NormalizeEmail(req.NotificationEmail)
-    if email != "" {
-        if err := model.ValidateEmail(email); err != nil {
-            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+    email := admin.Email
+    if req.Email != nil {
+        email = model.NormalizeEmail(*req.Email)
+    }
+    notification := admin.NotificationEmail
+    if req.NotificationEmail != nil {
+        notification = model.NormalizeEmail(*req.NotificationEmail)
+    }
+    renamed, newEmail, newNotification := username != admin.Username, email != admin.Email, notification != admin.NotificationEmail
+
+    // Everything is checked before anything is written.
+    if renamed {
+        if err := model.ValidateAdminUsername(username, nil); err != nil {
+            writeUsernameInvalid(w, err)
+            return
+        }
+        existing, err := h.DB.GetAdminByUsername(r.Context(), username)
+        if err != nil && !errors.Is(err, ErrNotFound) {
+            writeInternal(w)
+            return
+        }
+        if err == nil && existing != nil {
+            writeErr(w, http.StatusConflict, "CONFLICT", "That username is already taken")
             return
         }
     }
-    if err := h.DB.SetAdminNotificationEmail(r.Context(), admin.ID, email); err != nil {
+    if newEmail {
+        if err := model.ValidateEmail(email); err != nil {
+            invalid(err.Error())
+            return
+        }
+    }
+    if newNotification && notification != "" {
+        if err := model.ValidateEmail(notification); err != nil {
+            invalid(err.Error())
+            return
+        }
+    }
+    if newEmail {
+        proof := profileTokenRequest{
+            CurrentPassword: req.CurrentPassword, TOTPCode: req.TOTPCode,
+            ChallengeID: req.ChallengeID, Credential: req.Credential,
+        }
+        if !h.reauthAdmin(w, r, admin, proof) {
+            return
+        }
+    } else if newNotification && !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return
+    }
+
+    pending := []string{}
+    apply := func() error {
+        if renamed {
+            if err := h.DB.SetAdminUsername(r.Context(), admin.ID, username); err != nil {
+                return err
+            }
+        }
+        if newEmail {
+            if h.emailProofRequired() {
+                pending = append(pending, "email")
+                if err := h.sendAdminVerification(r.Context(), admin.ID, "account", email); err != nil {
+                    return err
+                }
+                email = admin.Email
+            } else if err := h.DB.SetAdminEmail(r.Context(), admin.ID, email); err != nil {
+                return err
+            }
+        }
+        if newNotification {
+            // Clearing the address needs no link.
+            if notification != "" && h.emailProofRequired() {
+                pending = append(pending, "notification_email")
+                if err := h.sendAdminVerification(r.Context(), admin.ID, "notification", notification); err != nil {
+                    return err
+                }
+                notification = admin.NotificationEmail
+            } else if err := h.DB.SetAdminNotificationEmail(r.Context(), admin.ID, notification); err != nil {
+                return err
+            }
+        }
+        return nil
+    }
+    if err := apply(); errors.Is(err, ErrConflict) {
+        writeErr(w, http.StatusConflict, "CONFLICT", "That value is already in use")
+        return
+    } else if err != nil {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{"notification_email": email})
+    writeOK(w, http.StatusOK, map[string]any{
+        "username": username, "email": email, "notification_email": notification,
+        "pending_verification": pending,
+    })
+}
+
+// UserAppearance handles GET .../users/settings/appearance.
+func (h *Handler) UserAppearance(w http.ResponseWriter, r *http.Request) {
+    current, ok := h.appearance(w, r)
+    if ok {
+        writeOK(w, http.StatusOK, current)
+    }
+}
+
+func (h *Handler) appearance(w http.ResponseWriter, r *http.Request) (model.Appearance, bool) {
+    current, err := h.DB.GetAppearance(r.Context(), userIDFrom(r))
+    if errors.Is(err, ErrNotFound) {
+        return model.DefaultAppearance(), true
+    }
+    if err != nil {
+        writeInternal(w)
+        return current, false
+    }
+    return current, true
+}
+
+type appearanceRequest struct {
+    Theme        *string `json:"theme"`
+    FontSize     *string `json:"font_size"`
+    DateFormat   *string `json:"date_format"`
+    TimeFormat   *string `json:"time_format"`
+    ReduceMotion *bool   `json:"reduce_motion"`
+}
+
+// UserAppearanceUpdate handles PATCH .../users/settings/appearance; a partial object.
+func (h *Handler) UserAppearanceUpdate(w http.ResponseWriter, r *http.Request) {
+    var req appearanceRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    current, ok := h.appearance(w, r)
+    if !ok {
+        return
+    }
+    for _, field := range []struct {
+        target  *string
+        value   *string
+        allowed []string
+    }{
+        {&current.Theme, req.Theme, []string{"dark", "light", "auto"}},
+        {&current.FontSize, req.FontSize, []string{"small", "medium", "large"}},
+        {&current.DateFormat, req.DateFormat, []string{"auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"}},
+        {&current.TimeFormat, req.TimeFormat, []string{"auto", "12h", "24h"}},
+    } {
+        if field.value == nil {
+            continue
+        }
+        if !slices.Contains(field.allowed, *field.value) {
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Unknown appearance value")
+            return
+        }
+        *field.target = *field.value
+    }
+    if req.ReduceMotion != nil {
+        current.ReduceMotion = *req.ReduceMotion
+    }
+    if err := h.DB.SaveAppearance(r.Context(), userIDFrom(r), current); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, current)
 }
 
 func orgPreferences(o *model.Org) map[string]any {
@@ -8440,6 +8700,51 @@ func TestFailedIssuanceIsRecorded(t *testing.T) {
     err := h.issueCertificate(context.Background(), &model.CustomDomain{Domain: "app.example.test"})
     if err == nil || store.saved == nil || store.saved.SSLStatus != "error" || store.saved.SSLEnabled {
         t.Fatalf("err = %v, saved = %+v", err, store.saved)
+    }
+}
+```
+
+### Appearance (`src/handler/appearance_test.go`)
+
+```go
+package handler
+
+import (
+    "context"
+    "net/http"
+    "net/http/httptest"
+    "strings"
+    "testing"
+
+    "{MODULE}/src/model"
+)
+
+type appearanceStore struct {
+    stubStore
+    saved model.Appearance
+}
+
+func (s *appearanceStore) GetAppearance(context.Context, int64) (model.Appearance, error) {
+    return model.Appearance{}, ErrNotFound
+}
+
+func (s *appearanceStore) SaveAppearance(_ context.Context, _ int64, a model.Appearance) error {
+    s.saved = a
+    return nil
+}
+
+func TestAppearanceFormKeepsDefaults(t *testing.T) {
+    store := &appearanceStore{}
+    h := &Handler{DB: store}
+    r := httptest.NewRequest(http.MethodPost, "/users/settings/appearance",
+        strings.NewReader("theme=light&reduce_motion=0&reduce_motion=1"))
+    r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+    w := httptest.NewRecorder()
+    h.UserAppearanceUpdate(w, r)
+    want := model.DefaultAppearance()
+    want.Theme, want.ReduceMotion = "light", true
+    if w.Code != http.StatusOK || store.saved != want {
+        t.Fatalf("status = %d, saved = %+v", w.Code, store.saved)
     }
 }
 ```

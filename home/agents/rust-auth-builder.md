@@ -383,7 +383,11 @@ CREATE INDEX IF NOT EXISTS idx_password_resets_user  ON password_resets(user_id)
 
 CREATE TABLE IF NOT EXISTS email_verifications (
     id          TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- user or admin; user_id is users.id or admins.id
+    user_type   TEXT NOT NULL DEFAULT 'user',
+    user_id     INTEGER NOT NULL,
+    -- account or notification
+    purpose     TEXT NOT NULL DEFAULT 'account',
     email       TEXT NOT NULL,
     token_hash  TEXT UNIQUE NOT NULL,
     created_at  INTEGER NOT NULL,
@@ -392,7 +396,18 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     used        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_email_verif_token ON email_verifications(token_hash);
-CREATE INDEX IF NOT EXISTS idx_email_verif_user  ON email_verifications(user_id);
+CREATE INDEX IF NOT EXISTS idx_email_verif_user  ON email_verifications(user_type, user_id);
+
+-- created on first save; a missing row means the defaults
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    theme         TEXT NOT NULL DEFAULT 'dark',
+    font_size     TEXT NOT NULL DEFAULT 'medium',
+    date_format   TEXT NOT NULL DEFAULT 'auto',
+    time_format   TEXT NOT NULL DEFAULT 'auto',
+    reduce_motion INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
 
 CREATE TABLE IF NOT EXISTS user_invites (
     -- crypto-random 32-byte hex
@@ -1200,6 +1215,29 @@ pub enum ValidationError {
     // Reserved names are reported to the client exactly like taken names.
     #[error("name is reserved")]
     Reserved,
+}
+
+// The appearance columns of `user_preferences`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
+pub struct Appearance {
+    pub theme: String,
+    pub font_size: String,
+    pub date_format: String,
+    pub time_format: String,
+    pub reduce_motion: bool,
+}
+
+// What an account without saved preferences has.
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            font_size: "medium".to_string(),
+            date_format: "auto".to_string(),
+            time_format: "auto".to_string(),
+            reduce_motion: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -2306,9 +2344,10 @@ Config paths below follow the structs from Step 12 (`state.cfg.server.auth.*`) p
 
 ```rust
 use axum::{
+    body::Bytes,
     extract::{FromRequest, FromRequestParts, Query, Request},
     http::request::Parts,
-    Form,
+   
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -2399,6 +2438,24 @@ impl Page {
 // Input is a request body sent as JSON or as a browser form.
 pub struct Input<T>(pub T);
 
+// The fields a form sends as a checkbox or hidden flag.
+const FORM_BOOLEANS: [&str; 6] =
+    ["acknowledged", "show_email", "show_orgs", "org_visibility", "allow_invites", "reduce_motion"];
+
+// A checkbox follows its hidden 0 field, so the last value wins.
+fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
+    let mut fields = serde_json::Map::new();
+    for (key, value) in url::form_urlencoded::parse(body) {
+        let value = if FORM_BOOLEANS.contains(&key.as_ref()) {
+            serde_json::Value::Bool(!matches!(value.as_ref(), "" | "0" | "false"))
+        } else {
+            serde_json::Value::String(value.into_owned())
+        };
+        fields.insert(key.into_owned(), value);
+    }
+    serde_json::from_value(serde_json::Value::Object(fields)).ok()
+}
+
 impl<S, T> FromRequest<S> for Input<T>
 where
     S: Send + Sync,
@@ -2413,7 +2470,7 @@ where
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
         let parsed = if form {
-            Form::<T>::from_request(req, state).await.map(|Form(v)| v).ok()
+            Bytes::from_request(req, state).await.ok().and_then(|body| decode_form(&body))
         } else {
             Json::<T>::from_request(req, state).await.map(|Json(v)| v).ok()
         };
@@ -2858,7 +2915,7 @@ async fn admin_tokens(state: &AppState, admin_id: i64) -> Result<Vec<Token>, Res
 }
 
 // Re-checks the password and, when two-factor is on, a TOTP code.
-async fn reauth_admin(
+pub(crate) async fn reauth_admin(
     state: &AppState,
     headers: &HeaderMap,
     admin: &Admin,
@@ -4831,13 +4888,7 @@ pub async fn verify_email(
     let token_hash = hash_token(&token);
     let record = match state.db.get_email_verification(&token_hash).await {
         Ok(Some(record)) => record,
-        Ok(None) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "INVALID_VERIFICATION_TOKEN",
-                "This verification link has expired. Please request a new one",
-            )
-        }
+        Ok(None) => return verify_admin_email(&state, &token_hash, now).await,
         Err(_) => return server_error(),
     };
     let (user_id, _email, expires_at, used) = record;
@@ -4852,6 +4903,35 @@ pub async fn verify_email(
         return server_error();
     }
     if state.db.mark_email_verification_used(&token_hash).await.is_err() {
+        return server_error();
+    }
+    ok(json!({"verified": true}))
+}
+
+// Applies a pending admin address change; the old address stays until then.
+async fn verify_admin_email(state: &AppState, token_hash: &str, now: i64) -> Response {
+    let invalid = || {
+        err(StatusCode::BAD_REQUEST, "INVALID_VERIFICATION_TOKEN", "This verification link has expired. Please request a new one")
+    };
+    let (admin_id, purpose, email, expires_at, used) = match state.db.get_admin_email_verification(token_hash).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return invalid(),
+        Err(_) => return server_error(),
+    };
+    if used || now > expires_at {
+        return invalid();
+    }
+    let saved = if purpose == "notification" {
+        state.db.set_admin_notification_email(admin_id, Some(&email)).await.map(|()| true)
+    } else {
+        state.db.set_admin_email(admin_id, &email).await
+    };
+    match saved {
+        Ok(true) => {}
+        Ok(false) => return err(StatusCode::CONFLICT, "CONFLICT", "An account with that email already exists"),
+        Err(_) => return server_error(),
+    }
+    if state.db.mark_email_verification_used(token_hash).await.is_err() {
         return server_error();
     }
     ok(json!({"verified": true}))
@@ -5430,17 +5510,18 @@ pub async fn user_invite_revoke(State(state): State<Arc<AppState>>, Path(id): Pa
 | Route (`/api/{api_version}`) | Handler | Guard |
 |---|---|---|
 | `GET\|PATCH /users/settings` | `user_settings` · `update_user_settings` (web page `/users/settings`) | require_user |
+| `GET\|PATCH /users/settings/appearance` (web form: `POST` to the same path) | `user_appearance` · `update_user_appearance` | require_user |
 | `GET\|PATCH /users/settings/privacy` | `user_privacy` · `update_user_privacy` | require_user |
 | `GET /users/{username}` | `public_profile` (the fixed `/users/*` routes take precedence) | none |
 | `PATCH /server/{admin_path}/{admin_username}/profile` | `update_admin_profile` (notification email; current password) | require_admin |
 | `GET\|PATCH /orgs/{slug}/settings` | `org_settings` · `update_org_settings` (change: owner only) | require_user |
 
-An admin's username and account-email change (with verification of the new address) is not built.
+A new admin address waits for its verification link while verification is in effect (`GET|POST /server/auth/verify/{token}`).
 
 ```rust
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::Response,
     Extension,
 };
@@ -5448,13 +5529,17 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+use crate::handlers::admin_auth::{reauth_admin, ProfileTokenRequest};
 use crate::handlers::org::load_org;
 use crate::handlers::response::{err, ok, server_error, Input};
 use crate::middlewares::auth::{AdminId, UserId};
-use crate::models::auth::check_password;
+use crate::models::auth::{check_password, hash_token, new_session_id};
 use crate::models::org::Org;
-use crate::models::user::{normalize_email, normalize_name, validate_email, User};
+use crate::models::admin::validate_admin_username;
+use crate::models::user::{normalize_email, normalize_name, validate_email, Appearance, User};
 use crate::state::AppState;
+
+const ADMIN_VERIFICATION_TTL: i64 = 48 * 60 * 60;
 
 fn invalid(message: &str) -> Response {
     err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", message)
@@ -5620,15 +5705,45 @@ pub async fn public_profile(State(state): State<Arc<AppState>>, Path(username): 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct AdminProfileRequest {
-    pub notification_email: String,
+    // an omitted key is kept; an empty notification_email clears it
+    pub username: Option<String>,
+    pub email: Option<String>,
+    pub notification_email: Option<String>,
+    // required when an address changes; a new account email also needs the second factor
     pub current_password: String,
+    pub totp_code: String,
+    pub challenge_id: String,
+    pub credential: Value,
 }
 
-// PATCH .../{admin_username}/profile — an empty notification_email clears it.
+// Whether a new address waits for its verification link.
+fn email_proof_required(state: &AppState) -> bool {
+    state.cfg.server.auth.users.require_email_verification && state.mailer.is_configured()
+}
+
+async fn send_admin_verification(state: &AppState, admin_id: i64, purpose: &str, email: &str) -> Option<()> {
+    let raw = new_session_id().ok()?;
+    let id = new_session_id().ok()?;
+    let now = chrono::Utc::now().timestamp();
+    state
+        .db
+        .create_admin_email_verification(&id, admin_id, purpose, email, &hash_token(&raw), now, now + ADMIN_VERIFICATION_TTL)
+        .await
+        .ok()?;
+    let link = format!("{}/server/auth/verify/{raw}", state.cfg.server.base_url.trim_end_matches('/'));
+    state.mailer.send(email, "Verify your email address", &format!("Confirm the change: {link}")).await.ok()
+}
+
+fn taken() -> Response {
+    err(StatusCode::CONFLICT, "CONFLICT", "That value is already in use")
+}
+
+// PATCH .../{admin_username}/profile
 pub async fn update_admin_profile(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
     Path(admin_username): Path<String>,
+    headers: HeaderMap,
     Input(body): Input<AdminProfileRequest>,
 ) -> Response {
     let admin = match state.db.get_admin(admin_id).await {
@@ -5636,19 +5751,168 @@ pub async fn update_admin_profile(
         Ok(_) => return not_found(),
         Err(_) => return server_error(),
     };
-    if !check_password(&admin.password_hash, &body.current_password) {
-        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
+    let current_notification = admin.notification_email.clone().unwrap_or_default();
+    let username = body.username.as_deref().map_or_else(|| admin.username.clone(), normalize_name);
+    let mut email = body.email.as_deref().map_or_else(|| admin.email.clone(), normalize_email);
+    let mut notification = body.notification_email.as_deref().map_or_else(|| current_notification.clone(), normalize_email);
+    let renamed = username != admin.username;
+    let new_email = email != admin.email;
+    let new_notification = notification != current_notification;
+
+    // Everything is checked before anything is written.
+    if renamed {
+        if let Err(e) = validate_admin_username(&username, &[]) {
+            return invalid(&e.to_string());
+        }
+        match state.db.get_admin_by_username(&username).await {
+            Ok(None) => {}
+            Ok(Some(_)) => return taken(),
+            Err(_) => return server_error(),
+        }
     }
-    let email = normalize_email(&body.notification_email);
-    if !email.is_empty() {
-        if let Err(e) = validate_email(&email) {
+    for address in [new_email.then_some(&email), (new_notification && !notification.is_empty()).then_some(&notification)]
+        .into_iter()
+        .flatten()
+    {
+        if let Err(e) = validate_email(address) {
             return invalid(&e.to_string());
         }
     }
-    let stored = Some(email.as_str()).filter(|v| !v.is_empty());
-    match state.db.set_admin_notification_email(admin.id, stored).await {
-        Ok(()) => ok(json!({ "notification_email": email })),
+    if new_email {
+        let proof = ProfileTokenRequest {
+            current_password: body.current_password.clone(),
+            totp_code: body.totp_code.clone(),
+            challenge_id: body.challenge_id.clone(),
+            credential: body.credential.clone(),
+            existing_token: String::new(),
+        };
+        if let Err(res) = reauth_admin(&state, &headers, &admin, &proof).await {
+            return res;
+        }
+    } else if new_notification && !check_password(&admin.password_hash, &body.current_password) {
+        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
+    }
+
+    let mut pending = Vec::new();
+    if renamed {
+        match state.db.set_admin_username(admin.id, &username).await {
+            Ok(true) => {}
+            Ok(false) => return taken(),
+            Err(_) => return server_error(),
+        }
+    }
+    if new_email {
+        if email_proof_required(&state) {
+            if send_admin_verification(&state, admin.id, "account", &email).await.is_none() {
+                return server_error();
+            }
+            pending.push("email");
+            email = admin.email.clone();
+        } else {
+            match state.db.set_admin_email(admin.id, &email).await {
+                Ok(true) => {}
+                Ok(false) => return taken(),
+                Err(_) => return server_error(),
+            }
+        }
+    }
+    if new_notification {
+        // Clearing the address needs no link.
+        if !notification.is_empty() && email_proof_required(&state) {
+            if send_admin_verification(&state, admin.id, "notification", &notification).await.is_none() {
+                return server_error();
+            }
+            pending.push("notification_email");
+            notification = current_notification;
+        } else {
+            let stored = Some(notification.as_str()).filter(|v| !v.is_empty());
+            if state.db.set_admin_notification_email(admin.id, stored).await.is_err() {
+                return server_error();
+            }
+        }
+    }
+    ok(json!({
+        "username": username,
+        "email": email,
+        "notification_email": notification,
+        "pending_verification": pending,
+    }))
+}
+
+// The saved appearance, or the defaults.
+async fn appearance(state: &AppState, user_id: i64) -> Result<Appearance, Response> {
+    let found = state.db.get_appearance(user_id).await.map_err(|_| server_error())?;
+    Ok(found.unwrap_or_default())
+}
+
+// GET .../users/settings/appearance
+pub async fn user_appearance(State(state): State<Arc<AppState>>, Extension(UserId(id)): Extension<UserId>) -> Response {
+    match appearance(&state, id).await {
+        Ok(current) => ok(json!(current)),
+        Err(res) => res,
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppearanceRequest {
+    pub theme: Option<String>,
+    pub font_size: Option<String>,
+    pub date_format: Option<String>,
+    pub time_format: Option<String>,
+    pub reduce_motion: Option<bool>,
+}
+
+// Applies a partial change; false when a value is not one of the allowed ones.
+fn apply_appearance(current: &mut Appearance, body: AppearanceRequest) -> bool {
+    let fields: [(&mut String, Option<String>, &[&str]); 4] = [
+        (&mut current.theme, body.theme, &["dark", "light", "auto"]),
+        (&mut current.font_size, body.font_size, &["small", "medium", "large"]),
+        (&mut current.date_format, body.date_format, &["auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"]),
+        (&mut current.time_format, body.time_format, &["auto", "12h", "24h"]),
+    ];
+    for (target, value, allowed) in fields {
+        let Some(value) = value else { continue };
+        if !allowed.contains(&value.as_str()) {
+            return false;
+        }
+        *target = value;
+    }
+    current.reduce_motion = body.reduce_motion.unwrap_or(current.reduce_motion);
+    true
+}
+
+// PATCH .../users/settings/appearance
+pub async fn update_user_appearance(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(id)): Extension<UserId>,
+    Input(body): Input<AppearanceRequest>,
+) -> Response {
+    let mut current = match appearance(&state, id).await {
+        Ok(current) => current,
+        Err(res) => return res,
+    };
+    if !apply_appearance(&mut current, body) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Unknown appearance value");
+    }
+    match state.db.save_appearance(id, &current).await {
+        Ok(()) => ok(json!(current)),
         Err(_) => server_error(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_change_is_partial_and_checked() {
+        let mut current = Appearance::default();
+        let light = AppearanceRequest { theme: Some("light".into()), ..Default::default() };
+        assert!(apply_appearance(&mut current, light));
+        assert_eq!((current.theme.as_str(), current.font_size.as_str()), ("light", "medium"));
+        let bad = AppearanceRequest { font_size: Some("huge".into()), ..Default::default() };
+        assert!(!apply_appearance(&mut current, bad));
     }
 }
 
@@ -7091,6 +7355,15 @@ pub trait HandlerDb: Send + Sync {
     async fn get_password_reset(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::user::PasswordReset>>;
     async fn mark_password_reset_used(&self, id: &str) -> sqlx::Result<()>;
     async fn create_email_verification(&self, id: &str, user_id: i64, email: &str, token_hash: &str, created_at: i64, expires_at: i64) -> sqlx::Result<()>;
+    // The email verification methods above act on user_type 'user' rows; admin address changes use these.
+    async fn create_admin_email_verification(&self, id: &str, admin_id: i64, purpose: &str, email: &str, token_hash: &str, created_at: i64, expires_at: i64) -> sqlx::Result<()>;
+    // (admin_id, purpose, email, expires_at, used); None when no admin row has this token.
+    async fn get_admin_email_verification(&self, token_hash: &str) -> sqlx::Result<Option<(i64, String, String, i64, bool)>>;
+    // set_admin_email and set_admin_username return false when another admin holds the value.
+    async fn set_admin_email(&self, admin_id: i64, email: &str) -> sqlx::Result<bool>;
+    async fn set_admin_username(&self, admin_id: i64, username: &str) -> sqlx::Result<bool>;
+    async fn get_appearance(&self, user_id: i64) -> sqlx::Result<Option<crate::models::user::Appearance>>;
+    async fn save_appearance(&self, user_id: i64, appearance: &crate::models::user::Appearance) -> sqlx::Result<()>;
     // (user_id, email, expires_at, used) — the email_verifications table has no model struct.
     async fn get_email_verification(&self, token_hash: &str) -> sqlx::Result<Option<(i64, String, i64, bool)>>;
     async fn mark_email_verification_used(&self, token_hash: &str) -> sqlx::Result<()>;
