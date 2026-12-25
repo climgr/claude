@@ -1999,10 +1999,17 @@ built by this builder. Every admin-only route is wrapped in `middleware.RequireA
 applied with `middleware.RateLimit` at registration time (Step 11), not inside
 the handler.
 
+The API login (`/api/...`) sets no cookie: it returns `data.token`, a Bearer token named
+`login-{8 hex}` with a 24-hour expiry, one per successful login. The `tokens` table,
+`model.Token` and `Store.CreateToken` (Feature 2 sections) are therefore part of Feature 1
+too.
+
 ```go
 package handler
 
 import (
+    "crypto/rand"
+    "encoding/hex"
     "encoding/json"
     "errors"
     "net/http"
@@ -2012,6 +2019,38 @@ import (
     "{MODULE}/src/middleware"
     "{MODULE}/src/model"
 )
+
+// loginTokenTTL is the lifetime in seconds of the token an API login returns.
+const loginTokenTTL = 24 * 60 * 60
+
+// isAPIRequest reports whether the request came in on the API mirror of a route.
+func isAPIRequest(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/") }
+
+// issueLoginToken stores one login-{8 hex} token for the account and returns the raw value.
+func (h *Handler) issueLoginToken(r *http.Request, ownerType, prefix string, ownerID int64) (string, error) {
+    raw, hash, err := model.NewTokenRaw(prefix)
+    if err != nil {
+        return "", err
+    }
+    var suffix [4]byte
+    if _, err := rand.Read(suffix[:]); err != nil {
+        return "", err
+    }
+    now := time.Now().Unix()
+    expires := now + loginTokenTTL
+    _, err = h.DB.CreateToken(r.Context(), &model.Token{
+        OwnerType:   ownerType,
+        OwnerID:     ownerID,
+        Name:        "login-" + hex.EncodeToString(suffix[:]),
+        TokenHash:   hash,
+        TokenPrefix: raw[:8],
+        TokenLast4:  raw[len(raw)-4:],
+        Scope:       model.TokenScopeGlobal,
+        ExpiresAt:   &expires,
+        CreatedAt:   now,
+    })
+    return raw, err
+}
 
 type loginRequest struct {
     // SERVER.md PART 34: `identifier` is a username, user id or email. "login" and
@@ -2111,6 +2150,20 @@ func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *mode
         }
     }
 
+    if isAPIRequest(r) {
+        token, err := h.issueLoginToken(r, "admin", model.TokenPrefixAdmin, admin.ID)
+        if err != nil {
+            writeInternal(w)
+            return
+        }
+        if err := h.DB.UpdateAdminLogin(r.Context(), admin.ID, time.Now().Unix(), clientIP(r)); err != nil {
+            writeInternal(w)
+            return
+        }
+        writeOK(w, http.StatusOK, map[string]any{"account_type": "admin", "username": admin.Username, "token": token})
+        return
+    }
+
     sid, err := model.NewSessionID()
     if err != nil {
         writeInternal(w)
@@ -2151,12 +2204,23 @@ func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.
         writeErr(w, http.StatusForbidden, "ACCOUNT_SUSPENDED", "Your account has been suspended")
         return
     }
-    if err := h.startUserSession(w, r, user.ID); err != nil {
+    token := ""
+    if isAPIRequest(r) {
+        var err error
+        if token, err = h.issueLoginToken(r, "user", model.TokenPrefixUser, user.ID); err != nil {
+            writeInternal(w)
+            return
+        }
+    } else if err := h.startUserSession(w, r, user.ID); err != nil {
         writeInternal(w)
         return
     }
     if err := h.DB.UpdateUserLogin(r.Context(), user.ID, time.Now().Unix(), clientIP(r)); err != nil {
         writeInternal(w)
+        return
+    }
+    if token != "" {
+        writeOK(w, http.StatusOK, map[string]any{"account_type": "user", "username": user.Username, "token": token})
         return
     }
     writeOK(w, http.StatusOK, map[string]any{
@@ -4503,6 +4567,42 @@ import (
     "{MODULE}/src/middleware"
     "{MODULE}/src/model"
 )
+
+// loginTokenStore records the token an API login creates.
+type loginTokenStore struct {
+    stubStore
+    created *model.Token
+}
+
+func (s *loginTokenStore) CreateToken(_ context.Context, t *model.Token) (int64, error) {
+    s.created = t
+    return 1, nil
+}
+
+func TestAPILoginReturnsTokenNotCookie(t *testing.T) {
+    const password = "correct-horse-battery-staple"
+    admin := &model.Admin{ID: 1, Username: "root", PasswordHash: mustHash(t, password)}
+    store := &loginTokenStore{stubStore: stubStore{
+        adminByUsername: func(context.Context, string) (*model.Admin, error) { return admin, nil },
+    }}
+    h := newTestHandler(store)
+
+    w := postJSON(h.Login, "/api/v1/server/auth/login", `{"username":"root","password":"`+password+`"}`)
+
+    if w.Code != http.StatusOK {
+        t.Fatalf("status = %d (body %q)", w.Code, w.Body.String())
+    }
+    if len(w.Result().Cookies()) != 0 {
+        t.Fatal("API login must not set a cookie")
+    }
+    data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
+    if token, _ := data["token"].(string); !strings.HasPrefix(token, model.TokenPrefixAdmin) {
+        t.Fatalf("token = %v, want an admin token", data["token"])
+    }
+    if store.created == nil || !strings.HasPrefix(store.created.Name, "login-") || store.created.ExpiresAt == nil {
+        t.Fatalf("stored token = %+v, want a login- token with an expiry", store.created)
+    }
+}
 
 func TestAdminLogin(t *testing.T) {
     const password = "correct-horse-battery-staple"

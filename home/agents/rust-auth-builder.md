@@ -2042,13 +2042,16 @@ use crate::handlers::response::{
     cleared_cookie, cookie_value, err, ok, ok_empty, request_ip, server_error, session_cookie,
     set_cookie, user_agent,
 };
+use axum::extract::OriginalUri;
+
 use crate::handlers::user_auth::start_user_session;
 use crate::middlewares::auth::AdminId;
 use crate::models::admin::{Admin, AdminSession};
 use crate::models::auth::{
     check_password, consume_recovery_key, dummy_password_hash, hash_password, new_recovery_keys,
-    new_session_id, new_totp_secret, validate_totp,
+    new_session_id, new_token_raw, new_totp_secret, validate_totp,
 };
+use crate::models::token::{Token, TOKEN_PREFIX_ADMIN, TOKEN_PREFIX_USER, TOKEN_SCOPE_GLOBAL};
 use crate::models::user::{validate_password, User};
 use crate::state::AppState;
 
@@ -2085,6 +2088,37 @@ pub struct LoginRequest {
     pub recovery_key: String,
 }
 
+// Lifetime in seconds of the token an API login returns.
+const LOGIN_TOKEN_TTL: i64 = 24 * 60 * 60;
+
+// The API mirrors set no cookie; their login returns a Bearer token instead.
+fn is_api_request(path: &str) -> bool {
+    path.starts_with("/api/")
+}
+
+// issue_login_token stores one login-{8 hex} token for the account and returns the raw value.
+async fn issue_login_token(state: &AppState, owner_type: &str, prefix: &str, owner_id: i64) -> Option<String> {
+    let (raw, hash) = new_token_raw(prefix).ok()?;
+    // The first 8 hex characters of a fresh random session id name the token.
+    let suffix = new_session_id().ok()?;
+    let now = chrono::Utc::now().timestamp();
+    let token = Token {
+        id: 0,
+        owner_type: owner_type.to_string(),
+        owner_id,
+        name: format!("login-{}", &suffix[..8]),
+        token_hash: hash,
+        token_prefix: raw[..8].to_string(),
+        token_last4: raw[raw.len() - 4..].to_string(),
+        scope: TOKEN_SCOPE_GLOBAL.to_string(),
+        expires_at: Some(now + LOGIN_TOKEN_TTL),
+        last_used_at: None,
+        created_at: now,
+    };
+    state.db.create_token(&token).await.ok()?;
+    Some(raw)
+}
+
 // safe_redirect accepts only a same-site absolute path ("/x", never "//host" or "/\\host").
 fn safe_redirect(target: Option<&String>, fallback: &str) -> String {
     match target {
@@ -2093,6 +2127,9 @@ fn safe_redirect(target: Option<&String>, fallback: &str) -> String {
     }
 }
 
+// The API login (`/api/...`) sets no cookie: it returns `data.token`, a Bearer token named
+// login-{8 hex} with a 24-hour expiry. The `tokens` table, `Token` and `create_token`
+// (Feature 2 sections) are therefore part of Feature 1 too.
 // POST /server/auth/login and POST /api/{api_version}/server/auth/login — the single login
 // for Server Admins and regular users. The `admins` table is checked first, then `users`
 // (drop the user branch if Feature 3 is not built). Both password hashes are always
@@ -2103,9 +2140,11 @@ pub async fn login(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(query): Query<HashMap<String, String>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
+    let api = is_api_request(uri.path());
     let ident = [&body.identifier, &body.login, &body.username]
         .into_iter()
         .find(|v| !v.is_empty())
@@ -2139,13 +2178,13 @@ pub async fn login(
 
     if let Some(admin) = admin {
         if admin_ok && !admin.password_hash.is_empty() {
-            return login_admin(&state, &headers, peer, admin, &body.totp_code, &body.recovery_key).await;
+            return login_admin(&state, &headers, peer, api, admin, &body.totp_code, &body.recovery_key).await;
         }
     }
     if let Some(user) = user {
         // Not-yet-activated and suspended accounts get the same answer as a bad password.
         if user_ok && !user.password_hash.is_empty() && !user.suspended {
-            return login_user(&state, &headers, peer, user, safe_redirect(query.get("redirect"), "/users")).await;
+            return login_user(&state, &headers, peer, api, user, safe_redirect(query.get("redirect"), "/users")).await;
         }
     }
     // A failed password login counts against the same per-IP budget.
@@ -2158,6 +2197,7 @@ async fn login_admin(
     state: &AppState,
     headers: &HeaderMap,
     peer: SocketAddr,
+    api: bool,
     admin: Admin,
     totp_code: &str,
     recovery_key: &str,
@@ -2185,6 +2225,16 @@ async fn login_admin(
                 return server_error();
             }
         }
+    }
+
+    if api {
+        let Some(token) = issue_login_token(state, "admin", TOKEN_PREFIX_ADMIN, admin.id).await else {
+            return server_error();
+        };
+        let now = chrono::Utc::now().timestamp();
+        // Audit columns only — a failure here must not deny an otherwise valid login.
+        let _ = state.db.update_admin_last_login(admin.id, now, &request_ip(headers, peer)).await;
+        return ok(json!({ "account_type": "admin", "username": admin.username, "token": token }));
     }
 
     let Ok(session_id) = new_session_id() else {
@@ -2229,9 +2279,18 @@ async fn login_user(
     state: &AppState,
     headers: &HeaderMap,
     peer: SocketAddr,
+    api: bool,
     user: User,
     redirect: String,
 ) -> Response {
+    if api {
+        let Some(token) = issue_login_token(state, "user", TOKEN_PREFIX_USER, user.id).await else {
+            return server_error();
+        };
+        let now = chrono::Utc::now().timestamp();
+        let _ = state.db.update_user_last_login(user.id, now, &request_ip(headers, peer)).await;
+        return ok(json!({ "account_type": "user", "username": user.username, "token": token }));
+    }
     let Some(cookie) = start_user_session(state, user.id, headers, peer).await else {
         return server_error();
     };
