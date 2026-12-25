@@ -2104,7 +2104,13 @@ Config paths below follow the structs from Step 12 (`state.cfg.server.auth.*`) p
 ### Shared handler helpers (`src/handlers/response.rs`)
 
 ```rust
-use axum::{extract::{FromRequest, Request}, Form};
+use axum::{
+    extract::{FromRequest, FromRequestParts, Query, Request},
+    http::request::Parts,
+    Form,
+};
+use serde::Serialize;
+use std::collections::HashMap;
 use serde::de::DeserializeOwned;
 use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -2136,6 +2142,57 @@ pub fn err(status: StatusCode, code: &str, message: &str) -> Response {
         Json(json!({"ok": false, "error": code, "message": message})),
     )
         .into_response()
+}
+
+// Both the default and the maximum of `limit`.
+const DEFAULT_PAGE_LIMIT: usize = 250;
+
+// The `page` and `limit` query of a list route; out of range is 422.
+pub struct Page {
+    pub page: usize,
+    pub limit: usize,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Page {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let invalid = || err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Invalid page or limit");
+        let Query(query) = Query::<HashMap<String, String>>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| invalid())?;
+        let read = |name: &str, default: usize, max: usize| match query.get(name) {
+            None => Ok(default),
+            Some(raw) => raw.parse::<usize>().ok().filter(|v| (1..=max).contains(v)).ok_or_else(invalid),
+        };
+        Ok(Page {
+            page: read("page", 1, usize::MAX)?,
+            limit: read("limit", DEFAULT_PAGE_LIMIT, DEFAULT_PAGE_LIMIT)?,
+        })
+    }
+}
+
+impl Page {
+    // The list envelope: `data` is this page's array and `pagination` sits beside it.
+    pub fn respond<T: Serialize>(&self, items: &[T]) -> Response {
+        let total = items.len();
+        let start = (self.page - 1).saturating_mul(self.limit).min(total);
+        let end = start.saturating_add(self.limit).min(total);
+        (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "data": &items[start..end],
+                "pagination": {
+                    "page": self.page,
+                    "limit": self.limit,
+                    "total": total,
+                    "pages": total.div_ceil(self.limit).max(1),
+                },
+            })),
+        )
+            .into_response()
+    }
 }
 
 // Input is a request body sent as JSON or as a browser form.
@@ -3838,6 +3895,7 @@ pub async fn verify_email(
 Routes (same logic, three route groups, SERVER.md "Users" and "Orgs" API tables): users — `GET|POST /api/{api_version}/users/tokens` and `GET|DELETE /api/{api_version}/users/tokens/{token_id}` behind `require_user` (browser: `/users/tokens`); admins — `GET|POST /api/{api_version}/server/{admin_path}/security/tokens` and `GET|DELETE /api/{api_version}/server/{admin_path}/security/tokens/{token_id}` behind `require_admin`; orgs (built only with Feature 4) — `GET|POST /api/{api_version}/orgs/{slug}/tokens` and `GET|DELETE /api/{api_version}/orgs/{slug}/tokens/{token_id}` behind `require_user`, org owner or org admin only (browser: `/orgs/{slug}/tokens`). Org tokens use the `org_` prefix, are shown once at creation and reach that org only. For the user and admin routes, whichever extension the middleware set decides the owner. All rows live in the unified `tokens` table; revoking deletes the row.
 
 ```rust
+use crate::handlers::response::Page;
 use crate::handlers::response::Input;
 use axum::{
     extract::{Path, State},
@@ -3886,13 +3944,10 @@ async fn org_owner(state: &AppState, slug: &str, user_id: i64) -> Result<(String
     }
 }
 
-async fn list_for(state: &AppState, owner_type: &str, owner_id: i64) -> Response {
+async fn list_for(state: &AppState, owner_type: &str, owner_id: i64, page: &Page) -> Response {
     match state.db.list_tokens(owner_type, owner_id).await {
         // Token serializes with token_hash skipped.
-        Ok(tokens) => match serde_json::to_value(&tokens) {
-            Ok(value) => ok(json!({"tokens": value})),
-            Err(_) => server_error(),
-        },
+        Ok(tokens) => page.respond(&tokens),
         Err(_) => server_error(),
     }
 }
@@ -4026,11 +4081,12 @@ pub async fn list_tokens(
     State(state): State<Arc<AppState>>,
     admin: Option<Extension<AdminId>>,
     user: Option<Extension<UserId>>,
+    page: Page,
 ) -> Response {
     let Some((owner_type, owner_id)) = owner(admin, user) else {
         return unauthenticated();
     };
-    list_for(&state, &owner_type, owner_id).await
+    list_for(&state, &owner_type, owner_id, &page).await
 }
 
 // POST /api/{api_version}/users/tokens (and the admin twin)
@@ -4077,9 +4133,10 @@ pub async fn list_org_tokens(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
+    page: Page,
 ) -> Response {
     match org_owner(&state, &slug, user_id).await {
-        Ok((owner_type, owner_id)) => list_for(&state, &owner_type, owner_id).await,
+        Ok((owner_type, owner_id)) => list_for(&state, &owner_type, owner_id, &page).await,
         Err(res) => res,
     }
 }
@@ -4127,6 +4184,7 @@ pub async fn revoke_org_token(
 Routes: `GET|POST /api/{api_version}/orgs` · `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` · `GET|POST /api/{api_version}/orgs/{slug}/members` · `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) · `POST /api/{api_version}/orgs/{slug}/invites` · `GET /api/{api_version}/orgs/invites/{token}`. All are behind `require_user`.
 
 ```rust
+use crate::handlers::response::Page;
 use crate::handlers::response::Input;
 use axum::{
     extract::{Path, State},
@@ -4178,12 +4236,10 @@ pub(crate) async fn load_org(state: &AppState, slug: &str, user_id: i64) -> Resu
 pub async fn list_orgs(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
+    page: Page,
 ) -> Response {
     match state.db.list_orgs_for_user(user_id).await {
-        Ok(orgs) => match serde_json::to_value(&orgs) {
-            Ok(value) => ok(json!({"orgs": value})),
-            Err(_) => server_error(),
-        },
+        Ok(orgs) => page.respond(&orgs),
         Err(_) => server_error(),
     }
 }
@@ -4316,6 +4372,7 @@ pub async fn list_members(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
+    page: Page,
 ) -> Response {
     let (org, _role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -4340,7 +4397,7 @@ pub async fn list_members(
             "joined_at": member.joined_at,
         }));
     }
-    ok(json!({"members": out}))
+    page.respond(&out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -4551,6 +4608,7 @@ pub async fn accept_invite(
 Routes: `GET|POST /api/{api_version}/domains` · `GET|DELETE /api/{api_version}/domains/{domain}` · `POST /api/{api_version}/domains/{domain}/verify`. All are behind `require_user`.
 
 ```rust
+use crate::handlers::response::Page;
 use crate::handlers::response::Input;
 use axum::{
     extract::{Path, State},
@@ -4591,6 +4649,7 @@ async fn owns(state: &AppState, domain: &CustomDomain, user_id: i64) -> Result<b
 pub async fn list_domains(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
+    page: Page,
 ) -> Response {
     let mut all = match state.db.list_domains("user", user_id).await {
         Ok(domains) => domains,
@@ -4606,10 +4665,7 @@ pub async fn list_domains(
             Err(_) => return server_error(),
         }
     }
-    match serde_json::to_value(&all) {
-        Ok(value) => ok(json!({"domains": value})),
-        Err(_) => server_error(),
-    }
+    page.respond(&all)
 }
 
 #[derive(Debug, Deserialize)]

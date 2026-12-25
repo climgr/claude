@@ -1900,6 +1900,7 @@ import (
     "encoding/json"
     "errors"
     "net/http"
+    "strconv"
     "strings"
 
     "{MODULE}/src/config"
@@ -2054,6 +2055,42 @@ func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
         return false
     }
     return true
+}
+
+// defaultPageLimit is both the default and the maximum of `limit`.
+const defaultPageLimit = 250
+
+type pagination struct {
+    Page  int `json:"page"`
+    Limit int `json:"limit"`
+    Total int `json:"total"`
+    Pages int `json:"pages"`
+}
+
+// writeList answers a list route: `data` is the page's array and `pagination` sits beside it.
+// `page` (from 1) or `limit` (1-250) out of range is 422.
+func writeList[T any](w http.ResponseWriter, r *http.Request, items []T) {
+    page, limit := 1, defaultPageLimit
+    for name, target := range map[string]*int{"page": &page, "limit": &limit} {
+        if raw := r.URL.Query().Get(name); raw != "" {
+            v, err := strconv.Atoi(raw)
+            if err != nil || v < 1 || (name == "limit" && v > defaultPageLimit) {
+                writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Invalid "+name)
+                return
+            }
+            *target = v
+        }
+    }
+    total := len(items)
+    start := min(total, (min(page, total+1)-1)*limit)
+    data := append([]T{}, items[start:min(total, start+limit)]...)
+    w.Header().Set("Content-Type", "application/json")
+    w.WriteHeader(http.StatusOK)
+    _ = json.NewEncoder(w).Encode(map[string]any{
+        "ok":         true,
+        "data":       data,
+        "pagination": pagination{Page: page, Limit: limit, Total: total, Pages: max(1, (total+limit-1)/limit)},
+    })
 }
 
 // setSessionCookie sets an auth cookie: HttpOnly; Secure; SameSite=Strict.
@@ -3961,7 +3998,7 @@ func (h *Handler) ListTokens(w http.ResponseWriter, r *http.Request) {
     for i := range tokens {
         out = append(out, toTokenResponse(&tokens[i]))
     }
-    writeOK(w, http.StatusOK, out)
+    writeList(w, r, out)
 }
 
 type createTokenRequest struct {
@@ -4149,7 +4186,7 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, orgs)
+    writeList(w, r, orgs)
 }
 
 type createOrgRequest struct {
@@ -4277,7 +4314,7 @@ func (h *Handler) ListOrgMembers(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, members)
+    writeList(w, r, members)
 }
 
 type addMemberRequest struct {
@@ -4573,7 +4610,7 @@ func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, domains)
+    writeList(w, r, domains)
 }
 
 type addDomainRequest struct {
@@ -5573,6 +5610,23 @@ func TestPasswordResetWebForm(t *testing.T) {
     mux.ServeHTTP(w, r)
     if w.Code != http.StatusBadRequest || decodeEnvelope(t, w)["error"] != "VALIDATION_FAILED" {
         t.Fatalf("status = %d (%q)", w.Code, w.Body.String())
+    }
+}
+
+// TestWriteList pins the list envelope and the out-of-range answer.
+func TestWriteList(t *testing.T) {
+    items := []int{1, 2, 3}
+    w := httptest.NewRecorder()
+    writeList(w, httptest.NewRequest(http.MethodGet, "/x?page=2&limit=2", nil), items)
+    env := decodeEnvelope(t, w)
+    page, _ := env["pagination"].(map[string]any)
+    if data, _ := env["data"].([]any); len(data) != 1 || page["total"] != float64(3) || page["pages"] != float64(2) {
+        t.Fatalf("body = %q", w.Body.String())
+    }
+    w = httptest.NewRecorder()
+    writeList(w, httptest.NewRequest(http.MethodGet, "/x?limit=251", nil), items)
+    if w.Code != http.StatusUnprocessableEntity {
+        t.Fatalf("status = %d, want 422", w.Code)
     }
 }
 
