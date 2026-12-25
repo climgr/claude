@@ -315,6 +315,17 @@ CREATE INDEX IF NOT EXISTS idx_tokens_owner ON tokens(owner_type, owner_id);
 ### Tables for Feature 3 (user accounts)
 
 ```sql
+CREATE TABLE IF NOT EXISTS server_roles (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT NOT NULL UNIQUE,
+    permissions_json TEXT NOT NULL DEFAULT '[]',
+    builtin          INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+-- built-in regular-user roles; none of them grants Server Admin access
+INSERT OR IGNORE INTO server_roles (id, name, builtin) VALUES (1,'admin',1), (2,'moderator',1), (3,'user',1);
+
 CREATE TABLE IF NOT EXISTS users (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     username            TEXT UNIQUE NOT NULL,
@@ -339,7 +350,8 @@ CREATE TABLE IF NOT EXISTS users (
     visibility          TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),
     show_email          INTEGER NOT NULL DEFAULT 0,
     show_orgs           INTEGER NOT NULL DEFAULT 1,
-    org_visibility      INTEGER NOT NULL DEFAULT 1
+    org_visibility      INTEGER NOT NULL DEFAULT 1,
+    role_id             INTEGER NOT NULL DEFAULT 3 REFERENCES server_roles(id)
 );
 CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
@@ -1206,6 +1218,10 @@ pub struct User {
     pub show_email: bool,
     pub show_orgs: bool,
     pub org_visibility: bool,
+    // server_roles.name, joined by the store
+    pub role: String,
+    // true when the account has an active TOTP secret or passkey, computed by the store
+    pub two_factor_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -4375,10 +4391,15 @@ pub async fn admin_invite_user(
     }))
 }
 
+const DEFAULT_USER_ROLE: &str = "user";
+
 #[derive(Debug, Deserialize)]
 pub struct CreateUserRequest {
     pub username: String,
     pub email: String,
+    // A server_roles name; empty = user
+    #[serde(default)]
+    pub role: String,
 }
 
 // POST /server/{admin_path}/users — available in open and private mode.
@@ -4418,12 +4439,22 @@ pub async fn admin_create_user(
         Err(_) => return server_error(),
     }
 
+    if body.role.is_empty() {
+        body.role = DEFAULT_USER_ROLE.to_string();
+    }
+    if let Err(res) = crate::handlers::management::known_role(&state, &body.role).await {
+        return res;
+    }
+
     let now = chrono::Utc::now().timestamp();
     // Empty password_hash = not yet activated; no login path accepts it.
     let user_id = match state.db.create_user(&body.username, &body.email, "", now).await {
         Ok(id) => id,
         Err(_) => return server_error(),
     };
+    if body.role != DEFAULT_USER_ROLE && state.db.set_user_role(user_id, &body.role).await.is_err() {
+        return server_error();
+    }
     let Some((raw, _expires_at)) = new_invite(&state, &body.username, admin_id, ACTIVATION_TTL).await else {
         return server_error();
     };
@@ -4817,14 +4848,16 @@ All routes under `require_admin`; `{a}` = `/server/{admin_path}` with its `/api/
 | `GET\|POST /server/auth/invite/server/{token}` (public, `server.auth.invite.server`, 10/3600s) | `admin_invite_info` · `admin_invite_accept` |
 | `GET {a}/moderation/users` · `GET\|DELETE {a}/moderation/users/{id}` | `user_list` · `user_detail` · `user_delete` |
 | `POST {a}/moderation/users/{id}/disable` · `enable` · `sessions/revoke` · `password-reset` | `user_disable` · `user_enable` · `user_sessions_revoke` · `user_send_reset` |
+| `PUT {a}/moderation/users/{id}/role` (web form: `POST` to the same path) | `user_role` |
 | `GET {a}/users/invites` · `GET\|DELETE {a}/users/invites/{id}` | `user_invite_list` · `user_invite_get` · `user_invite_revoke` |
 
-Role assignment (`PUT .../role`) is not built: it needs the project's role table. The daily
+`user_role` assigns an existing `server_roles` name; `user_list` filters on `status` and `role`.
+Creating, editing and deleting custom roles is not built. The daily
 `user_cleanup` task purges accounts whose `purge_after` has passed.
 
 ```rust
 use axum::{
-    extract::{Path, State},
+    extract::{Query, Path, State},
     http::StatusCode,
     response::Response,
     Extension,
@@ -5145,8 +5178,53 @@ fn moderated(user: &User) -> Value {
         "username": user.username,
         "email": mask(&user.email),
         "status": status,
+        "role": user.role,
+        "two_factor_enabled": user.two_factor_enabled,
         "created_at": rfc3339(user.created_at),
+        "last_login_at": user.last_login.map(rfc3339),
     })
+}
+
+// Answers 422 for a name server_roles does not hold.
+pub(crate) async fn known_role(state: &AppState, name: &str) -> Result<(), Response> {
+    match state.db.role_exists(name).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Unknown role")),
+        Err(_) => Err(server_error()),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct UserRoleRequest {
+    pub role: String,
+}
+
+// PUT .../moderation/users/{id}/role
+pub async fn user_role(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Input(body): Input<UserRoleRequest>,
+) -> Response {
+    let mut user = match target_user(&state, id).await {
+        Ok(user) => user,
+        Err(res) => return res,
+    };
+    if let Err(res) = known_role(&state, &body.role).await {
+        return res;
+    }
+    if state.db.set_user_role(user.id, &body.role).await.is_err() {
+        return server_error();
+    }
+    user.role = body.role;
+    ok(moderated(&user))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct UserFilter {
+    pub status: String,
+    pub role: String,
 }
 
 async fn target_user(state: &AppState, id: i64) -> Result<User, Response> {
@@ -5154,17 +5232,30 @@ async fn target_user(state: &AppState, id: i64) -> Result<User, Response> {
 }
 
 // GET .../moderation/users
-pub async fn user_list(State(state): State<Arc<AppState>>, page: Page) -> Response {
-    match state.db.list_users().await {
-        Ok(users) => page.respond(&users.iter().map(moderated).collect::<Vec<_>>()),
-        Err(_) => server_error(),
-    }
+pub async fn user_list(State(state): State<Arc<AppState>>, Query(filter): Query<UserFilter>, page: Page) -> Response {
+    let users = match state.db.list_users().await {
+        Ok(users) => users,
+        Err(_) => return server_error(),
+    };
+    let items: Vec<Value> = users
+        .iter()
+        .map(moderated)
+        .filter(|item| filter.status.is_empty() || item["status"] == filter.status.as_str())
+        .filter(|item| filter.role.is_empty() || item["role"] == filter.role.as_str())
+        .collect();
+    page.respond(&items)
 }
 
 // GET .../moderation/users/{id}
 pub async fn user_detail(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
     match target_user(&state, id).await {
-        Ok(user) => ok(moderated(&user)),
+        Ok(user) => {
+            let mut detail = moderated(&user);
+            detail["display_name"] = json!(user.display_name);
+            detail["avatar_url"] = json!(user.avatar_url);
+            detail["bio"] = json!(user.bio);
+            ok(detail)
+        }
         Err(res) => res,
     }
 }
@@ -6774,6 +6865,9 @@ pub trait HandlerDb: Send + Sync {
 
     // User moderation
     async fn list_users(&self) -> sqlx::Result<Vec<crate::models::user::User>>;
+    // role_exists reports whether server_roles holds this name; set_user_role sets users.role_id to it.
+    async fn role_exists(&self, name: &str) -> sqlx::Result<bool>;
+    async fn set_user_role(&self, user_id: i64, role: &str) -> sqlx::Result<()>;
     async fn set_user_suspended(&self, id: i64, suspended: bool) -> sqlx::Result<()>;
     async fn soft_delete_user(&self, id: i64, purge_after: i64) -> sqlx::Result<()>;
     // Ends every session of the user and returns how many.

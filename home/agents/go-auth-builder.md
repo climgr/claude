@@ -308,6 +308,17 @@ CREATE INDEX IF NOT EXISTS idx_tokens_owner ON tokens(owner_type, owner_id);
 ### Tables for Feature 3 (user accounts)
 
 ```sql
+CREATE TABLE IF NOT EXISTS server_roles (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT NOT NULL UNIQUE,
+    permissions_json TEXT NOT NULL DEFAULT '[]',
+    builtin          INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+-- built-in regular-user roles; none of them grants Server Admin access
+INSERT OR IGNORE INTO server_roles (id, name, builtin) VALUES (1,'admin',1), (2,'moderator',1), (3,'user',1);
+
 CREATE TABLE IF NOT EXISTS users (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     username            TEXT UNIQUE NOT NULL,
@@ -332,7 +343,8 @@ CREATE TABLE IF NOT EXISTS users (
     visibility          TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),
     show_email          INTEGER NOT NULL DEFAULT 0,
     show_orgs           INTEGER NOT NULL DEFAULT 1,
-    org_visibility      INTEGER NOT NULL DEFAULT 1
+    org_visibility      INTEGER NOT NULL DEFAULT 1,
+    role_id             INTEGER NOT NULL DEFAULT 3 REFERENCES server_roles(id)
 );
 CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
@@ -1166,6 +1178,10 @@ type User struct {
     Suspended        bool   `db:"suspended"`
     SuspensionReason string `db:"suspension_reason"`
     PurgeAfter       *int64 `db:"purge_after"`
+    // server_roles.name, joined by the store; CreateUser resolves it ("" = user)
+    Role string `db:"role"`
+    // true when the account has an active TOTP secret or passkey, computed by the store
+    TwoFactorEnabled bool `db:"two_factor_enabled"`
     Location         string  `db:"location"`
     Website          string  `db:"website"`
     Timezone         *string `db:"timezone"`
@@ -2539,6 +2555,10 @@ type Store interface {
     GetUserByEmail(ctx context.Context, email string) (*model.User, error)
     GetUserByLogin(ctx context.Context, login string) (*model.User, error)
     CreateUser(ctx context.Context, u *model.User) (int64, error)
+    // RoleExists reports whether server_roles holds this name.
+    RoleExists(ctx context.Context, name string) (bool, error)
+    // SetUserRole sets users.role_id to the named role.
+    SetUserRole(ctx context.Context, userID int64, role string) error
     UpdateUserProfile(ctx context.Context, userID int64, displayName, bio, avatarURL string, at int64) error
     UpdateUserPassword(ctx context.Context, userID int64, hash string, at int64) error
     UpdateUserLogin(ctx context.Context, userID, at int64, ip string) error
@@ -4402,6 +4422,8 @@ func (h *Handler) AdminInviteUser(w http.ResponseWriter, r *http.Request) {
 type userCreateRequest struct {
     Username string `json:"username"`
     Email    string `json:"email"`
+    // A server_roles name; empty = user
+    Role string `json:"role"`
 }
 
 // AdminCreateUser handles POST /server/{admin_path}/users. The users row
@@ -4438,11 +4460,19 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
         return
     }
 
+    if req.Role == "" {
+        req.Role = defaultUserRole
+    }
+    if !h.knownRole(w, r, req.Role) {
+        return
+    }
+
     now := time.Now().Unix()
     userID, err := h.DB.CreateUser(r.Context(), &model.User{
         Username:     req.Username,
         Email:        req.Email,
         PasswordHash: "",
+        Role:         req.Role,
         CreatedAt:    now,
         UpdatedAt:    now,
     })
@@ -4818,9 +4848,11 @@ All routes under `middleware.RequireAdmin`; `{a}` = `/server/{admin_path}` with 
 | `GET|POST /server/auth/invite/server/{token}` (public, `server.auth.invite.server`, 10/3600s) | `AdminInviteInfo` · `AdminInviteAccept` |
 | `GET {a}/moderation/users` · `GET|DELETE {a}/moderation/users/{id}` | `UserList` · `UserDetail` · `UserDelete` |
 | `POST {a}/moderation/users/{id}/disable` · `enable` · `sessions/revoke` · `password-reset` | `UserDisable` · `UserEnable` · `UserSessionsRevoke` · `UserSendReset` |
+| `PUT {a}/moderation/users/{id}/role` (web form: `POST` to the same path) | `UserRole` |
 | `GET {a}/users/invites` · `GET|DELETE {a}/users/invites/{id}` | `UserInviteList` · `UserInviteGet` · `UserInviteRevoke` |
 
-Role assignment (`PUT .../role`) is not built: it needs the project's role table. The daily
+`UserRole` assigns an existing `server_roles` name; `UserList` filters on `status` and `role`.
+Creating, editing and deleting custom roles is not built. The daily
 `user_cleanup` task purges accounts whose `purge_after` has passed.
 
 ```go
@@ -5116,10 +5148,56 @@ func moderatedUser(u *model.User) map[string]any {
     case !u.EmailVerified:
         status = "pending_verification"
     }
+    role := u.Role
+    if role == "" {
+        role = defaultUserRole
+    }
+    var lastLogin any
+    if u.LastLogin != nil {
+        lastLogin = rfc3339(*u.LastLogin)
+    }
     return map[string]any{
         "id": u.ID, "username": u.Username, "email": maskEmail(u.Email), "status": status,
-        "created_at": rfc3339(u.CreatedAt),
+        "role": role, "two_factor_enabled": u.TwoFactorEnabled,
+        "created_at": rfc3339(u.CreatedAt), "last_login_at": lastLogin,
     }
+}
+
+const defaultUserRole = "user"
+
+// knownRole answers 422 for a name server_roles does not hold.
+func (h *Handler) knownRole(w http.ResponseWriter, r *http.Request, name string) bool {
+    found, err := h.DB.RoleExists(r.Context(), name)
+    if err != nil {
+        writeInternal(w)
+        return false
+    }
+    if !found {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Unknown role")
+    }
+    return found
+}
+
+type userRoleRequest struct {
+    Role string `json:"role"`
+}
+
+// UserRole handles PUT .../moderation/users/{id}/role.
+func (h *Handler) UserRole(w http.ResponseWriter, r *http.Request) {
+    user, ok := h.targetUser(w, r)
+    if !ok {
+        return
+    }
+    var req userRoleRequest
+    if !decodeJSON(w, r, &req) || !h.knownRole(w, r, req.Role) {
+        return
+    }
+    if err := h.DB.SetUserRole(r.Context(), user.ID, req.Role); err != nil {
+        writeInternal(w)
+        return
+    }
+    user.Role = req.Role
+    writeOK(w, http.StatusOK, moderatedUser(user))
 }
 
 func (h *Handler) targetUser(w http.ResponseWriter, r *http.Request) (*model.User, bool) {
@@ -5143,9 +5221,13 @@ func (h *Handler) UserList(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
+    wantStatus, wantRole := r.URL.Query().Get("status"), r.URL.Query().Get("role")
     out := make([]map[string]any, 0, len(users))
     for i := range users {
-        out = append(out, moderatedUser(&users[i]))
+        item := moderatedUser(&users[i])
+        if (wantStatus == "" || item["status"] == wantStatus) && (wantRole == "" || item["role"] == wantRole) {
+            out = append(out, item)
+        }
     }
     writeList(w, r, out)
 }
@@ -5153,7 +5235,9 @@ func (h *Handler) UserList(w http.ResponseWriter, r *http.Request) {
 // UserDetail handles GET .../moderation/users/{id}.
 func (h *Handler) UserDetail(w http.ResponseWriter, r *http.Request) {
     if user, ok := h.targetUser(w, r); ok {
-        writeOK(w, http.StatusOK, moderatedUser(user))
+        detail := moderatedUser(user)
+        detail["display_name"], detail["avatar_url"], detail["bio"] = user.DisplayName, user.AvatarURL, user.Bio
+        writeOK(w, http.StatusOK, detail)
     }
 }
 
@@ -7291,6 +7375,10 @@ func (s *stubStore) GetUserByEmail(ctx context.Context, email string) (*model.Us
     return s.userByEmail(ctx, email)
 }
 
+func (s *stubStore) RoleExists(_ context.Context, name string) (bool, error) {
+    return name == "admin" || name == "moderator" || name == "user", nil
+}
+
 func (s *stubStore) CreateUser(ctx context.Context, u *model.User) (int64, error) {
     return s.createUser(ctx, u)
 }
@@ -8092,6 +8180,54 @@ func TestPasskeyNeedsHostName(t *testing.T) {
     h := &Handler{DB: &passkeyStore{}, ServerName: "myapp", BaseURL: "http://192.0.2.1:8080"}
     if w := postJSON(h.PasskeyChallenge, "/server/auth/passkey/challenge", ""); w.Code != http.StatusBadRequest {
         t.Fatalf("status = %d (%q)", w.Code, w.Body.String())
+    }
+}
+```
+
+### User roles (`src/handler/user_role_test.go`)
+
+```go
+package handler
+
+import (
+    "context"
+    "net/http"
+    "net/http/httptest"
+    "strings"
+    "testing"
+
+    "{MODULE}/src/model"
+)
+
+type roleStore struct {
+    stubStore
+    role string
+}
+
+func (s *roleStore) GetUserByID(context.Context, int64) (*model.User, error) {
+    return &model.User{ID: 7, Username: "bob", Email: "bob@example.test"}, nil
+}
+
+func (s *roleStore) SetUserRole(_ context.Context, _ int64, role string) error {
+    s.role = role
+    return nil
+}
+
+func TestUserRoleAssignsOnlyKnownRoles(t *testing.T) {
+    store := &roleStore{}
+    h := &Handler{DB: store}
+    put := func(body string) int {
+        r := httptest.NewRequest(http.MethodPut, "/api/v1/server/administration/moderation/users/7/role", strings.NewReader(body))
+        r.SetPathValue("id", "7")
+        w := httptest.NewRecorder()
+        h.UserRole(w, r)
+        return w.Code
+    }
+    if code := put(`{"role":"owner"}`); code != http.StatusUnprocessableEntity || store.role != "" {
+        t.Fatalf("unknown role: status = %d, stored %q", code, store.role)
+    }
+    if code := put(`{"role":"moderator"}`); code != http.StatusOK || store.role != "moderator" {
+        t.Fatalf("known role: status = %d, stored %q", code, store.role)
     }
 }
 ```
