@@ -259,6 +259,19 @@ go 1.22
 
 Update when a feature from a newer version is adopted.
 
+## Forbidden Libraries
+
+| Never use | Use instead |
+|-----------|-------------|
+| `github.com/mattn/go-sqlite3` (CGO) | `modernc.org/sqlite` |
+| `github.com/tursodatabase/go-libsql` (CGO) | `github.com/tursodatabase/libsql-client-go` |
+| `github.com/lib/pq` | `github.com/jackc/pgx/v5` |
+| `github.com/ooni/go-libtor` (CGO) | `github.com/cretz/bine` + external Tor |
+| `github.com/dgrijalva/jwt-go` | `github.com/golang-jwt/jwt/v5` |
+| `github.com/gorilla/mux` (archived) | `github.com/go-chi/chi/v5` |
+| `github.com/go-redis/redis` | `github.com/redis/go-redis/v9` |
+| any CGO library | a pure Go alternative |
+
 ## Dependency Version Policy
 
 Never hardcode specific version numbers in spec or template files — they go stale immediately. Use `{version}` as a placeholder everywhere a module version appears in documentation, spec files, or examples. Actual versions are resolved at project creation time with `go get module@latest` and managed by `go mod tidy`.
