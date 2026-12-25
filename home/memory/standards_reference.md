@@ -83,7 +83,7 @@ The canonical envelope (RFC 7807-inspired, not the RFC 7807 wire format), served
 }
 ```
 
-- `error`: machine-readable SCREAMING_SNAKE_CASE code; common ones: `BAD_REQUEST`, `VALIDATION_FAILED` (400), `UNAUTHORIZED`, `TOKEN_EXPIRED`, `TOKEN_INVALID`, `2FA_REQUIRED`, `2FA_INVALID` (401), `FORBIDDEN`, `CSRF_FAILED` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405), `CONFLICT` (409), `CONTENT_TOO_LARGE` (413), `RATE_LIMITED` (429), `SERVER_ERROR` (500), `MAINTENANCE` (503)
+- `error`: machine-readable SCREAMING_SNAKE_CASE code; common ones: `BAD_REQUEST`, `VALIDATION_FAILED` (400), `UNAUTHORIZED`, `TOKEN_EXPIRED`, `TOKEN_INVALID`, `2FA_REQUIRED`, `2FA_INVALID` (401), `FORBIDDEN`, `CSRF_FAILED`, `ACCOUNT_LOCKED` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405), `NOT_ACCEPTABLE` (406), `REQUEST_TIMEOUT` (408), `CONFLICT` (409), `CONTENT_TOO_LARGE` (413), `UNSUPPORTED_MEDIA_TYPE` (415), `RATE_LIMITED` (429), `SERVER_ERROR` (500), `MAINTENANCE` (503)
 - `message`: human-readable and safe to show; `details`: optional structured context, never stack traces or internals
 - Success is `{ "ok": true, "data": ... }`
 
@@ -114,7 +114,7 @@ Format: `MAJOR.MINOR.PATCH[-prerelease][+build]`
 Examples: `1.0.0`, `2.3.1`, `1.0.0-alpha.1`, `1.0.0+20260513`
 
 - `release.txt` contains the current semver string, one line, no `v` prefix
-- Git tags use `v` prefix: `v1.0.0` — the `v` is for git, not part of the version
+- Git tags may carry a leading `v` or `V` (`v1.0.0`) — it is for git, not part of the version; CI strips it
 - Pre-1.0: anything may change; `0.x.y` — minor bumps may break
 - API versioning in URLs: `/api/v1/`, `/api/v2/` — integer major only, no minor in URL
 
