@@ -1782,9 +1782,28 @@ fn rate_limited(retry_after: i64) -> Response {
     resp
 }
 
+// Spends one of the 5 login attempts per 15 minutes that each identifier has.
+pub fn allow_login_identifier(identifier: &str) -> Result<(), Response> {
+    let now = chrono::Utc::now().timestamp();
+    let bucket = format!("login-id:{}", crate::models::auth::hash_token(identifier));
+    if memory_allow(&bucket, 5, now - 900, now) {
+        return Ok(());
+    }
+    Err(rate_limited(900))
+}
+
 fn memory_allow(bucket: &str, max: i64, window_start: i64, now: i64) -> bool {
     static HITS: OnceLock<Mutex<HashMap<String, Vec<i64>>>> = OnceLock::new();
     let mut map = HITS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    // Bounded: at the cap, drop buckets idle for an hour (the longest window), else one arbitrary bucket.
+    if !map.contains_key(bucket) && map.len() >= 10_000 {
+        map.retain(|_, hits| hits.last().is_some_and(|at| *at >= now - 3600));
+        if map.len() >= 10_000 {
+            if let Some(key) = map.keys().next().cloned() {
+                map.remove(&key);
+            }
+        }
+    }
     let hits = map.entry(bucket.to_string()).or_default();
     hits.retain(|at| *at >= window_start);
     let allowed = (hits.len() as i64) < max;
@@ -2157,6 +2176,9 @@ pub async fn login(
     // Usernames and emails are case-insensitive; get_user_by_login also takes an all-digit value as the user ID.
     let ident = ident.trim().to_lowercase();
     let ident = ident.as_str();
+    if let Err(res) = crate::middlewares::rate_limit::allow_login_identifier(ident) {
+        return res;
+    }
     let admin = match state.db.get_admin_by_username(ident).await {
         Ok(found) => found,
         Err(_) => return server_error(),

@@ -1502,6 +1502,8 @@ package middleware
 
 import (
     "context"
+    "crypto/sha256"
+    "encoding/hex"
     "fmt"
     "net/http"
     "net/netip"
@@ -1521,7 +1523,7 @@ func RateLimit(db RateLimitDB, key string, max int, windowSecs int64) func(http.
 
             count, err := db.CountRateLimitHits(r.Context(), bucket, windowStart)
             if err != nil {
-                if !memoryAllow(bucket, max, windowStart, now) {
+                if !memoryHits.Allow(bucket, max, windowStart, now) {
                     writeRateLimited(w, windowSecs)
                     return
                 }
@@ -1621,17 +1623,24 @@ func forwardedFor(element string) string {
     return ""
 }
 
-// memoryHits keeps the limits enforced while the counter store is unavailable; limiting never fails open.
-var memoryHits = struct {
-    sync.Mutex
-    m map[string][]int64
-}{m: map[string][]int64{}}
+// Window is an in-memory sliding-window counter; the zero value is ready to use and its size is bounded.
+type Window struct {
+    mu   sync.Mutex
+    hits map[string][]int64
+}
 
-func memoryAllow(bucket string, max int, windowStart, now int64) bool {
-    memoryHits.Lock()
-    defer memoryHits.Unlock()
-    kept := memoryHits.m[bucket][:0]
-    for _, at := range memoryHits.m[bucket] {
+// Allow records one hit for bucket and reports whether it stayed within max since windowStart.
+func (w *Window) Allow(bucket string, max int, windowStart, now int64) bool {
+    w.mu.Lock()
+    defer w.mu.Unlock()
+    if w.hits == nil {
+        w.hits = map[string][]int64{}
+    }
+    if _, known := w.hits[bucket]; !known && len(w.hits) >= maxWindowBuckets {
+        w.evict(now - longestWindowSecs)
+    }
+    kept := w.hits[bucket][:0]
+    for _, at := range w.hits[bucket] {
         if at >= windowStart {
             kept = append(kept, at)
         }
@@ -1640,9 +1649,42 @@ func memoryAllow(bucket string, max int, windowStart, now int64) bool {
     if allowed {
         kept = append(kept, now)
     }
-    memoryHits.m[bucket] = kept
+    w.hits[bucket] = kept
     return allowed
 }
+
+// evict drops expired buckets, or one arbitrary bucket when none has expired.
+func (w *Window) evict(expiredBefore int64) {
+    for key, at := range w.hits {
+        if len(at) == 0 || at[len(at)-1] < expiredBefore {
+            delete(w.hits, key)
+        }
+    }
+    for key := range w.hits {
+        if len(w.hits) < maxWindowBuckets {
+            return
+        }
+        delete(w.hits, key)
+    }
+}
+
+const (
+    maxWindowBuckets  = 10000
+    longestWindowSecs = 3600
+)
+
+// memoryHits keeps the limits enforced while the counter store is unavailable; limiting never fails open.
+var memoryHits Window
+
+// AllowLogin spends one of the 5 login attempts per 15 minutes that each identifier has.
+func (w *Window) AllowLogin(identifier string) bool {
+    sum := sha256.Sum256([]byte(identifier))
+    now := time.Now().Unix()
+    return w.Allow(hex.EncodeToString(sum[:]), 5, now-900, now)
+}
+
+// WriteRateLimited answers 429 with a Retry-After header.
+func WriteRateLimited(w http.ResponseWriter, retryAfter int64) { writeRateLimited(w, retryAfter) }
 
 func writeRateLimited(w http.ResponseWriter, retryAfter int64) {
     w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
@@ -1735,6 +1777,8 @@ type Handler struct {
     ServerName string
     BaseURL    string
     AdminPath  string
+    // Per-identifier login budget, on top of the per-IP RateLimit middleware.
+    LoginIDs middleware.Window
 }
 
 // dummyPasswordHash mirrors Step 5's unexported model dummy hash. Login paths
@@ -2089,6 +2133,10 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     ident = strings.ToLower(strings.TrimSpace(ident))
     if ident == "" || req.Password == "" {
         writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Login and password are required")
+        return
+    }
+    if !h.LoginIDs.AllowLogin(ident) {
+        middleware.WriteRateLimited(w, 900)
         return
     }
 
@@ -4601,6 +4649,22 @@ func TestAPILoginReturnsTokenNotCookie(t *testing.T) {
     }
     if store.created == nil || !strings.HasPrefix(store.created.Name, "login-") || store.created.ExpiresAt == nil {
         t.Fatalf("stored token = %+v, want a login- token with an expiry", store.created)
+    }
+}
+
+func TestLoginBudgetPerIdentifier(t *testing.T) {
+    h := newTestHandler(&stubStore{adminByUsername: func(context.Context, string) (*model.Admin, error) {
+        return nil, ErrNotFound
+    }})
+    for i := 1; i <= 6; i++ {
+        w := postJSON(h.Login, "/server/auth/login", `{"username":"nobody","password":"wrong"}`)
+        want := http.StatusUnauthorized
+        if i == 6 {
+            want = http.StatusTooManyRequests
+        }
+        if w.Code != want {
+            t.Fatalf("attempt %d: status = %d, want %d", i, w.Code, want)
+        }
     }
 }
 

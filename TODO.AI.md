@@ -2,7 +2,6 @@
 
 - [ ] Audit home/agents/go-auth-builder.md against the go templates
   - [ ] tokens: admin "profile" token; admin API routes accept the `adm_` Bearer token (session only today)
-  - [ ] login response shape, login budget per identifier, floor on org invite accept
   - [ ] TOTP store and partial sessions (template keeps TOTP outside admins/users), passkeys
   - [ ] routes, error codes, pagination shape, admin and org user management
   - [ ] orgs, custom domains, notification email, profile visibility
