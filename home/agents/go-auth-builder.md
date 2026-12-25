@@ -1406,7 +1406,9 @@ import (
     "context"
     "fmt"
     "net/http"
+    "net/netip"
     "strings"
+    "sync"
     "time"
 )
 
@@ -1415,25 +1417,21 @@ import (
 func RateLimit(db RateLimitDB, key string, max int, windowSecs int64) func(http.Handler) http.Handler {
     return func(next http.Handler) http.Handler {
         return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-            ip := clientIP(r)
-            bucket := fmt.Sprintf("%s:%s", key, ip)
+            bucket := fmt.Sprintf("%s:%s", key, ClientIP(r))
             now := time.Now().Unix()
             windowStart := now - windowSecs
 
             count, err := db.CountRateLimitHits(r.Context(), bucket, windowStart)
             if err != nil {
-                // Fail closed on DB error — never silently drop rate limiting
-                w.Header().Set("Content-Type", "application/json")
-                w.WriteHeader(503)
-                fmt.Fprintf(w, `{"ok":false,"error":"RATE_LIMIT_UNAVAILABLE","message":"Try again shortly"}`+"\n")
+                if !memoryAllow(bucket, max, windowStart, now) {
+                    writeRateLimited(w, windowSecs)
+                    return
+                }
+                next.ServeHTTP(w, r)
                 return
             }
             if count >= int64(max) {
-                retryAfter := windowSecs
-                w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
-                w.Header().Set("Content-Type", "application/json")
-                w.WriteHeader(429)
-                fmt.Fprintf(w, `{"ok":false,"error":"RATE_LIMITED","message":"Too many requests","retry_after":%d}`+"\n", retryAfter)
+                writeRateLimited(w, windowSecs)
                 return
             }
             // Non-fatal if this write fails — the request is already allowed through
@@ -1443,25 +1441,114 @@ func RateLimit(db RateLimitDB, key string, max int, windowSecs int64) func(http.
     }
 }
 
-func clientIP(r *http.Request) string {
-    if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-        // Use only the first (leftmost) address — set by the outermost trusted proxy
-        parts := strings.Split(xff, ",")
-        if len(parts) > 0 {
-            return strings.TrimSpace(parts[0])
+// TrustedProxies holds proxy.trusted (single IPs and CIDRs); set it at startup. Loopback, private and link-local peers are always trusted.
+var TrustedProxies []netip.Prefix
+
+// ClientIPHeader holds proxy.ip_header: "auto" or one pinned header name.
+var ClientIPHeader = "auto"
+
+var clientIPHeaders = []string{"X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "X-Client-IP"}
+
+func trustedProxy(a netip.Addr) bool {
+    if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() {
+        return true
+    }
+    for _, p := range TrustedProxies {
+        if p.Contains(a) {
+            return true
         }
     }
-    if xri := r.Header.Get("X-Real-IP"); xri != "" {
-        return xri
+    return false
+}
+
+func parseIP(v string) (netip.Addr, bool) {
+    v = strings.Trim(strings.TrimSpace(v), `"`)
+    if ap, err := netip.ParseAddrPort(v); err == nil {
+        return ap.Addr().Unmap(), true
     }
-    // Strip port from RemoteAddr
-    host := r.RemoteAddr
-    for i := len(host) - 1; i >= 0; i-- {
-        if host[i] == ':' {
-            return host[:i]
+    a, err := netip.ParseAddr(strings.Trim(v, "[]"))
+    return a.Unmap(), err == nil
+}
+
+// ClientIP returns the client address. Proxy headers count only when the TCP peer is trusted,
+// and a chain is walked right to left to the first untrusted hop.
+func ClientIP(r *http.Request) string {
+    peer, ok := parseIP(r.RemoteAddr)
+    if !ok {
+        return r.RemoteAddr
+    }
+    if !trustedProxy(peer) {
+        return peer.String()
+    }
+    names := clientIPHeaders
+    if ClientIPHeader != "auto" && ClientIPHeader != "" {
+        names = []string{ClientIPHeader}
+    }
+    for _, name := range names {
+        var hops []string
+        for _, line := range r.Header.Values(name) {
+            for _, part := range strings.Split(line, ",") {
+                if strings.EqualFold(name, "Forwarded") {
+                    part = forwardedFor(part)
+                }
+                hops = append(hops, part)
+            }
+        }
+        client := peer
+        for i := len(hops) - 1; i >= 0; i-- {
+            a, valid := parseIP(hops[i])
+            if !valid {
+                break
+            }
+            client = a
+            if !trustedProxy(a) {
+                break
+            }
+        }
+        if client != peer {
+            return client.String()
         }
     }
-    return host
+    return peer.String()
+}
+
+// forwardedFor returns the for= value of one RFC 7239 element.
+func forwardedFor(element string) string {
+    for _, pair := range strings.Split(element, ";") {
+        k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
+        if ok && strings.EqualFold(k, "for") {
+            return v
+        }
+    }
+    return ""
+}
+
+// memoryHits keeps the limits enforced while the counter store is unavailable; limiting never fails open.
+var memoryHits = struct {
+    sync.Mutex
+    m map[string][]int64
+}{m: map[string][]int64{}}
+
+func memoryAllow(bucket string, max int, windowStart, now int64) bool {
+    memoryHits.Lock()
+    defer memoryHits.Unlock()
+    kept := memoryHits.m[bucket][:0]
+    for _, at := range memoryHits.m[bucket] {
+        if at >= windowStart {
+            kept = append(kept, at)
+        }
+    }
+    allowed := len(kept) < max
+    if allowed {
+        kept = append(kept, now)
+    }
+    memoryHits.m[bucket] = kept
+    return allowed
+}
+
+func writeRateLimited(w http.ResponseWriter, retryAfter int64) {
+    w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+    writeJSON(w, http.StatusTooManyRequests, `{"ok":false,"error":"RATE_LIMITED","message":"Too many requests"}`)
 }
 
 // RateLimitDB is the storage interface for the rate limiter.
@@ -1478,7 +1565,7 @@ Rate limit defaults — baked in as constants, configurable via server config:
 | `server.auth.login` (shared admin + user form) | 5 | 900s (15 min) |
 | `server.auth.register` | 5 | 3600s (1 hr) |
 | `server.auth.password.forgot` | 3 | 3600s (1 hr) |
-| `server.auth.password.reset` | 5 | 3600s (1 hr) |
+| `server.auth.password.reset` | 3 | 3600s (1 hr) |
 | `server.auth.verify` | 5 | 3600s (1 hr) |
 | `auth.totp_verify` | 10 | 300s (5 min) |
 | `auth.password_change` | 3 | 3600s (1 hr) |
@@ -1517,9 +1604,7 @@ import (
     "context"
     "encoding/json"
     "errors"
-    "net"
     "net/http"
-    "strings"
 
     "{MODULE}/src/config"
     "{MODULE}/src/middleware"
@@ -1691,21 +1776,8 @@ func (h *Handler) adminCookiePath() string {
     return "/server"
 }
 
-// clientIP mirrors Step 7's rate-limiter helper — leftmost X-Forwarded-For
-// entry, then X-Real-IP, then RemoteAddr with the port stripped. It is repeated
-// here because the middleware copy is unexported.
-func clientIP(r *http.Request) string {
-    if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-        return strings.TrimSpace(strings.Split(xff, ",")[0])
-    }
-    if xri := r.Header.Get("X-Real-IP"); xri != "" {
-        return xri
-    }
-    if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-        return host
-    }
-    return r.RemoteAddr
-}
+// clientIP is the trusted-proxy aware client address (Step 7).
+func clientIP(r *http.Request) string { return middleware.ClientIP(r) }
 ```
 
 ### Store interface (`src/handler/store.go`)
@@ -2155,7 +2227,7 @@ Routes: `GET|POST /server/auth/register` and `POST /api/{api_version}/server/aut
 `GET|PATCH /api/{api_version}/users` (RequireUser; SERVER.md "Users": current user's profile) ·
 `POST /api/{api_version}/users/security/password` (RequireUser, `auth.password_change`, 3 / 3600s) ·
 `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` (`server.auth.password.forgot`, 3 / 3600s) ·
-`POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` (`server.auth.password.reset`, 5 / 3600s) ·
+`POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` (`server.auth.password.reset`, 3 / 3600s) ·
 `GET /server/auth/verify/{code}` and `/api/{api_version}/server/auth/verify/{code}` (`server.auth.verify`, 5 / 3600s).
 
 Admin invite and direct-create are reachable in BOTH registration modes — the
@@ -4981,9 +5053,10 @@ func TestRateLimit(t *testing.T) {
             wantStatus: http.StatusTooManyRequests,
         },
         {
-            name: "a store error fails closed",
+            name: "a store error falls back to the memory counter",
             db:   &stubRateLimitDB{countErr: context.DeadlineExceeded}, max: 5,
-            wantStatus: http.StatusServiceUnavailable,
+            wantStatus: http.StatusOK,
+            wantReached: true,
         },
     }
 
@@ -5196,6 +5269,21 @@ func TestRequireScope(t *testing.T) {
                 }
             }
         })
+    }
+}
+
+// TestClientIPTrust covers the trusted-peer gate and the right-to-left walk.
+func TestClientIPTrust(t *testing.T) {
+    r := httptest.NewRequest("GET", "/", nil)
+    r.RemoteAddr = "203.0.113.9:5000"
+    r.Header.Set("X-Forwarded-For", "198.51.100.1")
+    if got := ClientIP(r); got != "203.0.113.9" {
+        t.Fatalf("untrusted peer: ClientIP = %q", got)
+    }
+    r.RemoteAddr = "10.0.0.2:5000"
+    r.Header.Set("X-Forwarded-For", "192.0.2.66, 198.51.100.1, 10.0.0.3")
+    if got := ClientIP(r); got != "198.51.100.1" {
+        t.Fatalf("trusted peer: ClientIP = %q", got)
     }
 }
 ```
