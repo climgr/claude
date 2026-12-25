@@ -6,6 +6,8 @@ type: user
 
 ## Universal Rules
 
+A project spec's logging section (files, formats, levels, variables) wins over these defaults.
+
 - **Log files are always pure raw text** — no ANSI escape codes, no emojis, no Unicode decorations, no terminal control sequences. Ever.
 - Color and emojis are for terminal output only. The log file path and the terminal output path must be separate code paths.
 - Log files must be human-readable with standard tools: `cat`, `grep`, `tail -f`, `awk`, `fail2ban`, `logwatch`, syslog parsers.
@@ -152,8 +154,8 @@ Override via env var: `LOG_LEVEL=debug` / `LOG_LEVEL=info` / etc. The env var al
 
 Every inbound request in a server must be assigned a unique request ID. This ID must appear on every log line emitted during that request's lifetime.
 
-- Generate at the entry point (middleware / handler) using UUID v7 (time-ordered) or a short random hex
-- Accept `X-Request-ID` from upstream if present and trusted; otherwise generate one
+- Accept an incoming `X-Request-ID` (then `X-Correlation-ID`, then `X-Trace-ID`) only if it is a valid UUID
+- Otherwise generate a UUID v4 at the entry point (middleware / handler)
 - Propagate downstream via context: include in outbound HTTP calls as `X-Request-ID`, in gRPC calls as metadata, in queue messages as a field
 - Log field name: `request_id` (logfmt) or `"request_id"` (JSON)
 
