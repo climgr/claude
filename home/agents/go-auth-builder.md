@@ -2163,6 +2163,99 @@ func responseFloor(start time.Time) {
 func clientIP(r *http.Request) string { return middleware.ClientIP(r) }
 ```
 
+### Browser form answers (`src/handler/web_form.go`)
+
+The handlers answer JSON. A browser form post to a web route is wrapped in `WebForm`, which turns
+that answer into what the template requires: `303` to the next page on success, the same page
+re-rendered with `200` and the message on failure.
+
+| Web route | `Next` |
+|-----------|--------|
+| `/server/auth/login`, `2fa`, `recovery/use` | empty (the answer carries `redirect`) |
+| `/server/auth/logout`, `register`, `password/reset/{token}` | `/server/auth/login` |
+| `/server/auth/verify/{token}`, `invite/user/{token}`, `activate/{token}` | `/users` |
+| `/server/auth/password/forgot` | empty (`Render` shows the generic message) |
+
+A route whose answer must be shown (TOTP secret, recovery keys, a new token) leaves `Next` empty
+and renders `data` itself.
+
+```go
+package handler
+
+import (
+    "bytes"
+    "encoding/json"
+    "net/http"
+    "strings"
+)
+
+// WebPage says what a wrapped form post leads to.
+type WebPage struct {
+    // Next is the page to redirect to when the answer carries no "redirect" of its own.
+    Next string
+    // Render writes the page: message is set on failure, data on a success with no Next.
+    Render func(w http.ResponseWriter, r *http.Request, message string, data map[string]any)
+}
+
+type bufferedResponse struct {
+    header http.Header
+    status int
+    body   bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header         { return b.header }
+func (b *bufferedResponse) WriteHeader(status int)      { b.status = status }
+func (b *bufferedResponse) Write(p []byte) (int, error) { return b.body.Write(p) }
+
+// WebForm runs a JSON handler for a browser form post and answers with a redirect or a page.
+func WebForm(next http.HandlerFunc, page WebPage) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        if isAPIRequest(r) || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+            next(w, r)
+            return
+        }
+        buffered := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+        next(buffered, r)
+        for _, cookie := range buffered.header.Values("Set-Cookie") {
+            w.Header().Add("Set-Cookie", cookie)
+        }
+        var answer struct {
+            OK      bool           `json:"ok"`
+            Message string         `json:"message"`
+            Data    map[string]any `json:"data"`
+        }
+        if err := json.Unmarshal(buffered.body.Bytes(), &answer); err != nil || buffered.status >= 500 ||
+            buffered.status == http.StatusTooManyRequests {
+            for name, values := range buffered.header {
+                if name != "Set-Cookie" {
+                    w.Header()[name] = values
+                }
+            }
+            w.WriteHeader(buffered.status)
+            _, _ = w.Write(buffered.body.Bytes())
+            return
+        }
+        if !answer.OK {
+            page.Render(w, r, answer.Message, nil)
+            return
+        }
+        if target, _ := answer.Data["redirect"].(string); target != "" {
+            http.Redirect(w, r, target, http.StatusSeeOther)
+            return
+        }
+        if answer.Data["requires_2fa"] == true {
+            http.Redirect(w, r, "/server/auth/2fa", http.StatusSeeOther)
+            return
+        }
+        if page.Next != "" {
+            http.Redirect(w, r, page.Next, http.StatusSeeOther)
+            return
+        }
+        page.Render(w, r, "", answer.Data)
+    }
+}
+```
+
 ### Store interface (`src/handler/store.go`)
 
 The project's `db` package implements this; it is the handler-side twin of
@@ -5170,7 +5263,7 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
 
 ## Step 10 — Frontend routes (HTML page routes)
 
-Register HTML-serving routes alongside the API routes. Each HTML route renders the corresponding template with a page-data struct. These are GET routes; POST submits go to the matching browser route under `/server/auth/*` or `/users/*` (same handler as its `/api/{api_version}/server/auth/*` mirror) and redirect on success.
+Register HTML-serving routes alongside the API routes. Each HTML route renders the corresponding template with a page-data struct. These are GET routes; POST submits go to the matching browser route under `/server/auth/*` or `/users/*` (same handler as its `/api/{api_version}/server/auth/*` mirror) wrapped in `handler.WebForm` (Step 8, "Browser form answers").
 
 | Method | Path | Template | Auth |
 |--------|------|----------|------|
@@ -5627,6 +5720,32 @@ func TestWriteList(t *testing.T) {
     writeList(w, httptest.NewRequest(http.MethodGet, "/x?limit=251", nil), items)
     if w.Code != http.StatusUnprocessableEntity {
         t.Fatalf("status = %d, want 422", w.Code)
+    }
+}
+
+// TestWebForm pins the 303 on success and the re-rendered page on failure.
+func TestWebForm(t *testing.T) {
+    var shown string
+    page := WebPage{Next: "/users", Render: func(w http.ResponseWriter, _ *http.Request, message string, _ map[string]any) {
+        shown = message
+        w.WriteHeader(http.StatusOK)
+    }}
+    post := func(h http.HandlerFunc) *httptest.ResponseRecorder {
+        r := httptest.NewRequest(http.MethodPost, "/server/auth/x", strings.NewReader("a=b"))
+        r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+        w := httptest.NewRecorder()
+        WebForm(h, page)(w, r)
+        return w
+    }
+    w := post(func(w http.ResponseWriter, _ *http.Request) {
+        setSessionCookie(w, "user_session", "v", "/", 60)
+        writeOK(w, http.StatusOK, nil)
+    })
+    if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/users" || cookieNamed(w, "user_session") == nil {
+        t.Fatalf("status = %d, location = %q", w.Code, w.Header().Get("Location"))
+    }
+    if w := post(func(w http.ResponseWriter, _ *http.Request) { writeInvalidCredentials(w) }); w.Code != http.StatusOK || shown == "" {
+        t.Fatalf("status = %d, message = %q", w.Code, shown)
     }
 }
 

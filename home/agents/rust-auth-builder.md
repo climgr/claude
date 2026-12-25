@@ -3206,6 +3206,111 @@ pub async fn user_security(
 }
 ```
 
+### Browser form answers (`src/handlers/web_form.rs`)
+
+The handlers answer JSON. A browser form post to a web route is layered with `web_form`, which
+turns that answer into what the template requires: `303` to the next page on success, the same
+page re-rendered with `200` and the message on failure. Mount it per route with
+`.layer(middleware::from_fn_with_state(page, web_form))`.
+
+| Web route | `next` |
+|-----------|--------|
+| `/server/auth/login`, `2fa`, `recovery/use` | empty (the answer carries `redirect`) |
+| `/server/auth/logout`, `register`, `password/reset/{token}` | `/server/auth/login` |
+| `/server/auth/verify/{token}`, `invite/user/{token}`, `activate/{token}` | `/users` |
+| `/server/auth/password/forgot` | empty (`render` shows the generic message) |
+
+A route whose answer must be shown (TOTP secret, recovery keys, a new token) leaves `next` empty
+and renders `data` itself.
+
+```rust
+use axum::{
+    body::{to_bytes, Body},
+    extract::{Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::Next,
+    response::{Html, IntoResponse, Response},
+};
+use serde_json::Value;
+
+// What a wrapped form post leads to.
+#[derive(Clone, Copy)]
+pub struct WebPage {
+    // Redirect target when the answer carries no "redirect" of its own.
+    pub next: &'static str,
+    // Renders the page: message is set on failure, data on a success with no next page.
+    pub render: fn(message: &str, data: &Value) -> String,
+}
+
+fn see_other(location: &str) -> Response {
+    let mut res = StatusCode::SEE_OTHER.into_response();
+    if let Ok(value) = HeaderValue::from_str(location) {
+        res.headers_mut().insert(header::LOCATION, value);
+    }
+    res
+}
+
+// Runs a JSON handler for a browser form post and answers with a redirect or a page.
+pub async fn web_form(State(page): State<WebPage>, req: Request, next: Next) -> Response {
+    let form = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
+    if !form {
+        return next.run(req).await;
+    }
+    let (parts, body) = next.run(req).await.into_parts();
+    let Ok(bytes) = to_bytes(body, 1 << 20).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let answer: Value = match serde_json::from_slice(&bytes) {
+        Ok(answer) if !parts.status.is_server_error() && parts.status != StatusCode::TOO_MANY_REQUESTS => answer,
+        _ => return Response::from_parts(parts, Body::from(bytes)),
+    };
+    let data = &answer["data"];
+    let mut res = if answer["ok"] != Value::Bool(true) {
+        Html((page.render)(answer["message"].as_str().unwrap_or("Request failed"), &Value::Null)).into_response()
+    } else if let Some(target) = data["redirect"].as_str() {
+        see_other(target)
+    } else if data["requires_2fa"] == Value::Bool(true) {
+        see_other("/server/auth/2fa")
+    } else if !page.next.is_empty() {
+        see_other(page.next)
+    } else {
+        Html((page.render)("", data)).into_response()
+    };
+    for cookie in parts.headers.get_all(header::SET_COOKIE) {
+        res.headers_mut().append(header::SET_COOKIE, cookie.clone());
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{web_form, WebPage};
+    use axum::{body::Body, http::Request, middleware, routing::post, Json, Router};
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn success_redirects_and_failure_renders() {
+        let page = WebPage { next: "/users", render: |message, _| message.to_string() };
+        for (ok, want) in [(true, 303), (false, 200)] {
+            let app = Router::new()
+                .route("/x", post(move || async move { Json(json!({"ok": ok, "message": "no"})) }))
+                .layer(middleware::from_fn_with_state(page, web_form));
+            let req = Request::post("/x")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("a=b"))
+                .expect("request");
+            let res = app.oneshot(req).await.expect("response");
+            assert_eq!(res.status().as_u16(), want);
+        }
+    }
+}
+```
+
 ### Feature 3 — User auth handler (`src/handlers/user_auth.rs`)
 
 Browser routes live under `/server/auth/*`; each has an API mirror under `/api/{api_version}/server/auth/*`. Login and logout are the shared `login` / `logout` handlers in the admin section above — there is no user-specific login route. Routes: `POST /server/auth/register` and `/api/{api_version}/server/auth/register` · `POST /server/{admin_path}/users/invite` · `POST /server/{admin_path}/users/create` · `POST /api/{api_version}/server/auth/invite/user/{token}` · `GET|PATCH /api/{api_version}/users` (SERVER.md "Users": current user's profile) · `POST /api/{api_version}/users/security/password` · `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` · `POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` · `GET /server/auth/verify/{token}` and `/api/{api_version}/server/auth/verify/{token}`.
@@ -5403,7 +5508,7 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
 
 ## Step 10 — Frontend routes (HTML page routes)
 
-Register HTML-serving routes alongside the API routes. Each HTML route renders the corresponding template with a page-data struct. These are GET routes; POST submits go to the matching browser route under `/server/auth/*` or `/users/*` (same handler as its `/api/{api_version}/server/auth/*` mirror) and redirect on success.
+Register HTML-serving routes alongside the API routes. Each HTML route renders the corresponding template with a page-data struct. These are GET routes; POST submits go to the matching browser route under `/server/auth/*` or `/users/*` (same handler as its `/api/{api_version}/server/auth/*` mirror) layered with `web_form` (Step 8, "Browser form answers").
 
 | Method | Path | Template | Auth |
 |--------|------|----------|------|
