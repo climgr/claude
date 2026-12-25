@@ -145,7 +145,9 @@ CREATE TABLE IF NOT EXISTS admins (
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
     last_login      INTEGER,
-    last_login_ip   TEXT
+    last_login_ip   TEXT,
+    -- general mail; NULL = use the account email
+    notification_email TEXT
 );
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
@@ -278,7 +280,15 @@ CREATE TABLE IF NOT EXISTS users (
     suspended           INTEGER NOT NULL DEFAULT 0,
     suspension_reason   TEXT,
     -- set by a soft delete; the daily cleanup purges the account after this time
-    purge_after         INTEGER
+    purge_after         INTEGER,
+    location            TEXT NOT NULL DEFAULT '',
+    website             TEXT NOT NULL DEFAULT '',
+    -- IANA name; NULL = auto-detect
+    timezone            TEXT,
+    visibility          TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),
+    show_email          INTEGER NOT NULL DEFAULT 0,
+    show_orgs           INTEGER NOT NULL DEFAULT 1,
+    org_visibility      INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
@@ -355,7 +365,9 @@ CREATE TABLE IF NOT EXISTS orgs (
     owner_id        INTEGER NOT NULL REFERENCES users(id),
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
-    suspended       INTEGER NOT NULL DEFAULT 0
+    suspended       INTEGER NOT NULL DEFAULT 0,
+    default_member_role TEXT NOT NULL DEFAULT 'member',
+    allow_invites       INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_orgs_slug  ON orgs(slug);
 CREATE INDEX IF NOT EXISTS idx_orgs_owner ON orgs(owner_id);
@@ -905,6 +917,8 @@ pub struct Admin {
     pub updated_at: i64,
     pub last_login: Option<i64>,
     pub last_login_ip: Option<String>,
+    // None = general mail goes to email
+    pub notification_email: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -1088,6 +1102,14 @@ pub struct User {
     pub suspended: bool,
     pub suspension_reason: Option<String>,
     pub purge_after: Option<i64>,
+    pub location: String,
+    pub website: String,
+    pub timezone: Option<String>,
+    // "public" | "private"
+    pub visibility: String,
+    pub show_email: bool,
+    pub show_orgs: bool,
+    pub org_visibility: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -1260,6 +1282,8 @@ pub struct Org {
     pub created_at: i64,
     pub updated_at: i64,
     pub suspended: bool,
+    pub default_member_role: String,
+    pub allow_invites: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -4550,6 +4574,286 @@ pub async fn user_invite_revoke(State(state): State<Arc<AppState>>, Path(id): Pa
 }
 ```
 
+### Settings and profile handler (`src/handlers/settings.rs`)
+
+| Route (`/api/{api_version}`) | Handler | Guard |
+|---|---|---|
+| `GET\|PATCH /users/settings` | `user_settings` · `update_user_settings` (web page `/users/settings`) | require_user |
+| `GET\|PATCH /users/settings/privacy` | `user_privacy` · `update_user_privacy` | require_user |
+| `GET /users/{username}` | `public_profile` (the fixed `/users/*` routes take precedence) | none |
+| `PATCH /server/{admin_path}/{admin_username}/profile` | `update_admin_profile` (notification email; current password) | require_admin |
+| `GET\|PATCH /orgs/{slug}/settings` | `org_settings` · `update_org_settings` (change: owner only) | require_user |
+
+An admin's username and account-email change (with verification of the new address) is not built.
+
+```rust
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+    Extension,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+use crate::handlers::org::load_org;
+use crate::handlers::response::{err, ok, server_error, Input};
+use crate::middlewares::auth::{AdminId, UserId};
+use crate::models::auth::check_password;
+use crate::models::org::Org;
+use crate::models::user::{normalize_email, normalize_name, validate_email, User};
+use crate::state::AppState;
+
+fn invalid(message: &str) -> Response {
+    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", message)
+}
+
+fn not_found() -> Response {
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
+}
+
+async fn current_user(state: &AppState, id: i64) -> Result<User, Response> {
+    state.db.get_user(id).await.map_err(|_| server_error())?.ok_or_else(not_found)
+}
+
+fn settings_view(u: &User) -> Value {
+    json!({
+        "display_name": u.display_name,
+        "bio": u.bio,
+        "location": u.location,
+        "website": u.website,
+        "timezone": u.timezone,
+    })
+}
+
+// GET .../users/settings
+pub async fn user_settings(State(state): State<Arc<AppState>>, Extension(UserId(id)): Extension<UserId>) -> Response {
+    match current_user(&state, id).await {
+        Ok(user) => ok(settings_view(&user)),
+        Err(res) => res,
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SettingsRequest {
+    pub display_name: Option<String>,
+    pub bio: Option<String>,
+    pub location: Option<String>,
+    pub website: Option<String>,
+    pub timezone: Option<String>,
+}
+
+fn valid_website(value: &str) -> bool {
+    value.is_empty() || url::Url::parse(value).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some())
+}
+
+// An IANA zone name: area/location segments of ASCII letters, digits, `_`, `+` and `-`.
+fn valid_timezone(zone: &str) -> bool {
+    zone == "UTC"
+        || (zone.contains('/')
+            && zone.split('/').all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c))
+            }))
+}
+
+// PATCH .../users/settings — a partial object; an omitted key is kept.
+pub async fn update_user_settings(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(id)): Extension<UserId>,
+    Input(body): Input<SettingsRequest>,
+) -> Response {
+    let mut user = match current_user(&state, id).await {
+        Ok(user) => user,
+        Err(res) => return res,
+    };
+    for (target, value) in [
+        (&mut user.display_name, body.display_name),
+        (&mut user.bio, body.bio),
+        (&mut user.location, body.location),
+        (&mut user.website, body.website),
+    ] {
+        if let Some(value) = value {
+            *target = value.trim().to_string();
+        }
+    }
+    if user.bio.chars().count() > 500 || !valid_website(&user.website) {
+        return invalid("bio is limited to 500 characters; website must be https");
+    }
+    if let Some(zone) = body.timezone {
+        let zone = zone.trim().to_string();
+        if !zone.is_empty() && !valid_timezone(&zone) {
+            return invalid("Unknown timezone");
+        }
+        user.timezone = Some(zone).filter(|z| !z.is_empty());
+    }
+    match state.db.update_user_settings(&user).await {
+        Ok(()) => ok(settings_view(&user)),
+        Err(_) => server_error(),
+    }
+}
+
+fn privacy_view(u: &User) -> Value {
+    json!({
+        "visibility": u.visibility,
+        "show_email": u.show_email,
+        "show_orgs": u.show_orgs,
+        "org_visibility": u.org_visibility,
+    })
+}
+
+// GET .../users/settings/privacy
+pub async fn user_privacy(State(state): State<Arc<AppState>>, Extension(UserId(id)): Extension<UserId>) -> Response {
+    match current_user(&state, id).await {
+        Ok(user) => ok(privacy_view(&user)),
+        Err(res) => res,
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PrivacyRequest {
+    pub visibility: Option<String>,
+    pub show_email: Option<bool>,
+    pub show_orgs: Option<bool>,
+    pub org_visibility: Option<bool>,
+}
+
+// PATCH .../users/settings/privacy
+pub async fn update_user_privacy(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(id)): Extension<UserId>,
+    Input(body): Input<PrivacyRequest>,
+) -> Response {
+    let mut user = match current_user(&state, id).await {
+        Ok(user) => user,
+        Err(res) => return res,
+    };
+    if let Some(visibility) = body.visibility {
+        if visibility != "public" && visibility != "private" {
+            return invalid("visibility must be public or private");
+        }
+        user.visibility = visibility;
+    }
+    user.show_email = body.show_email.unwrap_or(user.show_email);
+    user.show_orgs = body.show_orgs.unwrap_or(user.show_orgs);
+    user.org_visibility = body.org_visibility.unwrap_or(user.org_visibility);
+    match state.db.update_user_settings(&user).await {
+        Ok(()) => ok(privacy_view(&user)),
+        Err(_) => server_error(),
+    }
+}
+
+// GET .../users/{username} — a private, suspended or deleted account answers 404 like an unknown one.
+pub async fn public_profile(State(state): State<Arc<AppState>>, Path(username): Path<String>) -> Response {
+    let user = match state.db.get_user_by_username(&normalize_name(&username)).await {
+        Ok(Some(u)) if u.visibility != "private" && !u.suspended && u.purge_after.is_none() => u,
+        Ok(_) => return not_found(),
+        Err(_) => return server_error(),
+    };
+    let mut out = json!({
+        "username": user.username,
+        "display_name": user.display_name,
+        "bio": user.bio,
+        "avatar_url": user.avatar_url,
+        "location": user.location,
+        "website": user.website,
+    });
+    if user.show_email {
+        out["email"] = json!(user.email);
+    }
+    ok(out)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminProfileRequest {
+    pub notification_email: String,
+    pub current_password: String,
+}
+
+// PATCH .../{admin_username}/profile — an empty notification_email clears it.
+pub async fn update_admin_profile(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(admin_id)): Extension<AdminId>,
+    Path(admin_username): Path<String>,
+    Input(body): Input<AdminProfileRequest>,
+) -> Response {
+    let admin = match state.db.get_admin(admin_id).await {
+        Ok(Some(a)) if a.username.eq_ignore_ascii_case(&admin_username) => a,
+        Ok(_) => return not_found(),
+        Err(_) => return server_error(),
+    };
+    if !check_password(&admin.password_hash, &body.current_password) {
+        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
+    }
+    let email = normalize_email(&body.notification_email);
+    if !email.is_empty() {
+        if let Err(e) = validate_email(&email) {
+            return invalid(&e.to_string());
+        }
+    }
+    let stored = Some(email.as_str()).filter(|v| !v.is_empty());
+    match state.db.set_admin_notification_email(admin.id, stored).await {
+        Ok(()) => ok(json!({ "notification_email": email })),
+        Err(_) => server_error(),
+    }
+}
+
+fn org_preferences(org: &Org) -> Value {
+    json!({ "default_member_role": org.default_member_role, "allow_invites": org.allow_invites })
+}
+
+// GET .../orgs/{slug}/settings — any member.
+pub async fn org_settings(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path(slug): Path<String>,
+) -> Response {
+    match load_org(&state, &slug, user_id).await {
+        Ok(Some((org, _))) => ok(org_preferences(&org)),
+        Ok(None) => not_found(),
+        Err(_) => server_error(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct OrgSettingsRequest {
+    pub default_member_role: Option<String>,
+    pub allow_invites: Option<bool>,
+}
+
+// PATCH .../orgs/{slug}/settings — owner only.
+pub async fn update_org_settings(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path(slug): Path<String>,
+    Input(body): Input<OrgSettingsRequest>,
+) -> Response {
+    let (mut org, role) = match load_org(&state, &slug, user_id).await {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return not_found(),
+        Err(_) => return server_error(),
+    };
+    if role != "owner" {
+        return err(StatusCode::FORBIDDEN, "FORBIDDEN", "You do not have permission to do that");
+    }
+    if let Some(member_role) = body.default_member_role {
+        if member_role != "member" && member_role != "admin" {
+            return invalid("default_member_role must be member or admin");
+        }
+        org.default_member_role = member_role;
+    }
+    org.allow_invites = body.allow_invites.unwrap_or(org.allow_invites);
+    match state.db.update_org_preferences(org.id, &org.default_member_role, org.allow_invites).await {
+        Ok(()) => ok(org_preferences(&org)),
+        Err(_) => server_error(),
+    }
+}
+```
+
 ### Feature 2 — API token handler (`src/handlers/token.rs`)
 
 Routes (same logic, three route groups, SERVER.md "Users" and "Orgs" API tables): users — `GET|POST /api/{api_version}/users/tokens` and `GET|DELETE /api/{api_version}/users/tokens/{token_id}` behind `require_user` (browser: `/users/tokens`); admins — `GET|POST /api/{api_version}/server/{admin_path}/security/tokens` and `GET|DELETE /api/{api_version}/server/{admin_path}/security/tokens/{token_id}` behind `require_admin`; orgs (built only with Feature 4) — `GET|POST /api/{api_version}/orgs/{slug}/tokens` and `GET|DELETE /api/{api_version}/orgs/{slug}/tokens/{token_id}` behind `require_user`, org owner or org admin only (browser: `/orgs/{slug}/tokens`). Org tokens use the `org_` prefix, are shown once at creation and reach that org only. For the user and admin routes, whichever extension the middleware set decides the owner. All rows live in the unified `tokens` table; revoking deletes the row.
@@ -5284,6 +5588,12 @@ pub async fn create_invite(
     if !can_manage(&role) {
         return forbidden();
     }
+    if !org.allow_invites && role != "owner" {
+        return err(StatusCode::FORBIDDEN, "INVITES_DISABLED", "Invitations are turned off");
+    }
+    if body.role.is_empty() {
+        body.role = org.default_member_role.clone();
+    }
     if let Err(res) = grantable_role(&role, &mut body.role) {
         return res;
     }
@@ -5718,6 +6028,11 @@ pub trait HandlerDb: Send + Sync {
     async fn list_user_invites(&self) -> sqlx::Result<Vec<crate::models::user::UserInvite>>;
     async fn get_user_invite_by_id(&self, id: &str) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
     async fn delete_user_invite(&self, id: &str) -> sqlx::Result<()>;
+
+    // Settings and profile
+    async fn update_user_settings(&self, user: &crate::models::user::User) -> sqlx::Result<()>;
+    async fn set_admin_notification_email(&self, admin_id: i64, email: Option<&str>) -> sqlx::Result<()>;
+    async fn update_org_preferences(&self, org_id: i64, default_member_role: &str, allow_invites: bool) -> sqlx::Result<()>;
 
     // Feature 2 — tokens (unified `tokens` table)
     async fn list_tokens(&self, owner_type: &str, owner_id: i64) -> sqlx::Result<Vec<crate::models::token::Token>>;

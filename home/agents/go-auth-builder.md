@@ -139,7 +139,9 @@ CREATE TABLE IF NOT EXISTS admins (
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
     last_login      INTEGER,
-    last_login_ip   TEXT
+    last_login_ip   TEXT,
+    -- general mail; NULL = use the account email
+    notification_email TEXT
 );
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
@@ -271,7 +273,15 @@ CREATE TABLE IF NOT EXISTS users (
     suspended           INTEGER NOT NULL DEFAULT 0,
     suspension_reason   TEXT,
     -- set by a soft delete; the daily cleanup purges the account after this time
-    purge_after         INTEGER
+    purge_after         INTEGER,
+    location            TEXT NOT NULL DEFAULT '',
+    website             TEXT NOT NULL DEFAULT '',
+    -- IANA name; NULL = auto-detect
+    timezone            TEXT,
+    visibility          TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),
+    show_email          INTEGER NOT NULL DEFAULT 0,
+    show_orgs           INTEGER NOT NULL DEFAULT 1,
+    org_visibility      INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
@@ -348,7 +358,9 @@ CREATE TABLE IF NOT EXISTS orgs (
     owner_id        INTEGER NOT NULL REFERENCES users(id),
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
-    suspended       INTEGER NOT NULL DEFAULT 0
+    suspended       INTEGER NOT NULL DEFAULT 0,
+    default_member_role TEXT NOT NULL DEFAULT 'member',
+    allow_invites       INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_orgs_slug  ON orgs(slug);
 CREATE INDEX IF NOT EXISTS idx_orgs_owner ON orgs(owner_id);
@@ -901,6 +913,8 @@ type Admin struct {
     UpdatedAt    int64  `db:"updated_at"`
     LastLogin    *int64 `db:"last_login"`
     LastLoginIP  string `db:"last_login_ip"`
+    // Empty = general mail goes to Email
+    NotificationEmail string `db:"notification_email"`
 }
 
 type AdminSession struct {
@@ -1052,6 +1066,14 @@ type User struct {
     Suspended        bool   `db:"suspended"`
     SuspensionReason string `db:"suspension_reason"`
     PurgeAfter       *int64 `db:"purge_after"`
+    Location         string  `db:"location"`
+    Website          string  `db:"website"`
+    Timezone         *string `db:"timezone"`
+    // "public" (or empty) | "private"
+    Visibility       string `db:"visibility"`
+    ShowEmail        bool   `db:"show_email"`
+    ShowOrgs         bool   `db:"show_orgs"`
+    OrgVisibility    bool   `db:"org_visibility"`
 }
 
 type UserSession struct {
@@ -1156,6 +1178,9 @@ type Org struct {
     CreatedAt   int64  `db:"created_at"`
     UpdatedAt   int64  `db:"updated_at"`
     Suspended   bool   `db:"suspended"`
+    DefaultMemberRole string `db:"default_member_role"`
+    // The store maps `allow_invites = 0` to InvitesDisabled.
+    InvitesDisabled bool `db:"-"`
 }
 
 type OrgMember struct {
@@ -2373,6 +2398,11 @@ type Store interface {
     ListUserInvites(ctx context.Context) ([]model.UserInvite, error)
     GetUserInviteByID(ctx context.Context, id string) (*model.UserInvite, error)
     DeleteUserInvite(ctx context.Context, id string) error
+
+    // Settings and profile
+    UpdateUserSettings(ctx context.Context, u *model.User) error
+    SetAdminNotificationEmail(ctx context.Context, adminID int64, email string) error
+    UpdateOrgPreferences(ctx context.Context, orgID int64, defaultMemberRole string, allowInvites bool) error
 
     // Feature 2 — API tokens
     ListTokens(ctx context.Context, ownerType string, ownerID int64) ([]model.Token, error)
@@ -4577,6 +4607,268 @@ func (h *Handler) UserInviteRevoke(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
+### Settings and profile handler (`src/handler/settings_handler.go`)
+
+| Route (`/api/{api_version}`) | Handler | Guard |
+|---|---|---|
+| `GET\|PATCH /users/settings` | `UserSettings` · `UserSettingsUpdate` (web page `/users/settings`) | RequireUser |
+| `GET\|PATCH /users/settings/privacy` | `UserPrivacy` · `UserPrivacyUpdate` | RequireUser |
+| `GET /users/{username}` | `PublicProfile` (register after every fixed `/users/*` route) | none |
+| `PATCH /server/{admin_path}/{admin_username}/profile` | `AdminProfileUpdate` (notification email; current password) | RequireAdmin |
+| `GET\|PATCH /orgs/{slug}/settings` | `OrgSettings` · `OrgSettingsUpdate` (change: owner only) | RequireUser |
+
+An admin's username and account-email change (with verification of the new address) is not built.
+
+```go
+package handler
+
+import (
+    "net/http"
+    "net/url"
+    "strings"
+    "time"
+
+    "{MODULE}/src/model"
+)
+
+func settingsView(u *model.User) map[string]any {
+    return map[string]any{
+        "display_name": u.DisplayName, "bio": u.Bio, "location": u.Location,
+        "website": u.Website, "timezone": u.Timezone,
+    }
+}
+
+// UserSettings handles GET .../users/settings.
+func (h *Handler) UserSettings(w http.ResponseWriter, r *http.Request) {
+    user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, settingsView(user))
+}
+
+type settingsRequest struct {
+    DisplayName *string `json:"display_name"`
+    Bio         *string `json:"bio"`
+    Location    *string `json:"location"`
+    Website     *string `json:"website"`
+    Timezone    *string `json:"timezone"`
+}
+
+func validWebsite(v string) bool {
+    if v == "" {
+        return true
+    }
+    u, err := url.Parse(v)
+    return err == nil && u.Scheme == "https" && u.Host != ""
+}
+
+// UserSettingsUpdate handles PATCH .../users/settings: a partial object; an omitted key is kept.
+func (h *Handler) UserSettingsUpdate(w http.ResponseWriter, r *http.Request) {
+    var req settingsRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    for target, value := range map[*string]*string{
+        &user.DisplayName: req.DisplayName, &user.Bio: req.Bio, &user.Location: req.Location, &user.Website: req.Website,
+    } {
+        if value != nil {
+            *target = strings.TrimSpace(*value)
+        }
+    }
+    if len([]rune(user.Bio)) > 500 || !validWebsite(user.Website) {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "bio is limited to 500 characters; website must be https")
+        return
+    }
+    if req.Timezone != nil {
+        zone := strings.TrimSpace(*req.Timezone)
+        user.Timezone = nil
+        if zone != "" {
+            if _, err := time.LoadLocation(zone); err != nil {
+                writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "Unknown timezone")
+                return
+            }
+            user.Timezone = &zone
+        }
+    }
+    if err := h.DB.UpdateUserSettings(r.Context(), user); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, settingsView(user))
+}
+
+func privacyView(u *model.User) map[string]any {
+    visibility := u.Visibility
+    if visibility == "" {
+        visibility = "public"
+    }
+    return map[string]any{
+        "visibility": visibility, "show_email": u.ShowEmail,
+        "show_orgs": u.ShowOrgs, "org_visibility": u.OrgVisibility,
+    }
+}
+
+// UserPrivacy handles GET .../users/settings/privacy.
+func (h *Handler) UserPrivacy(w http.ResponseWriter, r *http.Request) {
+    user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, privacyView(user))
+}
+
+type privacyRequest struct {
+    Visibility    *string `json:"visibility"`
+    ShowEmail     *bool   `json:"show_email"`
+    ShowOrgs      *bool   `json:"show_orgs"`
+    OrgVisibility *bool   `json:"org_visibility"`
+}
+
+// UserPrivacyUpdate handles PATCH .../users/settings/privacy.
+func (h *Handler) UserPrivacyUpdate(w http.ResponseWriter, r *http.Request) {
+    var req privacyRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if req.Visibility != nil {
+        if *req.Visibility != "public" && *req.Visibility != "private" {
+            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "visibility must be public or private")
+            return
+        }
+        user.Visibility = *req.Visibility
+    }
+    for target, value := range map[*bool]*bool{
+        &user.ShowEmail: req.ShowEmail, &user.ShowOrgs: req.ShowOrgs, &user.OrgVisibility: req.OrgVisibility,
+    } {
+        if value != nil {
+            *target = *value
+        }
+    }
+    if err := h.DB.UpdateUserSettings(r.Context(), user); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, privacyView(user))
+}
+
+// PublicProfile handles GET .../users/{username}. A private, suspended or deleted account answers
+// 404 exactly like an unknown one.
+func (h *Handler) PublicProfile(w http.ResponseWriter, r *http.Request) {
+    user, err := h.DB.GetUserByUsername(r.Context(), model.NormalizeName(pathParam(r, "username")))
+    if err != nil || user == nil || user.Visibility == "private" || user.Suspended || user.PurgeAfter != nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    out := map[string]any{
+        "username": user.Username, "display_name": user.DisplayName, "bio": user.Bio,
+        "avatar_url": user.AvatarURL, "location": user.Location, "website": user.Website,
+    }
+    if user.ShowEmail {
+        out["email"] = user.Email
+    }
+    writeOK(w, http.StatusOK, out)
+}
+
+type adminProfileRequest struct {
+    NotificationEmail string `json:"notification_email"`
+    CurrentPassword   string `json:"current_password"`
+}
+
+// AdminProfileUpdate handles PATCH .../{admin_username}/profile. An empty notification_email
+// clears it.
+func (h *Handler) AdminProfileUpdate(w http.ResponseWriter, r *http.Request) {
+    admin, ok := h.adminSelf(w, r)
+    if !ok {
+        return
+    }
+    var req adminProfileRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return
+    }
+    email := model.NormalizeEmail(req.NotificationEmail)
+    if email != "" {
+        if err := model.ValidateEmail(email); err != nil {
+            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+            return
+        }
+    }
+    if err := h.DB.SetAdminNotificationEmail(r.Context(), admin.ID, email); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"notification_email": email})
+}
+
+func orgPreferences(o *model.Org) map[string]any {
+    role := o.DefaultMemberRole
+    if role == "" {
+        role = "member"
+    }
+    return map[string]any{"default_member_role": role, "allow_invites": !o.InvitesDisabled}
+}
+
+// OrgSettings handles GET .../orgs/{slug}/settings for any member.
+func (h *Handler) OrgSettings(w http.ResponseWriter, r *http.Request) {
+    if org, _, ok := h.orgContext(w, r); ok {
+        writeOK(w, http.StatusOK, orgPreferences(org))
+    }
+}
+
+type orgSettingsRequest struct {
+    DefaultMemberRole *string `json:"default_member_role"`
+    AllowInvites      *bool   `json:"allow_invites"`
+}
+
+// OrgSettingsUpdate handles PATCH .../orgs/{slug}/settings.
+func (h *Handler) OrgSettingsUpdate(w http.ResponseWriter, r *http.Request) {
+    org, member, ok := h.orgContext(w, r)
+    if !ok {
+        return
+    }
+    if member.Role != "owner" {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Insufficient permissions")
+        return
+    }
+    var req orgSettingsRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.DefaultMemberRole != nil {
+        if *req.DefaultMemberRole != "member" && *req.DefaultMemberRole != "admin" {
+            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "default_member_role must be member or admin")
+            return
+        }
+        org.DefaultMemberRole = *req.DefaultMemberRole
+    }
+    if req.AllowInvites != nil {
+        org.InvitesDisabled = !*req.AllowInvites
+    }
+    prefs := orgPreferences(org)
+    if err := h.DB.UpdateOrgPreferences(r.Context(), org.ID, prefs["default_member_role"].(string), !org.InvitesDisabled); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, prefs)
+}
+```
+
 ### Feature 2 — API token handler (`src/handler/token_handler.go`)
 
 Routes (same handlers, three route groups, SERVER.md "Users" and "Orgs" API tables): users —
@@ -5203,6 +5495,13 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
     if err := model.ValidateEmail(req.Email); err != nil {
         writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
+    }
+    if org.InvitesDisabled && member.Role != "owner" {
+        writeErr(w, http.StatusForbidden, "INVITES_DISABLED", "Invitations are turned off")
+        return
+    }
+    if req.Role == "" {
+        req.Role = org.DefaultMemberRole
     }
     if !grantableRole(w, member, &req.Role) {
         return
@@ -6520,6 +6819,23 @@ func (s *domainStore) GetDomainByName(context.Context, string) (*model.CustomDom
     return nil, ErrNotFound
 }
 func (s *domainStore) CreateDomain(context.Context, *model.CustomDomain) (int64, error) { return 1, nil }
+
+// TestPrivateProfileIsNotFound pins that privacy never reveals the account.
+func TestPrivateProfileIsNotFound(t *testing.T) {
+    user := &model.User{ID: 1, Username: "alice", Visibility: "private"}
+    h := newTestHandler(&stubStore{userByUsername: func(context.Context, string) (*model.User, error) { return user, nil }})
+    w := httptest.NewRecorder()
+    h.PublicProfile(w, httptest.NewRequest(http.MethodGet, "/x", nil))
+    if w.Code != http.StatusNotFound {
+        t.Fatalf("private: status = %d", w.Code)
+    }
+    user.Visibility, user.Email = "public", "a@example.org"
+    w = httptest.NewRecorder()
+    h.PublicProfile(w, httptest.NewRequest(http.MethodGet, "/x", nil))
+    if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "a@example.org") {
+        t.Fatalf("public profile must hide the email: %d %q", w.Code, w.Body.String())
+    }
+}
 
 // loginTokenStore records the token an API login creates.
 type loginTokenStore struct {
