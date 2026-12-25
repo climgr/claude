@@ -74,7 +74,7 @@ server {
   keepalive_timeout                         75 75;
   client_max_body_size                      0;
   chunked_transfer_encoding                 on;
-  add_header Strict-Transport-Security      "max-age=31536000; includeSubDomains";
+  add_header Strict-Transport-Security      "max-age=63072000; includeSubDomains; preload";
   ssl_protocols                             TLSv1.2 TLSv1.3;
   ssl_ciphers                               ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
   ssl_prefer_server_ciphers                 off;
@@ -118,7 +118,7 @@ server {
 - **`proxy_buffering off` + `proxy_request_buffering off`** — required for streaming, WebSockets, and large uploads
 - **`proxy_ssl_verify off`** — upstream is `172.17.0.1` (local), cert verification is unnecessary overhead
 - **Per-vhost logs** — `access.{hostname}.log` and `error.{hostname}.log info`; never share the default log across vhosts
-- **HSTS** — `max-age=31536000; includeSubDomains` (1 year); use `max-age=7200` only during initial setup/testing
+- **HSTS** — `max-age=63072000; includeSubDomains; preload` (2 years); use `max-age=7200` only during initial setup/testing
 - **`proxy_pass` always to `http://172.17.0.1:{port}`** — never `localhost`, `127.0.0.x`, or `0.0.0.0`
 - **`include /etc/nginx/global.d/*.conf`** — always include at end of server block
 - **No HTTP (port 80) block** — HTTP redirect is handled globally, not per-vhost

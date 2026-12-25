@@ -157,13 +157,18 @@ Always set on every HTTP response from a web-facing service:
 | Header | Value | Purpose |
 |--------|-------|---------|
 | `X-Content-Type-Options` | `nosniff` | Prevent MIME sniffing |
-| `X-Frame-Options` | `DENY` or `SAMEORIGIN` | Clickjacking protection |
+| `X-Frame-Options` | `SAMEORIGIN` | Clickjacking protection |
+| `X-XSS-Protection` | `1; mode=block` | Older browsers |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | Limit referrer leakage |
+| `X-Permitted-Cross-Domain-Policies` | `none` | Block cross-domain policy files |
+| `Origin-Agent-Cluster` | `?1` | Origin isolation |
 | `Content-Security-Policy` | project-specific | XSS mitigation |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Restrict browser APIs |
-| `Strict-Transport-Security` | `max-age=63072000; includeSubDomains` | Force HTTPS (2 years) |
+| `Permissions-Policy` | built from declared features | Restrict browser APIs |
+| `Strict-Transport-Security` | `max-age=63072000; includeSubDomains; preload` | Force HTTPS (2 years) |
 
-- `HSTS` only on HTTPS responses — never on HTTP
+- A project spec with its own Security Headers section defines the full set (Cross-Origin-*, reporting, `Clear-Site-Data`); follow it
+- `Permissions-Policy`: unused features are `()` (camera, microphone, geolocation, …); a used feature is `(self)` only when `IDEA.md` declares it
+- `HSTS` only on HTTPS responses — never on HTTP or `.onion`
 - `CSP` must be defined per project in `{project_dir}/IDEA.md` — no global default (too project-specific)
 
 ---
