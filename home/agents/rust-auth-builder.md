@@ -138,6 +138,10 @@ CREATE TABLE IF NOT EXISTS admins (
     email           TEXT UNIQUE NOT NULL,
     -- argon2id encoded string
     password_hash   TEXT NOT NULL,
+    -- 'superadmin' is the primary admin (created at setup)
+    role            TEXT NOT NULL DEFAULT 'admin',
+    -- 0 = disabled: no login, sessions and tokens revoked
+    enabled         INTEGER NOT NULL DEFAULT 1,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
     last_login      INTEGER,
@@ -156,6 +160,18 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_id ON admin_sessions(admin_id);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires  ON admin_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS admin_invites (
+    id          TEXT PRIMARY KEY,
+    -- SHA-256 hex of the raw token
+    token_hash  TEXT NOT NULL UNIQUE,
+    created_by  INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    -- 0 = unlimited
+    max_uses    INTEGER NOT NULL DEFAULT 1,
+    used_count  INTEGER NOT NULL DEFAULT 0
+);
 
 -- Two-factor state lives outside admins/users; user_type is 'admin' or 'user'
 CREATE TABLE IF NOT EXISTS totp_secrets (
@@ -260,7 +276,9 @@ CREATE TABLE IF NOT EXISTS users (
     last_login          INTEGER,
     last_login_ip       TEXT,
     suspended           INTEGER NOT NULL DEFAULT 0,
-    suspension_reason   TEXT
+    suspension_reason   TEXT,
+    -- set by a soft delete; the daily cleanup purges the account after this time
+    purge_after         INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
@@ -852,6 +870,28 @@ pub enum ValidationError {
     Reserved,
 }
 
+// role of the primary admin.
+pub const ROLE_SUPERADMIN: &str = "superadmin";
+
+// Maps `admin_invites`.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct AdminInvite {
+    pub id: String,
+    #[serde(skip_serializing)]
+    pub token_hash: String,
+    pub created_by: i64,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub max_uses: i64,
+    pub used_count: i64,
+}
+
+impl AdminInvite {
+    pub fn usable(&self, now: i64) -> bool {
+        now <= self.expires_at && (self.max_uses == 0 || self.used_count < self.max_uses)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Admin {
     pub id: i64,
@@ -859,6 +899,8 @@ pub struct Admin {
     pub email: String,
     #[serde(skip_serializing)]
     pub password_hash: String,
+    pub role: String,
+    pub enabled: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub last_login: Option<i64>,
@@ -1045,6 +1087,7 @@ pub struct User {
     pub last_login_ip: Option<String>,
     pub suspended: bool,
     pub suspension_reason: Option<String>,
+    pub purge_after: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -2432,7 +2475,7 @@ pub async fn login(
     );
 
     if let Some(admin) = admin {
-        if admin_ok && !admin.password_hash.is_empty() {
+        if admin_ok && admin.enabled && !admin.password_hash.is_empty() {
             if let Some(res) = require_second_factor(&state, api, USER_TYPE_ADMIN, admin.id).await {
                 return res;
             }
@@ -2441,7 +2484,7 @@ pub async fn login(
     }
     if let Some(user) = user {
         // Not-yet-activated and suspended accounts get the same answer as a bad password.
-        if user_ok && !user.password_hash.is_empty() && !user.suspended {
+        if user_ok && !user.password_hash.is_empty() && !user.suspended && user.purge_after.is_none() {
             if let Some(res) = require_second_factor(&state, api, USER_TYPE_USER, user.id).await {
                 return res;
             }
@@ -2926,7 +2969,7 @@ async fn complete_login(
         }
     } else {
         match state.db.get_user(id).await {
-            Ok(Some(user)) if !user.suspended => {
+            Ok(Some(user)) if !user.suspended && user.purge_after.is_none() => {
                 finish_user_login(state, headers, peer, api, user, "/users".to_string(), remaining).await
             }
             Ok(Some(_)) => return wrong_password(),
@@ -3313,13 +3356,14 @@ mod tests {
 
 ### Feature 3 — User auth handler (`src/handlers/user_auth.rs`)
 
-Browser routes live under `/server/auth/*`; each has an API mirror under `/api/{api_version}/server/auth/*`. Login and logout are the shared `login` / `logout` handlers in the admin section above — there is no user-specific login route. Routes: `POST /server/auth/register` and `/api/{api_version}/server/auth/register` · `POST /server/{admin_path}/users/invite` · `POST /server/{admin_path}/users/create` · `POST /api/{api_version}/server/auth/invite/user/{token}` · `GET|PATCH /api/{api_version}/users` (SERVER.md "Users": current user's profile) · `POST /api/{api_version}/users/security/password` · `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` · `POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` · `GET /server/auth/verify/{token}` and `/api/{api_version}/server/auth/verify/{token}`.
+Browser routes live under `/server/auth/*`; each has an API mirror under `/api/{api_version}/server/auth/*`. Login and logout are the shared `login` / `logout` handlers in the admin section above — there is no user-specific login route. Routes: `POST /server/auth/register` and `/api/{api_version}/server/auth/register` · `POST /server/{admin_path}/users/invites` · `POST /server/{admin_path}/users` · `POST /api/{api_version}/server/auth/invite/user/{token}` · `GET|PATCH /api/{api_version}/users` (SERVER.md "Users": current user's profile) · `POST /api/{api_version}/users/security/password` · `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` · `POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` · `GET /server/auth/verify/{token}` and `/api/{api_version}/server/auth/verify/{token}`.
 
 Rate limits applied at the router: `server.auth.register` (5/3600s), `auth.invite_create` (20/3600s), `server.auth.invite.user` (10/3600s), `auth.password_change` (3/3600s), `server.auth.password.forgot` (3/3600s), `server.auth.password.reset` (3/3600s), `server.auth.verify` (5/3600s). Login is rate limited as `server.auth.login` (see the admin section).
 
 The invite-accept body carries an `email` only for the pure-invite flow, where no `users` row exists yet and the NOT NULL/UNIQUE `users.email` column has to be filled at accept time; the admin direct-create flow already has the row and ignores it.
 
 ```rust
+use crate::models::user::User;
 use crate::handlers::response::Input;
 use axum::extract::OriginalUri;
 use axum::{
@@ -3537,7 +3581,7 @@ async fn username_available(state: &AppState, username: &str) -> Result<bool, ()
     Ok(!taken && !pending)
 }
 
-// POST /server/{admin_path}/users/invite — available in open and private mode.
+// POST /server/{admin_path}/users/invites — available in open and private mode.
 pub async fn admin_invite_user(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
@@ -3575,7 +3619,7 @@ pub struct CreateUserRequest {
     pub email: String,
 }
 
-// POST /server/{admin_path}/users/create — available in open and private mode.
+// POST /server/{admin_path}/users — available in open and private mode.
 pub async fn admin_create_user(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
@@ -3872,8 +3916,15 @@ pub async fn request_password_reset(
     let Ok(Some(user)) = state.db.get_user_by_email(&body.email).await else {
         return neutral;
     };
+    // The answer is the same whether or not sending works.
+    let _ = send_password_reset(&state, &user).await;
+    neutral
+}
+
+// Stores a one-time reset token and emails its link; false when it could not be sent.
+pub(crate) async fn send_password_reset(state: &AppState, user: &User) -> bool {
     let (Ok(raw), Ok(record_id)) = (new_session_id(), new_session_id()) else {
-        return neutral;
+        return false;
     };
     let now = chrono::Utc::now().timestamp();
     let reset = PasswordReset {
@@ -3884,14 +3935,11 @@ pub async fn request_password_reset(
         expires_at: now + PASSWORD_RESET_TTL,
         used: false,
     };
-    if state.db.create_password_reset(&reset).await.is_ok() {
-        let link = format!("{}/server/auth/password/reset/{}", base_url(&state), raw);
-        let _ = state
-            .mailer
-            .send(&user.email, "Reset your password", &format!("Reset link: {link}"))
-            .await;
+    if state.db.create_password_reset(&reset).await.is_err() || !state.mailer.is_configured() {
+        return false;
     }
-    neutral
+    let link = format!("{}/server/auth/password/reset/{}", base_url(state), raw);
+    state.mailer.send(&user.email, "Reset your password", &format!("Reset link: {link}")).await.is_ok()
 }
 
 #[derive(Debug, Deserialize)]
@@ -3992,6 +4040,513 @@ pub async fn verify_email(
         return server_error();
     }
     ok(json!({"verified": true}))
+}
+```
+
+### Management handler (`src/handlers/management.rs`)
+
+All routes under `require_admin`; `{a}` = `/server/{admin_path}` with its `/api/{api_version}` mirror.
+
+| Route | Handler |
+|---|---|
+| `GET {a}/admins/count` | `admin_count` (never a list of admins) |
+| `DELETE {a}/admins/{username}` · `POST .../disable` · `.../enable` | `admin_delete` · `admin_disable` · `admin_enable` |
+| `POST {a}/admins/invite` · `GET {a}/admins/invites` · `DELETE {a}/admins/invites/{id}` | `admin_invite_create` · `admin_invite_list` · `admin_invite_revoke` |
+| `GET\|POST /server/auth/invite/server/{token}` (public, `server.auth.invite.server`, 10/3600s) | `admin_invite_info` · `admin_invite_accept` |
+| `GET {a}/moderation/users` · `GET\|DELETE {a}/moderation/users/{id}` | `user_list` · `user_detail` · `user_delete` |
+| `POST {a}/moderation/users/{id}/disable` · `enable` · `sessions/revoke` · `password-reset` | `user_disable` · `user_enable` · `user_sessions_revoke` · `user_send_reset` |
+| `GET {a}/users/invites` · `GET\|DELETE {a}/users/invites/{id}` | `user_invite_list` · `user_invite_get` · `user_invite_revoke` |
+
+Role assignment (`PUT .../role`) is not built: it needs the project's role table. The daily
+`user_cleanup` task purges accounts whose `purge_after` has passed.
+
+```rust
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+    Extension,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+use crate::handlers::response::{err, ok, ok_empty, server_error, Input, Page};
+use crate::handlers::user_auth::send_password_reset;
+use crate::middlewares::auth::AdminId;
+use crate::models::admin::{validate_admin_username, Admin, AdminInvite, ROLE_SUPERADMIN};
+use crate::models::auth::{hash_password, hash_token, new_session_id};
+use crate::models::user::{normalize_email, normalize_name, validate_email, validate_password, User, UserInvite};
+use crate::state::AppState;
+
+const DEFAULT_ADMIN_INVITE_TTL: i64 = 7 * 24 * 60 * 60;
+const USER_PURGE_DELAY: i64 = 30 * 24 * 60 * 60;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ReasonRequest {
+    pub reason: String,
+}
+
+fn not_found() -> Response {
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
+}
+
+fn invalid(message: &str) -> Response {
+    err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", message)
+}
+
+fn bad(message: &str) -> Response {
+    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", message)
+}
+
+// An audit reason is 10-500 characters.
+fn check_reason(reason: &str) -> Result<(), Response> {
+    if (10..=500).contains(&reason.trim().chars().count()) {
+        return Ok(());
+    }
+    Err(invalid("reason must be 10 to 500 characters"))
+}
+
+fn rfc3339(unix: i64) -> String {
+    chrono::DateTime::from_timestamp(unix, 0).map_or_else(String::new, |t| t.to_rfc3339())
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+// GET .../admins/count
+pub async fn admin_count(State(state): State<Arc<AppState>>) -> Response {
+    match state.db.count_admins().await {
+        Ok(count) => ok(json!({ "count": count })),
+        Err(_) => server_error(),
+    }
+}
+
+// The target of a lifecycle action: never the primary admin or the caller.
+async fn target_admin(state: &AppState, caller: i64, username: &str) -> Result<Admin, Response> {
+    let found = state.db.get_admin_by_username(&normalize_name(username)).await.map_err(|_| server_error())?;
+    let admin = found.ok_or_else(not_found)?;
+    if admin.role == ROLE_SUPERADMIN || admin.id == caller {
+        return Err(err(StatusCode::CONFLICT, "CONFLICT", "That admin cannot be changed"));
+    }
+    Ok(admin)
+}
+
+async fn revoke_admin(state: &AppState, id: i64) -> Result<i64, Response> {
+    let revoked = state.db.delete_admin_sessions(id).await.map_err(|_| server_error())?;
+    state.db.delete_tokens_by_owner("admin", id).await.map_err(|_| server_error())?;
+    Ok(revoked)
+}
+
+// DELETE .../admins/{username}
+pub async fn admin_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(caller)): Extension<AdminId>,
+    Path(username): Path<String>,
+) -> Response {
+    let admin = match target_admin(&state, caller, &username).await {
+        Ok(admin) => admin,
+        Err(res) => return res,
+    };
+    if let Err(res) = revoke_admin(&state, admin.id).await {
+        return res;
+    }
+    match state.db.delete_admin(admin.id).await {
+        Ok(()) => ok_empty(),
+        Err(_) => server_error(),
+    }
+}
+
+async fn set_admin_enabled(state: &AppState, caller: i64, username: &str, reason: &str, enabled: bool) -> Response {
+    if let Err(res) = check_reason(reason) {
+        return res;
+    }
+    let admin = match target_admin(state, caller, username).await {
+        Ok(admin) => admin,
+        Err(res) => return res,
+    };
+    let changed = admin.enabled != enabled;
+    if changed && state.db.set_admin_enabled(admin.id, enabled).await.is_err() {
+        return server_error();
+    }
+    let mut revoked = 0;
+    if !enabled {
+        revoked = match revoke_admin(state, admin.id).await {
+            Ok(revoked) => revoked,
+            Err(res) => return res,
+        };
+    }
+    ok(json!({
+        "username": admin.username,
+        "status": if enabled { "active" } else { "disabled" },
+        "changed": changed,
+        "active_sessions_revoked": revoked,
+    }))
+}
+
+// POST .../admins/{username}/disable
+pub async fn admin_disable(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(caller)): Extension<AdminId>,
+    Path(username): Path<String>,
+    Input(body): Input<ReasonRequest>,
+) -> Response {
+    set_admin_enabled(&state, caller, &username, &body.reason, false).await
+}
+
+// POST .../admins/{username}/enable
+pub async fn admin_enable(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(caller)): Extension<AdminId>,
+    Path(username): Path<String>,
+    Input(body): Input<ReasonRequest>,
+) -> Response {
+    set_admin_enabled(&state, caller, &username, &body.reason, true).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminInviteRequest {
+    pub expires_at: Option<String>,
+    pub max_uses: Option<i64>,
+}
+
+// POST .../admins/invite — an anonymous link, shown once.
+pub async fn admin_invite_create(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(caller)): Extension<AdminId>,
+    Input(body): Input<AdminInviteRequest>,
+) -> Response {
+    let now = now();
+    let expires_at = match &body.expires_at {
+        None => now + DEFAULT_ADMIN_INVITE_TTL,
+        Some(raw) => match chrono::DateTime::parse_from_rfc3339(raw) {
+            Ok(at) if at.timestamp() > now => at.timestamp(),
+            _ => return invalid("expires_at must be a future RFC 3339 time"),
+        },
+    };
+    let max_uses = body.max_uses.unwrap_or(1);
+    if max_uses < 0 {
+        return invalid("max_uses must be 0 or more");
+    }
+    let (Ok(raw), Ok(id)) = (new_session_id(), new_session_id()) else {
+        return server_error();
+    };
+    let invite = AdminInvite {
+        id: id.clone(),
+        token_hash: hash_token(&raw),
+        created_by: caller,
+        created_at: now,
+        expires_at,
+        max_uses,
+        used_count: 0,
+    };
+    if state.db.create_admin_invite(&invite).await.is_err() {
+        return server_error();
+    }
+    let base = state.cfg.server.base_url.trim_end_matches('/');
+    let mut res = ok(json!({
+        "id": id,
+        "url": format!("{base}/server/auth/invite/server/{raw}"),
+        "expires_at": rfc3339(expires_at),
+        "max_uses": max_uses,
+    }));
+    *res.status_mut() = StatusCode::CREATED;
+    res
+}
+
+// GET .../admins/invites — the caller's own, without URL or hash.
+pub async fn admin_invite_list(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(caller)): Extension<AdminId>,
+    page: Page,
+) -> Response {
+    match state.db.list_admin_invites(caller).await {
+        Ok(invites) => {
+            let out: Vec<Value> = invites
+                .iter()
+                .map(|i| json!({ "id": i.id, "expires_at": rfc3339(i.expires_at), "max_uses": i.max_uses, "used_count": i.used_count }))
+                .collect();
+            page.respond(&out)
+        }
+        Err(_) => server_error(),
+    }
+}
+
+// DELETE .../admins/invites/{id}
+pub async fn admin_invite_revoke(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(caller)): Extension<AdminId>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.delete_admin_invite(&id, caller).await {
+        Ok(true) => ok_empty(),
+        Ok(false) => not_found(),
+        Err(_) => server_error(),
+    }
+}
+
+async fn usable_admin_invite(state: &AppState, token: &str) -> Result<AdminInvite, Response> {
+    let found = state.db.get_admin_invite(&hash_token(token)).await.map_err(|_| server_error())?;
+    found.filter(|i| i.usable(now())).ok_or_else(not_found)
+}
+
+// GET .../server/auth/invite/server/{token} — validates without consuming.
+pub async fn admin_invite_info(State(state): State<Arc<AppState>>, Path(token): Path<String>) -> Response {
+    match usable_admin_invite(&state, &token).await {
+        Ok(invite) => ok(json!({ "valid": true, "expires_at": rfc3339(invite.expires_at) })),
+        Err(res) => res,
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminAcceptRequest {
+    pub username: String,
+    pub email: String,
+    pub password: String,
+    pub confirm_password: String,
+}
+
+// POST .../server/auth/invite/server/{token} — returns no token: the new admin signs in and
+// issues one from the profile page.
+pub async fn admin_invite_accept(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+    Input(body): Input<AdminAcceptRequest>,
+) -> Response {
+    let invite = match usable_admin_invite(&state, &token).await {
+        Ok(invite) => invite,
+        Err(res) => return res,
+    };
+    let username = normalize_name(&body.username);
+    let email = normalize_email(&body.email);
+    if let Err(e) = validate_admin_username(&username, &[]) {
+        return bad(&e.to_string());
+    }
+    if let Err(e) = validate_email(&email) {
+        return bad(&e.to_string());
+    }
+    if !body.confirm_password.is_empty() && body.confirm_password != body.password {
+        return bad("The passwords do not match");
+    }
+    if let Err(e) = validate_password(&body.password) {
+        return bad(&e.to_string());
+    }
+    match state.db.get_admin_by_username(&username).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return err(StatusCode::CONFLICT, "CONFLICT", "That username is already taken"),
+        Err(_) => return server_error(),
+    }
+    let Ok(hash) = hash_password(&body.password) else {
+        return server_error();
+    };
+    let now = now();
+    match state.db.use_admin_invite(&invite.id, now).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(_) => return server_error(),
+    }
+    if state.db.create_admin(&username, &email, &hash, now).await.is_err() {
+        return server_error();
+    }
+    let mut res = ok(json!({ "username": username, "redirect": "/server/auth/login" }));
+    *res.status_mut() = StatusCode::CREATED;
+    res
+}
+
+// Keeps the first character and the domain.
+fn mask(email: &str) -> String {
+    match email.split_once('@') {
+        Some((local, domain)) if !local.is_empty() => {
+            format!("{}***@{domain}", local.chars().next().unwrap_or('*'))
+        }
+        _ => String::new(),
+    }
+}
+
+// What an admin sees of an account: no address, session or bio.
+fn moderated(user: &User) -> Value {
+    let status = if user.purge_after.is_some() {
+        "deleted"
+    } else if user.suspended {
+        "disabled"
+    } else if !user.email_verified {
+        "pending_verification"
+    } else {
+        "active"
+    };
+    json!({
+        "id": user.id,
+        "username": user.username,
+        "email": mask(&user.email),
+        "status": status,
+        "created_at": rfc3339(user.created_at),
+    })
+}
+
+async fn target_user(state: &AppState, id: i64) -> Result<User, Response> {
+    state.db.get_user(id).await.map_err(|_| server_error())?.ok_or_else(not_found)
+}
+
+// GET .../moderation/users
+pub async fn user_list(State(state): State<Arc<AppState>>, page: Page) -> Response {
+    match state.db.list_users().await {
+        Ok(users) => page.respond(&users.iter().map(moderated).collect::<Vec<_>>()),
+        Err(_) => server_error(),
+    }
+}
+
+// GET .../moderation/users/{id}
+pub async fn user_detail(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
+    match target_user(&state, id).await {
+        Ok(user) => ok(moderated(&user)),
+        Err(res) => res,
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct UserDeleteRequest {
+    pub confirm: bool,
+    pub username: String,
+    pub reason: String,
+}
+
+// Ends every session and token of the account.
+async fn revoke_user(state: &AppState, id: i64) -> Result<i64, Response> {
+    let revoked = state.db.revoke_user_sessions(id).await.map_err(|_| server_error())?;
+    state.db.delete_tokens_by_owner("user", id).await.map_err(|_| server_error())?;
+    Ok(revoked)
+}
+
+// DELETE .../moderation/users/{id} — a soft delete with a purge date.
+pub async fn user_delete(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Input(body): Input<UserDeleteRequest>,
+) -> Response {
+    if let Err(res) = check_reason(&body.reason) {
+        return res;
+    }
+    let user = match target_user(&state, id).await {
+        Ok(user) => user,
+        Err(res) => return res,
+    };
+    if !body.confirm || body.username != user.username {
+        return invalid("confirm and the exact username are required");
+    }
+    let purge_after = now() + USER_PURGE_DELAY;
+    if state.db.soft_delete_user(user.id, purge_after).await.is_err() {
+        return server_error();
+    }
+    if let Err(res) = revoke_user(&state, user.id).await {
+        return res;
+    }
+    let mut res = ok(json!({ "purge_after": rfc3339(purge_after) }));
+    *res.status_mut() = StatusCode::ACCEPTED;
+    res
+}
+
+async fn set_suspended(state: &AppState, id: i64, suspended: bool) -> Response {
+    let mut user = match target_user(state, id).await {
+        Ok(user) => user,
+        Err(res) => return res,
+    };
+    if state.db.set_user_suspended(user.id, suspended).await.is_err() {
+        return server_error();
+    }
+    if suspended {
+        if let Err(res) = revoke_user(state, user.id).await {
+            return res;
+        }
+    }
+    user.suspended = suspended;
+    ok(moderated(&user))
+}
+
+// POST .../moderation/users/{id}/disable
+pub async fn user_disable(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
+    set_suspended(&state, id, true).await
+}
+
+// POST .../moderation/users/{id}/enable
+pub async fn user_enable(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
+    set_suspended(&state, id, false).await
+}
+
+// POST .../moderation/users/{id}/sessions/revoke
+pub async fn user_sessions_revoke(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
+    let user = match target_user(&state, id).await {
+        Ok(user) => user,
+        Err(res) => return res,
+    };
+    match state.db.revoke_user_sessions(user.id).await {
+        Ok(revoked) => ok(json!({ "revoked": revoked })),
+        Err(_) => server_error(),
+    }
+}
+
+// POST .../moderation/users/{id}/password-reset — the admin never sees the link.
+pub async fn user_send_reset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Input(body): Input<ReasonRequest>,
+) -> Response {
+    if let Err(res) = check_reason(&body.reason) {
+        return res;
+    }
+    let user = match target_user(&state, id).await {
+        Ok(user) => user,
+        Err(res) => return res,
+    };
+    if !send_password_reset(&state, &user).await {
+        return server_error();
+    }
+    let mut res = ok(json!({ "sent": true }));
+    *res.status_mut() = StatusCode::ACCEPTED;
+    res
+}
+
+fn invite_view(i: &UserInvite) -> Value {
+    json!({
+        "id": i.id,
+        "username": i.username,
+        "expires_at": rfc3339(i.expires_at),
+        "max_uses": i.max_uses,
+        "used_count": i.used_count,
+    })
+}
+
+// GET .../users/invites
+pub async fn user_invite_list(State(state): State<Arc<AppState>>, page: Page) -> Response {
+    match state.db.list_user_invites().await {
+        Ok(invites) => page.respond(&invites.iter().map(invite_view).collect::<Vec<_>>()),
+        Err(_) => server_error(),
+    }
+}
+
+// GET .../users/invites/{id}
+pub async fn user_invite_get(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match state.db.get_user_invite_by_id(&id).await {
+        Ok(Some(invite)) => ok(invite_view(&invite)),
+        Ok(None) => not_found(),
+        Err(_) => server_error(),
+    }
+}
+
+// DELETE .../users/invites/{id}
+pub async fn user_invite_revoke(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match state.db.get_user_invite_by_id(&id).await {
+        Ok(Some(invite)) => match state.db.delete_user_invite(&invite.id).await {
+            Ok(()) => ok_empty(),
+            Err(_) => server_error(),
+        },
+        Ok(None) => not_found(),
+        Err(_) => server_error(),
+    }
 }
 ```
 
@@ -5007,6 +5562,32 @@ pub trait HandlerDb: Send + Sync {
     // (user_id, email, expires_at, used) — the email_verifications table has no model struct.
     async fn get_email_verification(&self, token_hash: &str) -> sqlx::Result<Option<(i64, String, i64, bool)>>;
     async fn mark_email_verification_used(&self, token_hash: &str) -> sqlx::Result<()>;
+
+    // Admin management
+    async fn count_admins(&self) -> sqlx::Result<i64>;
+    async fn create_admin(&self, username: &str, email: &str, password_hash: &str, now: i64) -> sqlx::Result<i64>;
+    async fn delete_admin(&self, id: i64) -> sqlx::Result<()>;
+    async fn set_admin_enabled(&self, id: i64, enabled: bool) -> sqlx::Result<()>;
+    // Ends every session of the admin and returns how many.
+    async fn delete_admin_sessions(&self, admin_id: i64) -> sqlx::Result<i64>;
+    async fn delete_tokens_by_owner(&self, owner_type: &str, owner_id: i64) -> sqlx::Result<()>;
+    async fn create_admin_invite(&self, invite: &crate::models::admin::AdminInvite) -> sqlx::Result<()>;
+    async fn list_admin_invites(&self, created_by: i64) -> sqlx::Result<Vec<crate::models::admin::AdminInvite>>;
+    async fn get_admin_invite(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::admin::AdminInvite>>;
+    // Counts one use atomically; false when the invite is no longer usable.
+    async fn use_admin_invite(&self, id: &str, now: i64) -> sqlx::Result<bool>;
+    // Removes the caller's own invite; false when there is none.
+    async fn delete_admin_invite(&self, id: &str, created_by: i64) -> sqlx::Result<bool>;
+
+    // User moderation
+    async fn list_users(&self) -> sqlx::Result<Vec<crate::models::user::User>>;
+    async fn set_user_suspended(&self, id: i64, suspended: bool) -> sqlx::Result<()>;
+    async fn soft_delete_user(&self, id: i64, purge_after: i64) -> sqlx::Result<()>;
+    // Ends every session of the user and returns how many.
+    async fn revoke_user_sessions(&self, user_id: i64) -> sqlx::Result<i64>;
+    async fn list_user_invites(&self) -> sqlx::Result<Vec<crate::models::user::UserInvite>>;
+    async fn get_user_invite_by_id(&self, id: &str) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
+    async fn delete_user_invite(&self, id: &str) -> sqlx::Result<()>;
 
     // Feature 2 — tokens (unified `tokens` table)
     async fn list_tokens(&self, owner_type: &str, owner_id: i64) -> sqlx::Result<Vec<crate::models::token::Token>>;
