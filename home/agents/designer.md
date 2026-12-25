@@ -73,14 +73,14 @@ Support three modes, in every UI, on every surface:
 
 ### Theme implementation
 ```css
-:root[data-theme="dark"]  { --bg: #282a36; --fg: #f8f8f2; --accent: #bd93f9; }
-:root[data-theme="light"] { --bg: #ffffff; --fg: #1f2328; --accent: #0969da; }
+html.theme-dark  { --bg: #282a36; --fg: #f8f8f2; --accent: #bd93f9; }
+html.theme-light { --bg: #ffffff; --fg: #1f2328; --accent: #0969da; }
 
 @media (prefers-color-scheme: dark)  { :root { --bg: #282a36; --fg: #f8f8f2; --accent: #bd93f9; } }
 @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #1f2328; --accent: #0969da; } }
 ```
-- `data-theme` on `<html>` rendered server-side from a `theme` cookie — correct theme on first paint, no flash, no JS required; `auto` (no cookie) = no attribute, the CSS media query handles it
-- Theme toggle: POST form works without JS; external JS may intercept the click to set the cookie and swap `data-theme` in place (no page reload) as an enhancement — never localStorage (server benefits from reading the value, so it belongs in a cookie)
+- A `theme-dark` or `theme-light` class on `<html>` rendered server-side from a `theme` cookie — correct theme on first paint, no flash, no JS required; `auto` (no cookie) = no class, the CSS media query handles it
+- Theme toggle: POST form works without JS; external JS may intercept the click to set the cookie and swap the theme class in place (no page reload) as an enhancement — never localStorage (server benefits from reading the value, so it belongs in a cookie)
 
 ## Desktop
 

@@ -135,7 +135,7 @@ Only use these foreground / background pairings. Any combination not in this tab
 
 ```css
 /* ── Dark theme ─────────────────────────────────────────────────── */
-:root[data-theme="dark"] {
+html.theme-dark {
   /* Surface */
   --bg:           #282a36;
   --bg-subtle:    #21222c;
@@ -182,7 +182,7 @@ Only use these foreground / background pairings. Any combination not in this tab
 }
 
 /* ── Light theme ────────────────────────────────────────────────── */
-:root[data-theme="light"] {
+html.theme-light {
   /* Surface */
   --bg:           #ffffff;
   --bg-subtle:    #f6f8fa;
@@ -228,9 +228,9 @@ Only use these foreground / background pairings. Any combination not in this tab
   --color-info-border:    #54aeff;
 }
 
-/* ── Auto (no JS / no data-theme attribute) ─────────────────────── */
+/* ── Auto (no JS / no theme class) ─────────────────────── */
 @media (prefers-color-scheme: dark) {
-  :root {
+  html:not(.theme-dark):not(.theme-light) {
     --bg: #282a36; --bg-subtle: #21222c; --bg-elevated: #2b2d3a;
     --bg-overlay: #343746; --bg-inset: #1e1f29;
     --fg: #f8f8f2; --fg-muted: #a3a9cc; --fg-subtle: #7b83ad;
@@ -245,7 +245,7 @@ Only use these foreground / background pairings. Any combination not in this tab
   }
 }
 @media (prefers-color-scheme: light) {
-  :root {
+  html:not(.theme-dark):not(.theme-light) {
     --bg: #ffffff; --bg-subtle: #f6f8fa; --bg-elevated: #ffffff;
     --bg-overlay: #ffffff; --bg-inset: #eaeef2;
     --fg: #1f2328; --fg-muted: #636c76; --fg-subtle: #818b98;
@@ -397,9 +397,9 @@ footer p {
 ### Theme implementation (web)
 Use the full CSS variable block from the **Design Token System** section above — copy it verbatim into your project's root stylesheet. Do not use the old three-token stub.
 
-- Theme preference lives in a `theme` cookie; the server reads it and renders `data-theme` on `<html>` — correct theme on first paint, no flash, works with JS disabled
-- `auto` (no cookie or `theme=auto`): no `data-theme` attribute — the `@media (prefers-color-scheme: …)` blocks in the token CSS handle it in pure CSS, including live OS preference changes
-- Theme toggle: a POST form works without JS; external JS may intercept the click to set the cookie and swap `data-theme` in place (no page reload) as an enhancement
+- Theme preference lives in a `theme` cookie; the server reads it and renders the `theme-dark` or `theme-light` class on `<html>` — correct theme on first paint, no flash, works with JS disabled
+- `auto` (no cookie or `theme=auto`): no theme class — the `@media (prefers-color-scheme: …)` blocks in the token CSS handle it in pure CSS, including live OS preference changes
+- Theme toggle: a POST form works without JS; external JS may intercept the click to set the cookie and swap the theme class in place (no page reload) as an enhancement
 - Never use localStorage for theme — the server benefits from reading the value, so it belongs in a cookie; localStorage is only for optional JS convenience copies (e.g. a resource-owner token whose load-bearing copy is an HttpOnly cookie) or pure client-only state — never load-bearing
 
 ### Server vs client responsibility
@@ -408,8 +408,8 @@ Use the full CSS variable block from the **Design Token System** section above �
 | Validation | Server — server is authoritative |
 | HTML rendering | Server — works without JS |
 | Business logic | Server — security and consistency |
-| Theme persistence | Server — `theme` cookie rendered as `data-theme` on `<html>` |
-| Theme toggle click | Client JS enhancement — swap `data-theme` without reload |
+| Theme persistence | Server — `theme` cookie rendered as the theme class on `<html>` |
+| Theme toggle click | Client JS enhancement — swap the theme class without reload |
 | Copy to clipboard | Client JS — browser API |
 | Form feedback | Client JS — UX enhancement only |
 
