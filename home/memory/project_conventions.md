@@ -23,7 +23,7 @@ All relative file references (`AI.md`, `./src`, `./`) resolve from `$PWD`. Absol
 | File | Role | Mutable during work? |
 |------|------|----------------------|
 | **AI.md** | THE HOW — implementation spec, readonly copy of the type template (go/ or rust/). Never modified after initial copy. Placeholders resolve from IDEA.md at runtime. When the template is updated in claudemgr, re-copy this file — no merge needed because it was never touched. | No |
-| **SPEC.md** | Project-specific rule overrides — the only place where project rules may contradict the template or global conventions. Created at project setup (may be empty); content added only when a rule must actively differ. SPEC.md wins over AI.md which wins over global CLAUDE.md. | Yes — only when adding or changing rule overrides |
+| **SPEC.md** | Optional. Project-specific rule overrides, and the technical contracts of IDEA.md features AI.md has no contract for — the only place where project rules may differ from the template. Created only when one of those is needed, only from the project plan or the user (never to work around a rule). SPEC.md wins over AI.md which wins over global CLAUDE.md. | Yes — only when adding or changing rule overrides |
 | **IDEA.md** | THE WHAT — project intent, goal, and constraints only. Never the HOW. Three required sections (see below). Its non-goals only scope optional capabilities; they never relax AI.md baseline rules. | Yes |
 | **TODO.AI.md** | AI-owned task list. Required when working on more than 2 items. Completed items are REMOVED in the commit that completes them (not marked done and left); rules: `gitcommit_conventions.md` § TODO.AI.md Completion. | Yes |
 | **TODO.md** | Human-owned task list; AI **must** mark done when completed (leaving unmarked is misleading), never delete/empty entries | Limited |
@@ -63,7 +63,7 @@ SPEC.md > AI.md > any global configuration. When files conflict, fix the lower-p
 
 All AI tool configs follow the same split: **team config is committed; personal overrides, history, and cache are gitignored.** The canonical example is `.claude/settings.json` (committed) vs `.claude/settings.local.json` (gitignored). The same rule applies to every other tool. The full per-tool table — what to commit and what to ignore — is in `~/.claude/memory/gitignore_conventions.md`.
 
-**New project detection:** if AI.md or IDEA.md is missing → new project. Plan first: create IDEA.md, copy the type template as AI.md, create an empty SPEC.md, create the CLAUDE.md loader plus its AGENTS.md copy, write PLAN.AI.md and TODO.AI.md before touching code.
+**New project detection:** if AI.md or IDEA.md is missing → new project. Plan first: create IDEA.md, copy the type template as AI.md, create the CLAUDE.md loader plus its AGENTS.md copy, write PLAN.AI.md and TODO.AI.md before touching code.
 
 **Partial IDEA.md:** if IDEA.md exists but is missing one or more of the three required sections, do not proceed with work — add the missing sections first. Ask the user for the missing information rather than guessing. A partial IDEA.md is treated as absent for the section(s) it is missing.
 
@@ -116,7 +116,7 @@ Placeholders in AI.md (e.g., `{project_name}`, `{PROJECT_ORG}`) are **reference 
 
 - There are Go, Rust, and Android project templates. When starting a new project, copy the appropriate template as `AI.md`
 - The copied `AI.md` is immediately read-only; project-specific values go in `IDEA.md`
-- Also create an empty `SPEC.md` at project setup — it stays empty until a rule must contradict the template or global
+- `SPEC.md` is not created at setup — only when a rule must differ or an IDEA.md feature needs a technical contract
 - Template updates: re-copy the template over `AI.md` directly (no merge needed — `AI.md` was never modified)
 
 ## First-time setup flow
@@ -180,6 +180,7 @@ Wrong order:   1, 2, 3, a, b, c   (2 runs before its prerequisites)
 
 ## Compliance schedule (per AI.md)
 
+- Spec files can change mid-session: note size and mtime (`stat -c '%s %Y'`) when reading AI.md, IDEA.md or SPEC.md; before each new request or TODO item, after any pull/merge/stash pop or compaction, and before a commit message, compare and run `git status --porcelain -- AI.md IDEA.md SPEC.md`; re-read only the changed sections
 - Session start: read AI.md if starting a new project, returning after a long break, or after context compaction — otherwise load only what the current task requires
 - Before each task: read only the parts of the spec directly relevant to what you are about to implement; do not pre-load the whole file speculatively; a part already in context is read again only when its file changed or the context was compacted
 - Every 3–5 changes: verify the work against spec by reading only the sections that cover those changes
