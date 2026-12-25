@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS admins (
 );
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
-    -- 32-byte OsRng hex
+    -- SHA-256 hex of the session cookie value
     id          TEXT PRIMARY KEY,
     admin_id    INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
     ip          TEXT NOT NULL,
@@ -182,6 +182,8 @@ CREATE TABLE IF NOT EXISTS tokens (
     token_hash    TEXT NOT NULL,
     -- First 8 chars of the raw token, display only: "adm_a1b2"
     token_prefix  TEXT NOT NULL,
+    -- Last 4 chars of the raw token, display only: the masked form is the type prefix, bullets and these
+    token_last4   TEXT NOT NULL,
     scope         TEXT NOT NULL DEFAULT 'global' CHECK(scope IN ('global','read-write','read','agent')),
     -- agents.id, set only when scope = 'agent'
     agent_id      TEXT,
@@ -219,6 +221,7 @@ CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
 
 CREATE TABLE IF NOT EXISTS user_sessions (
+    -- SHA-256 hex of the session cookie value
     id          TEXT PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     ip          TEXT NOT NULL,
@@ -664,6 +667,56 @@ mod tests {
         }
     }
 }
+
+// The extra list for regular usernames only (impersonation, role and brand words).
+const USERNAME_BLOCKLIST: &[&str] = &[
+    "admin", "administrator", "root", "system", "sysadmin", "superuser", "master", "owner", "operator",
+    "manager", "moderator", "mod", "staff", "support", "helpdesk", "help", "service", "daemon", "server",
+    "host", "node", "cluster", "api", "www", "web", "mail", "email", "smtp", "ftp", "ssh", "dns", "proxy",
+    "gateway", "router", "firewall", "localhost", "local", "internal", "external", "public", "private",
+    "network", "database", "db", "cache", "redis", "mysql", "postgres", "mongodb", "elastic", "nginx",
+    "apache", "docker", "healthz", "metrics", "swagger", "app", "application", "bot", "robot", "crawler",
+    "spider", "scraper", "webhook", "callback", "cron", "scheduler", "worker", "queue", "job", "task",
+    "process", "microservice", "lambda", "function", "auth", "authentication", "login", "logout", "signin",
+    "signout", "signup", "register", "password", "passwd", "token", "oauth", "sso", "saml", "ldap",
+    "kerberos", "security", "secure", "ssl", "tls", "certificate", "cert", "key", "secret", "credential",
+    "session", "guest", "anonymous", "anon", "user", "users", "member", "members", "subscriber", "editor",
+    "author", "contributor", "reviewer", "auditor", "analyst", "developer", "dev", "devops", "engineer",
+    "architect", "designer", "tester", "qa", "billing", "finance", "legal", "hr", "sales", "marketing", "ceo",
+    "cto", "cfo", "coo", "founder", "cofounder", "account", "accounts", "profile", "profiles", "settings",
+    "config", "configuration", "dashboard", "panel", "console", "portal", "home", "index", "main", "default",
+    "null", "nil", "undefined", "void", "true", "false", "test", "testing", "debug", "demo", "example",
+    "sample", "temp", "temporary", "tmp", "backup", "archive", "log", "logs", "audit", "report", "reports",
+    "analytics", "stats", "status", "about", "contact", "privacy", "terms", "docs", "rest", "graphql", "grpc",
+    "websocket", "ws", "wss", "http", "https", "endpoint", "endpoints", "route", "routes", "path", "url",
+    "uri", "hook", "hooks", "event", "events", "stream", "autodiscover", "blog", "news", "article",
+    "articles", "post", "posts", "page", "pages", "feed", "rss", "atom", "sitemap", "robots", "favicon",
+    "static", "assets", "images", "image", "img", "media", "upload", "uploads", "download", "downloads",
+    "file", "files", "document", "documents", "message", "messages", "chat", "notification", "notifications",
+    "alert", "alerts", "inbox", "outbox", "sent", "draft", "drafts", "spam", "abuse", "flag", "block", "mute",
+    "ban", "shop", "store", "cart", "checkout", "order", "orders", "invoice", "invoices", "payment",
+    "payments", "subscription", "subscriptions", "plan", "plans", "pricing", "refund", "coupon", "discount",
+    "follow", "follower", "followers", "following", "friend", "friends", "like", "likes", "share", "shares",
+    "comment", "comments", "reply", "mention", "mentions", "tag", "tags", "group", "groups", "team", "teams",
+    "community", "communities", "forum", "forums", "channel", "channels", "official", "verified", "trusted",
+    "partner", "affiliate", "sponsor", "brand", "trademark", "copyright", "policy", "policies", "tos", "eula",
+    "gdpr", "dmca", "fuck", "shit", "ass", "bitch", "bastard", "damn", "cunt", "dick", "penis", "vagina",
+    "sex", "porn", "xxx", "nude", "naked", "nsfw", "kill", "murder", "death", "die", "suicide", "hate",
+    "nazi", "hitler", "racist", "racism", "terrorist", "terrorism", "isis", "alqaeda", "0", "1", "123",
+    "1234", "12345", "000", "111", "666", "911", "420", "69", "info", "noreply", "no-reply", "donotreply",
+    "mailer", "postmaster", "webmaster", "hostmaster", "junk", "trash", "{project_name}", "{project_org}",
+];
+
+// Any username containing one of these is blocked too.
+const CRITICAL_TERMS: &[&str] = &["admin", "root", "system", "mod", "official", "verified"];
+
+// is_blocked_username checks the list on a normalized name; extra is user.username_blocklist_extra,
+// which extends the list and never replaces it. Server admin names are exempt.
+pub fn is_blocked_username(name: &str, extra: &[String]) -> bool {
+    CRITICAL_TERMS.iter().any(|t| name.contains(t))
+        || USERNAME_BLOCKLIST.contains(&name)
+        || extra.iter().any(|e| e.trim().to_lowercase() == name)
+}
 ```
 
 ### `src/models/admin.rs`
@@ -675,12 +728,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use thiserror::Error;
 
-static ADMIN_USERNAME_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^[a-zA-Z0-9_-]{3,32}$").unwrap());
 
 #[derive(Debug, Error)]
 pub enum ValidationError {
-    #[error("username must be 3-32 characters: letters, digits, _ or -")]
+    #[error("username must be 2-39 characters: a-z, 0-9 and single hyphens")]
     InvalidUsername,
     #[error("invalid email address")]
     InvalidEmail,
@@ -738,17 +789,11 @@ pub fn validate_admin_username(u: &str, admin_root_paths: &[&str]) -> Result<(),
     if admin_root_paths.iter().any(|p| p.to_lowercase() == n) {
         return Err(ValidationError::Reserved);
     }
-    if !ADMIN_USERNAME_RE.is_match(u) {
-        return Err(ValidationError::InvalidUsername);
-    }
-    Ok(())
+    crate::models::user::check_name_shape(&n).map_err(|_| ValidationError::InvalidUsername)
 }
 
 pub fn validate_admin_email(e: &str) -> Result<(), ValidationError> {
-    if !e.contains('@') || !email_address::EmailAddress::is_valid(e) {
-        return Err(ValidationError::InvalidEmail);
-    }
-    Ok(())
+    crate::models::user::validate_email(e).map_err(|_| ValidationError::InvalidEmail)
 }
 
 #[cfg(test)]
@@ -794,6 +839,8 @@ pub struct Token {
     pub token_hash: String,
     // First 8 chars of the raw token, display only
     pub token_prefix: String,
+    // Last 4 chars of the raw token, display only
+    pub token_last4: String,
     // "global" | "read-write" | "read"
     pub scope: String,
     pub expires_at: Option<i64>,
@@ -853,15 +900,17 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use thiserror::Error;
 
+// Lowercase letters, digits and hyphens, starting and ending with a letter or digit.
 static USER_USERNAME_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^[a-zA-Z0-9_-]{3,32}$").unwrap());
+    Lazy::new(|| Regex::new(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$").unwrap());
+static EMAIL_LOCAL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[a-z0-9.+_-]+$").unwrap());
+static EMAIL_DOMAIN_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^[a-z0-9][a-z0-9.-]*[a-z0-9]\.[a-z]{2,}$").unwrap());
 
 #[derive(Debug, Error)]
 pub enum ValidationError {
-    #[error("username must be 3-32 characters: letters, digits, _ or -")]
+    #[error("username must be 2-39 characters: a-z, 0-9 and single hyphens, not at the start or end")]
     InvalidUsername,
-    #[error("username cannot start or end with a hyphen")]
-    UsernameHyphenEdge,
     #[error("invalid email address")]
     InvalidEmail,
     #[error("password must be at least 8 characters")]
@@ -953,21 +1002,46 @@ impl UserInvite {
     }
 }
 
-pub fn validate_username(u: &str) -> Result<(), ValidationError> {
-    if crate::models::reserved::is_reserved_name(u) {
-        return Err(ValidationError::Reserved);
-    }
-    if !USER_USERNAME_RE.is_match(u) {
+// normalize_name trims, applies NFKC, lowercases and removes one leading "@". Names are stored and compared in this form.
+pub fn normalize_name(n: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let n = n.nfkc().collect::<String>().trim().to_lowercase();
+    n.strip_prefix('@').map(str::to_string).unwrap_or(n)
+}
+
+// normalize_email trims and lowercases. Emails are stored and compared in this form.
+pub fn normalize_email(e: &str) -> String {
+    e.trim().to_lowercase()
+}
+
+pub fn check_name_shape(n: &str) -> Result<(), ValidationError> {
+    if n.len() < 2 || n.len() > 39 || !USER_USERNAME_RE.is_match(n) || n.contains("--") {
         return Err(ValidationError::InvalidUsername);
-    }
-    if u.starts_with('-') || u.ends_with('-') {
-        return Err(ValidationError::UsernameHyphenEdge);
     }
     Ok(())
 }
 
+// validate_username checks reserved names first, then the username blocklist, then the shape.
+// A blocked name is reported exactly like a reserved one.
+pub fn validate_username(u: &str) -> Result<(), ValidationError> {
+    let n = normalize_name(u);
+    if crate::models::reserved::is_reserved_name(&n) || crate::models::reserved::is_blocked_username(&n, &[]) {
+        return Err(ValidationError::Reserved);
+    }
+    check_name_shape(&n)
+}
+
+// validate_email applies the template's address rules to the normalized form.
 pub fn validate_email(e: &str) -> Result<(), ValidationError> {
-    if !email_address::EmailAddress::is_valid(e) {
+    let e = normalize_email(e);
+    let Some((local, domain)) = e.split_once('@') else {
+        return Err(ValidationError::InvalidEmail);
+    };
+    let bad_local = local.len() > 64 || local.starts_with('.') || local.ends_with('.') || local.contains("..");
+    if e.len() > 254 || bad_local || domain.len() > 255 {
+        return Err(ValidationError::InvalidEmail);
+    }
+    if !EMAIL_LOCAL_RE.is_match(local) || !EMAIL_DOMAIN_RE.is_match(domain) {
         return Err(ValidationError::InvalidEmail);
     }
     Ok(())
@@ -981,6 +1055,23 @@ pub fn validate_password(p: &str) -> Result<(), ValidationError> {
         return Err(ValidationError::PasswordWhitespace);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_email, validate_username};
+
+    #[test]
+    fn username_and_email_rules() {
+        for bad in ["a", "-ab", "ab-", "a--b", "a_b", "support", "my-admin-x"] {
+            assert!(validate_username(bad).is_err(), "{bad}");
+        }
+        assert!(validate_username("Jo-99").is_ok());
+        for bad in ["a@localhost", ".a@example.com", "a..b@example.com", "nope"] {
+            assert!(validate_email(bad).is_err(), "{bad}");
+        }
+        assert!(validate_email("User.Name+tag@Example.COM").is_ok());
+    }
 }
 ```
 
@@ -1271,6 +1362,15 @@ fn session_cookie(req: &Request<Body>, name: &str) -> Option<String> {
     None
 }
 
+// Template lifetimes, used when the configured value is unset: admin 30d, user 7d, idle 24h.
+pub const ADMIN_SESSION_MAX_AGE: i64 = 2_592_000;
+pub const USER_SESSION_MAX_AGE: i64 = 604_800;
+pub const SESSION_IDLE_TIMEOUT: i64 = 86_400;
+
+pub fn or_default(value: i64, default: i64) -> i64 {
+    if value > 0 { value } else { default }
+}
+
 // require_admin validates the admin_session cookie. Returns 401 if absent/expired.
 pub async fn require_admin(
     State(state): State<Arc<crate::state::AppState>>,
@@ -1281,14 +1381,20 @@ pub async fn require_admin(
         return unauthorized("Authentication required");
     };
     let now = chrono::Utc::now().timestamp();
+    // Only the hash of the cookie value is stored.
+    let id = crate::models::auth::hash_token(&id);
+    let idle = or_default(state.cfg.server.auth.admin.session_idle_timeout, SESSION_IDLE_TIMEOUT);
     match state.db.get_admin_session(&id).await {
-        Ok(Some(session)) if !session.expired(now) => {
+        Ok(Some(session)) if !session.expired(now) && now - session.last_seen <= idle => {
             let admin_id = session.admin_id;
             let db = state.db.clone();
             let sid = id.clone();
-            tokio::spawn(async move {
-                let _ = db.touch_admin_session(&sid).await;
-            });
+            // HEAD and OPTIONS never extend a session.
+            if !matches!(*req.method(), axum::http::Method::HEAD | axum::http::Method::OPTIONS) {
+                tokio::spawn(async move {
+                    let _ = db.touch_admin_session(&sid).await;
+                });
+            }
             req.extensions_mut().insert(AdminId(admin_id));
             next.run(req).await
         }
@@ -1306,14 +1412,20 @@ pub async fn require_user(
         return unauthorized("Authentication required");
     };
     let now = chrono::Utc::now().timestamp();
+    // Only the hash of the cookie value is stored.
+    let id = crate::models::auth::hash_token(&id);
+    let idle = or_default(state.cfg.server.auth.users.session_idle_timeout, SESSION_IDLE_TIMEOUT);
     match state.db.get_user_session(&id).await {
-        Ok(Some(session)) if !session.expired(now) => {
+        Ok(Some(session)) if !session.expired(now) && now - session.last_seen <= idle => {
             let user_id = session.user_id;
             let db = state.db.clone();
             let sid = id.clone();
-            tokio::spawn(async move {
-                let _ = db.touch_user_session(&sid).await;
-            });
+            // HEAD and OPTIONS never extend a session.
+            if !matches!(*req.method(), axum::http::Method::HEAD | axum::http::Method::OPTIONS) {
+                tokio::spawn(async move {
+                    let _ = db.touch_user_session(&sid).await;
+                });
+            }
             req.extensions_mut().insert(UserId(user_id));
             next.run(req).await
         }
@@ -1329,8 +1441,10 @@ pub async fn load_user(
 ) -> Response {
     if let Some(id) = session_cookie(&req, "user_session") {
         let now = chrono::Utc::now().timestamp();
+        let id = crate::models::auth::hash_token(&id);
+        let idle = or_default(state.cfg.server.auth.users.session_idle_timeout, SESSION_IDLE_TIMEOUT);
         if let Ok(Some(session)) = state.db.get_user_session(&id).await {
-            if !session.expired(now) {
+            if !session.expired(now) && now - session.last_seen <= idle {
                 req.extensions_mut().insert(UserId(session.user_id));
             }
         }
@@ -1535,13 +1649,15 @@ Create `src/middlewares/rate_limit.rs` if a rate limiter does not already exist.
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use ipnet::IpNet;
 use serde_json::json;
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock};
 
 // rate_limit_for returns a tower middleware fn bound to one endpoint key.
 // `max` requests are allowed per `window_secs` per client IP.
@@ -1561,38 +1677,22 @@ pub fn rate_limit_for(
           req: Request<Body>,
           next: Next| {
         Box::pin(async move {
-            let ip = client_ip(&req).unwrap_or_else(|| addr.ip().to_string());
-            let bucket = format!("{key}:{ip}");
+            let bucket = format!("{key}:{}", client_ip(req.headers(), addr));
             let now = chrono::Utc::now().timestamp();
             let window_start = now - window_secs;
 
             let count = match state.db.count_rate_limit_hits(&bucket, window_start).await {
                 Ok(c) => c,
-                // Fail closed on DB error — never silently drop rate limiting
+                // The limit stays enforced from memory while the counter store is down; it never fails open.
                 Err(_) => {
-                    let body = json!({
-                        "ok": false,
-                        "error": "RATE_LIMIT_UNAVAILABLE",
-                        "message": "Try again shortly"
-                    });
-                    return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response();
+                    if !memory_allow(&bucket, max, window_start, now) {
+                        return rate_limited(window_secs);
+                    }
+                    return next.run(req).await;
                 }
             };
             if count >= max {
-                let retry_after = window_secs;
-                let body = json!({
-                    "ok": false,
-                    "error": "RATE_LIMITED",
-                    "message": "Too many requests",
-                    "retry_after": retry_after
-                });
-                let mut resp = (StatusCode::TOO_MANY_REQUESTS, axum::Json(body)).into_response();
-                resp.headers_mut().insert(
-                    "Retry-After",
-                    axum::http::HeaderValue::from_str(&retry_after.to_string())
-                        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("1")),
-                );
-                return resp;
+                return rate_limited(window_secs);
             }
             // Non-fatal — proceed even if we couldn't record the hit
             let _ = state.db.record_rate_limit_hit(&bucket, now).await;
@@ -1601,20 +1701,109 @@ pub fn rate_limit_for(
     }
 }
 
-fn client_ip(req: &Request<Body>) -> Option<String> {
-    if let Some(xff) = req.headers().get("X-Forwarded-For").and_then(|v| v.to_str().ok()) {
-        // Use only the first (leftmost) address — set by the outermost trusted proxy
-        if let Some(first) = xff.split(',').next() {
-            let trimmed = first.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+fn rate_limited(retry_after: i64) -> Response {
+    let body = json!({"ok": false, "error": "RATE_LIMITED", "message": "Too many requests"});
+    let mut resp = (StatusCode::TOO_MANY_REQUESTS, axum::Json(body)).into_response();
+    resp.headers_mut().insert("Retry-After", axum::http::HeaderValue::from(retry_after));
+    resp
+}
+
+fn memory_allow(bucket: &str, max: i64, window_start: i64, now: i64) -> bool {
+    static HITS: OnceLock<Mutex<HashMap<String, Vec<i64>>>> = OnceLock::new();
+    let mut map = HITS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let hits = map.entry(bucket.to_string()).or_default();
+    hits.retain(|at| *at >= window_start);
+    let allowed = (hits.len() as i64) < max;
+    if allowed {
+        hits.push(now);
+    }
+    allowed
+}
+
+// TRUSTED_PROXIES is proxy.trusted and CLIENT_IP_HEADER is proxy.ip_header; set them once at startup.
+pub static TRUSTED_PROXIES: OnceLock<Vec<IpNet>> = OnceLock::new();
+pub static CLIENT_IP_HEADER: OnceLock<String> = OnceLock::new();
+
+const CLIENT_IP_HEADERS: [&str; 6] =
+    ["x-forwarded-for", "forwarded", "cf-connecting-ip", "true-client-ip", "x-real-ip", "x-client-ip"];
+
+// Loopback, private and link-local peers are always trusted.
+fn trusted_proxy(ip: IpAddr) -> bool {
+    let local = match ip {
+        IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
+    };
+    local || TRUSTED_PROXIES.get().is_some_and(|nets| nets.iter().any(|n| n.contains(&ip)))
+}
+
+fn parse_ip(v: &str) -> Option<IpAddr> {
+    let v = v.trim().trim_matches('"');
+    v.parse::<SocketAddr>()
+        .map(|a| a.ip())
+        .or_else(|_| v.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>())
+        .ok()
+        .map(|a| a.to_canonical())
+}
+
+// client_ip returns the client address. Proxy headers count only when the TCP peer is trusted,
+// and a chain is walked right to left to the first untrusted hop.
+pub fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> String {
+    let peer = peer.ip().to_canonical();
+    if !trusted_proxy(peer) {
+        return peer.to_string();
+    }
+    let pinned = CLIENT_IP_HEADER.get().map(String::as_str).filter(|h| !h.is_empty() && *h != "auto");
+    let names: Vec<&str> = pinned.map_or_else(|| CLIENT_IP_HEADERS.to_vec(), |h| vec![h]);
+    for name in names {
+        let mut hops = Vec::new();
+        for value in headers.get_all(name).iter().filter_map(|v| v.to_str().ok()) {
+            for part in value.split(',') {
+                if name.eq_ignore_ascii_case("forwarded") {
+                    let found = part.split(';').find_map(|pair| {
+                        let (k, v) = pair.trim().split_once('=')?;
+                        k.eq_ignore_ascii_case("for").then_some(v)
+                    });
+                    hops.push(found.unwrap_or_default());
+                } else {
+                    hops.push(part);
+                }
             }
         }
+        let mut client = peer;
+        for hop in hops.iter().rev() {
+            let Some(ip) = parse_ip(hop) else { break };
+            client = ip;
+            if !trusted_proxy(ip) {
+                break;
+            }
+        }
+        if client != peer {
+            return client.to_string();
+        }
     }
-    req.headers()
-        .get("X-Real-IP")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
+    peer.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{client_ip, memory_allow};
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn proxy_headers_count_only_from_trusted_peers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "192.0.2.66, 198.51.100.1, 10.0.0.3".parse().expect("header"));
+        let public = "203.0.113.9:5000".parse().expect("addr");
+        let private = "10.0.0.2:5000".parse().expect("addr");
+        assert_eq!(client_ip(&headers, public), "203.0.113.9");
+        assert_eq!(client_ip(&headers, private), "198.51.100.1");
+    }
+
+    #[test]
+    fn memory_counter_enforces_the_limit() {
+        assert!(memory_allow("t:1", 1, 0, 1));
+        assert!(!memory_allow("t:1", 1, 0, 2));
+    }
 }
 ```
 
@@ -1637,7 +1826,7 @@ Rate limit defaults — baked in as constants, configurable via server config:
 | `server.auth.login` (shared admin + user form) | 5 | 900s (15 min) |
 | `server.auth.register` | 5 | 3600s (1 hr) |
 | `server.auth.password.forgot` | 3 | 3600s (1 hr) |
-| `server.auth.password.reset` | 5 | 3600s (1 hr) |
+| `server.auth.password.reset` | 3 | 3600s (1 hr) |
 | `server.auth.verify` | 5 | 3600s (1 hr) |
 | `auth.totp_verify` | 10 | 300s (5 min) |
 | `auth.password_change` | 3 | 3600s (1 hr) |
@@ -1742,23 +1931,9 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-// request_ip resolves the client IP for audit columns, applying the same
-// leftmost-proxy-header rule the Step 7 rate limiter uses.
+// request_ip resolves the client IP for audit columns with the Step 7 trusted-proxy rules.
 pub fn request_ip(headers: &HeaderMap, peer: SocketAddr) -> String {
-    if let Some(xff) = headers.get("X-Forwarded-For").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next() {
-            let trimmed = first.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    if let Some(real) = headers.get("X-Real-IP").and_then(|v| v.to_str().ok()) {
-        if !real.trim().is_empty() {
-            return real.trim().to_string();
-        }
-    }
-    peer.ip().to_string()
+    crate::middlewares::rate_limit::client_ip(headers, peer)
 }
 
 // user_agent reads the User-Agent header, defaulting to the empty string so the
@@ -1866,6 +2041,9 @@ pub async fn login(
         return err(StatusCode::BAD_REQUEST, "INVALID_REQUEST", "Login and password are required");
     }
 
+    // Usernames and emails are case-insensitive; get_user_by_login also takes an all-digit value as the user ID.
+    let ident = ident.trim().to_lowercase();
+    let ident = ident.as_str();
     let admin = match state.db.get_admin_by_username(ident).await {
         Ok(found) => found,
         Err(_) => return server_error(),
@@ -1938,9 +2116,12 @@ async fn login_admin(
     };
     let now = chrono::Utc::now().timestamp();
     let ip = request_ip(headers, peer);
-    let timeout = state.cfg.server.auth.admin.session_timeout;
+    let timeout = crate::middlewares::auth::or_default(
+        state.cfg.server.auth.admin.session_timeout,
+        crate::middlewares::auth::ADMIN_SESSION_MAX_AGE,
+    );
     let session = AdminSession {
-        id: session_id.clone(),
+        id: crate::models::auth::hash_token(&session_id),
         admin_id: admin.id,
         ip: ip.clone(),
         user_agent: user_agent(headers),
@@ -1993,12 +2174,12 @@ async fn login_user(
 // admin cookie path is "/server", so it reaches this route.
 pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Some(id) = cookie_value(&headers, "admin_session") {
-        if state.db.delete_admin_session(&id).await.is_err() {
+        if state.db.delete_admin_session(&crate::models::auth::hash_token(&id)).await.is_err() {
             return server_error();
         }
     }
     if let Some(id) = cookie_value(&headers, "user_session") {
-        if state.db.delete_user_session(&id).await.is_err() {
+        if state.db.delete_user_session(&crate::models::auth::hash_token(&id)).await.is_err() {
             return server_error();
         }
     }
@@ -2141,7 +2322,7 @@ pub async fn enable_totp(
 
 Browser routes live under `/server/auth/*`; each has an API mirror under `/api/{api_version}/server/auth/*`. Login and logout are the shared `login` / `logout` handlers in the admin section above — there is no user-specific login route. Routes: `POST /server/auth/register` and `/api/{api_version}/server/auth/register` · `POST /server/{admin_path}/users/invite` · `POST /server/{admin_path}/users/create` · `POST /api/{api_version}/server/auth/invite/user/{code}` · `GET|PATCH /api/{api_version}/users` (SERVER.md "Users": current user's profile) · `POST /api/{api_version}/users/security/password` · `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` · `POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` · `GET /server/auth/verify/{code}` and `/api/{api_version}/server/auth/verify/{code}`.
 
-Rate limits applied at the router: `server.auth.register` (5/3600s), `auth.invite_create` (20/3600s), `server.auth.invite.user` (10/3600s), `auth.password_change` (3/3600s), `server.auth.password.forgot` (3/3600s), `server.auth.password.reset` (5/3600s), `server.auth.verify` (5/3600s). Login is rate limited as `server.auth.login` (see the admin section).
+Rate limits applied at the router: `server.auth.register` (5/3600s), `auth.invite_create` (20/3600s), `server.auth.invite.user` (10/3600s), `auth.password_change` (3/3600s), `server.auth.password.forgot` (3/3600s), `server.auth.password.reset` (3/3600s), `server.auth.verify` (5/3600s). Login is rate limited as `server.auth.login` (see the admin section).
 
 The invite-accept body carries an `email` only for the pure-invite flow, where no `users` row exists yet and the NOT NULL/UNIQUE `users.email` column has to be filled at accept time; the admin direct-create flow already has the row and ignores it.
 
@@ -2200,10 +2381,13 @@ pub(crate) async fn start_user_session(
 ) -> Option<String> {
     let session_id = new_session_id().ok()?;
     let now = chrono::Utc::now().timestamp();
-    let timeout = state.cfg.server.auth.users.session_timeout;
+    let timeout = crate::middlewares::auth::or_default(
+        state.cfg.server.auth.users.session_timeout,
+        crate::middlewares::auth::USER_SESSION_MAX_AGE,
+    );
     let ip = request_ip(headers, peer);
     let session = UserSession {
-        id: session_id.clone(),
+        id: crate::models::auth::hash_token(&session_id),
         user_id,
         ip: ip.clone(),
         user_agent: user_agent(headers),
@@ -2228,15 +2412,17 @@ pub async fn register(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<RegisterRequest>,
+    Json(mut body): Json<RegisterRequest>,
 ) -> Response {
     // Private mode hides the endpoint entirely — checked before any other work.
     if state.cfg.server.auth.users.registration.mode != "open" {
         return err(StatusCode::NOT_FOUND, "NOT_FOUND", "not found");
     }
+    body.username = crate::models::user::normalize_name(&body.username);
     if let Err(e) = validate_username(&body.username) {
         return username_invalid(&e);
     }
+    body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = validate_email(&body.email) {
         return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
     }
@@ -2357,8 +2543,9 @@ async fn username_available(state: &AppState, username: &str) -> Result<bool, ()
 pub async fn admin_invite_user(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
-    Json(body): Json<InviteRequest>,
+    Json(mut body): Json<InviteRequest>,
 ) -> Response {
+    body.username = crate::models::user::normalize_name(&body.username);
     if let Err(e) = validate_username(&body.username) {
         return username_invalid(&e);
     }
@@ -2393,11 +2580,13 @@ pub struct CreateUserRequest {
 pub async fn admin_create_user(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
-    Json(body): Json<CreateUserRequest>,
+    Json(mut body): Json<CreateUserRequest>,
 ) -> Response {
+    body.username = crate::models::user::normalize_name(&body.username);
     if let Err(e) = validate_username(&body.username) {
         return username_invalid(&e);
     }
+    body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = validate_email(&body.email) {
         return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
     }
@@ -2466,7 +2655,7 @@ pub async fn accept_invite(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(code): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<AcceptInviteRequest>,
+    Json(mut body): Json<AcceptInviteRequest>,
 ) -> Response {
     let now = chrono::Utc::now().timestamp();
     let invite = match state.db.get_user_invite(&hash_token(&code)).await {
@@ -2499,6 +2688,7 @@ pub async fn accept_invite(
         }
         // Pure invite flow: the row is created now, so an address is required.
         None => {
+            body.email = crate::models::user::normalize_email(&body.email);
             if let Err(e) = validate_email(&body.email) {
                 return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
             }
@@ -2625,10 +2815,11 @@ pub struct ResetRequest {
 // POST /server/auth/password/forgot and its /api/{api_version}/server/auth/password/forgot mirror
 pub async fn request_password_reset(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<ResetRequest>,
+    Json(mut body): Json<ResetRequest>,
 ) -> Response {
     // The response never varies — account existence is never confirmed.
     let neutral = ok(json!({"message": "If an account exists, a reset link was sent"}));
+    body.email = crate::models::user::normalize_email(&body.email);
     if validate_email(&body.email).is_err() {
         return neutral;
     }
@@ -2830,6 +3021,10 @@ async fn create_for(
     if name.is_empty() {
         return err(StatusCode::BAD_REQUEST, "INVALID_NAME", "Token name is required");
     }
+    // Names starting with "login-" belong to the tokens a successful API login issues.
+    if name.to_lowercase().starts_with("login-") {
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That token name is reserved");
+    }
     let scope = body.scope.clone().unwrap_or_else(|| TOKEN_SCOPE_GLOBAL.to_string());
     if !valid_token_scope(&scope) {
         return err(
@@ -2854,6 +3049,7 @@ async fn create_for(
         .or(if default_expiry > 0 { Some(now + default_expiry) } else { None });
 
     let token_prefix: String = raw.chars().take(8).collect();
+    let token_last4: String = raw[raw.len() - 4..].to_string();
     let token = Token {
         id: 0,
         owner_type: owner_type.to_string(),
@@ -2861,6 +3057,7 @@ async fn create_for(
         name: name.clone(),
         token_hash,
         token_prefix: token_prefix.clone(),
+        token_last4: token_last4.clone(),
         scope: scope.clone(),
         expires_at,
         last_used_at: None,
@@ -2883,6 +3080,7 @@ async fn create_for(
         "name": name,
         "token": raw,
         "token_prefix": token_prefix,
+        "token_last4": token_last4,
         "scope": scope,
         "expires_at": expires_at,
     }))
@@ -3365,7 +3563,7 @@ pub async fn create_invite(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
-    Json(body): Json<OrgInviteRequest>,
+    Json(mut body): Json<OrgInviteRequest>,
 ) -> Response {
     let (org, role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -3378,6 +3576,7 @@ pub async fn create_invite(
     if body.role != "admin" && body.role != "member" {
         return err(StatusCode::BAD_REQUEST, "INVALID_ROLE", "Role must be admin or member");
     }
+    body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = crate::models::user::validate_email(&body.email) {
         return err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", &e.to_string());
     }
@@ -3834,8 +4033,8 @@ The themed 403 page `csrf_double` renders for browsers. `Accept: application/jso
       <div class="field">
         <label for="username">Username</label>
         <input id="username" type="text" name="username" value="{{ username }}"
-               pattern="[a-zA-Z0-9_\-]{3,32}" autocomplete="username" required autofocus>
-        <span class="field-hint">3-32 characters: letters, digits, _ or -</span>
+               pattern="[a-z0-9]([a-z0-9\-]{0,37}[a-z0-9])" autocomplete="username" required autofocus>
+        <span class="field-hint">2-39 characters: a-z, 0-9 and single hyphens</span>
       </div>
       <div class="field">
         <label for="email">Email</label>
@@ -4220,9 +4419,9 @@ pub struct AuthConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AdminAuthConfig {
-    // default: 86400 (24h)
+    // default: 2592000 (30d)
     pub session_timeout: i64,
-    // default: 3600 (1h idle)
+    // default: 86400 (24h idle)
     pub session_idle_timeout: i64,
     // default: false
     pub require_totp: bool,
@@ -4235,7 +4434,7 @@ pub struct UsersAuthConfig {
     pub registration: RegistrationConfig,
     // default: true
     pub require_email_verification: bool,
-    // default: 2592000 (30d)
+    // default: 604800 (7d)
     pub session_timeout: i64,
     // default: 86400 (24h)
     pub session_idle_timeout: i64,
@@ -4266,8 +4465,8 @@ pub struct TokensAuthConfig {
 server:
   admin_path: administration
   admin:
-    session_timeout: 86400
-    session_idle_timeout: 3600
+    session_timeout: 2592000
+    session_idle_timeout: 86400
     require_totp: false
     max_sessions: 5
   users:
@@ -4275,7 +4474,7 @@ server:
       # open | private
       mode: open
     require_email_verification: true
-    session_timeout: 2592000
+    session_timeout: 604800
     session_idle_timeout: 86400
     max_sessions_per_user: 10
     invite_expiry: 604800
@@ -4303,7 +4502,7 @@ Find the project's i18n translation files (`find src -name "*.json" -path "*/i18
   "rate_limited":                 "Too many attempts. Try again in {minutes} minutes",
   "password_too_short":           "Password must be at least 8 characters",
   "password_whitespace":          "Password cannot start or end with whitespace",
-  "username_invalid":             "Username must be 3-32 characters: letters, digits, _ or -",
+  "username_invalid":             "Username must be 2-39 characters: a-z, 0-9 and single hyphens",
   "email_invalid":                "Please enter a valid email address",
   "email_taken":                  "An account with that email already exists",
   "username_taken":               "That username is already taken",
@@ -4747,6 +4946,7 @@ async fn seed_token(
         name: format!("seed-{scope}"),
         token_hash,
         token_prefix: raw.chars().take(8).collect(),
+        token_last4: raw[raw.len() - 4..].to_string(),
         scope: scope.to_string(),
         expires_at: None,
         last_used_at: None,
