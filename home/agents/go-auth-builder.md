@@ -175,6 +175,8 @@ CREATE TABLE IF NOT EXISTS tokens (
     token_hash    TEXT NOT NULL,
     -- First 8 chars of the raw token, display only: "adm_a1b2"
     token_prefix  TEXT NOT NULL,
+    -- Last 4 chars of the raw token, display only: the masked form is the type prefix, bullets and these
+    token_last4   TEXT NOT NULL,
     scope         TEXT NOT NULL DEFAULT 'global' CHECK(scope IN ('global','read-write','read','agent')),
     -- agents.id, set only when scope = 'agent'
     agent_id      TEXT,
@@ -802,6 +804,8 @@ type Token struct {
     TokenHash string `db:"token_hash"`
     // First 8 chars of the raw token, display only
     TokenPrefix string `db:"token_prefix"`
+    // Last 4 chars of the raw token, display only
+    TokenLast4 string `db:"token_last4"`
     // "global" | "read-write" | "read"
     Scope      string `db:"scope"`
     ExpiresAt  *int64 `db:"expires_at"`
@@ -2853,6 +2857,7 @@ import (
     "errors"
     "net/http"
     "strconv"
+    "strings"
     "time"
 
     "{MODULE}/src/model"
@@ -2862,6 +2867,7 @@ type tokenResponse struct {
     ID          int64  `json:"id"`
     Name        string `json:"name"`
     TokenPrefix string `json:"token_prefix"`
+    TokenLast4  string `json:"token_last4"`
     Scope       string `json:"scope"`
     CreatedAt   int64  `json:"created_at"`
     ExpiresAt   *int64 `json:"expires_at"`
@@ -2874,6 +2880,7 @@ func toTokenResponse(t *model.Token) tokenResponse {
         ID:          t.ID,
         Name:        t.Name,
         TokenPrefix: t.TokenPrefix,
+        TokenLast4:  t.TokenLast4,
         Scope:       t.Scope,
         CreatedAt:   t.CreatedAt,
         ExpiresAt:   t.ExpiresAt,
@@ -2955,6 +2962,12 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
         return
     }
 
+    // Names starting with "login-" belong to the tokens a successful API login issues.
+    if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Name)), "login-") {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That token name is reserved")
+        return
+    }
+
     prefix := model.TokenPrefixUser
     switch ownerType {
     case "admin":
@@ -2979,6 +2992,7 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
         Name:        req.Name,
         TokenHash:   hash,
         TokenPrefix: raw[:8],
+        TokenLast4:  raw[len(raw)-4:],
         Scope:       req.Scope,
         ExpiresAt:   expiresAt,
         CreatedAt:   now,
@@ -2996,6 +3010,7 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
         "name":         req.Name,
         "token":        raw,
         "token_prefix": raw[:8],
+        "token_last4":  raw[len(raw)-4:],
         "scope":        req.Scope,
     })
 }
