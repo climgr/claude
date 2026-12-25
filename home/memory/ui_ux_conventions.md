@@ -37,289 +37,144 @@ Every UI must support three modes:
 
 ## Design Token System
 
-All colors **must** come from this token set. Never hardcode hex values in component styles. Every combination listed in the contrast table below has been pre-checked; only use token pairings from that table.
+All colors **must** come from this token set — never a hex value in a component style. These are the shape templates' names and values ("CSS Variable Reference"); a project spec's own token block wins. Names like `--bg`, `--fg` or `--accent` are not used.
 
-### Token reference
+| Role | Token |
+|------|-------|
+| Page / card / secondary surface | `--color-bg`, `--color-bg-card`, `--color-bg-secondary` |
+| Hover, active, code surface | `--color-bg-hover`, `--color-bg-active`, `--color-code-bg` |
+| Text, secondary text | `--color-text`, `--color-muted` |
+| Decorative border / control border (3:1 or better) | `--color-border` / `--color-border-strong` |
+| Primary interactive, text on it | `--color-primary`, `--color-on-primary` |
+| Status fill and text | `--color-{success,warning,error,info}`, `-bg`, `-text` |
 
-#### Surface tokens
+Hover and pressed shades are derived with `color-mix(in srgb, var(--color-primary) 88%, var(--color-text))`. Spacing, radius, type, shadow, z-index and size values also come from tokens (`--space-*`, `--radius-*`, `--font-size-*`, `--shadow-*`, `--z-*`, `--size-*`), never literals. Every foreground/background pairing is 4.5:1 or better for text in both themes; check any new pairing.
 
-| Token | Dark | Light | Purpose |
-|-------|------|-------|---------|
-| `--bg` | `#282a36` | `#ffffff` | Page / app background |
-| `--bg-subtle` | `#21222c` | `#f6f8fa` | Sidebar, input fill, table stripe |
-| `--bg-elevated` | `#2b2d3a` | `#ffffff` | Card, modal, dialog (use `box-shadow` for elevation on light) |
-| `--bg-overlay` | `#343746` | `#ffffff` | Tooltip, dropdown, popover (use `box-shadow` for depth on light) |
-| `--bg-inset` | `#1e1f29` | `#eaeef2` | Code block, terminal, inset well |
+### Full color block (web)
 
-#### Text tokens
-
-| Token | Dark | Light | Contrast on `--bg` | Use |
-|-------|------|-------|-------------------|-----|
-| `--fg` | `#f8f8f2` | `#1f2328` | 13:1 / 17:1 | Primary body text, headings, labels |
-| `--fg-muted` | `#a3a9cc` | `#636c76` | 6.2:1 / 5.5:1 | Secondary text, descriptions, metadata |
-| `--fg-subtle` | `#7b83ad` | `#818b98` | 3.9:1 / 3.5:1 | Timestamps, placeholders, de-emphasized labels *(large text / UI text only — ≥18px or ≥14px bold)* |
-| `--fg-disabled` | `#565f89` | `#adb5c0` | 2.3:1 / 2.2:1 | Disabled controls — intentionally below AA to signal non-interactivity |
-| `--fg-on-accent` | `#282a36` | `#ffffff` | 5.9:1 on `--accent` (dark) / 5.7:1 on `--accent` (light) | Text and icons drawn on top of an accent-colored background |
-| `--fg-link` | `#bd93f9` | `#0969da` | 5.9:1 / 5.7:1 | Hyperlinks; always underlined or icon-paired |
-
-> **Rule:** `--fg-subtle` and `--fg-disabled` must **never** be used for critical information, error messages, or any text that is the sole conveyor of meaning. If in doubt, step up to `--fg-muted`.
-
-#### Border tokens
-
-| Token | Dark | Light | Purpose |
-|-------|------|-------|---------|
-| `--border-subtle` | `#2b2d3a` | `#eaeef2` | Dividers, hairlines — visual separation only |
-| `--border` | `#44475a` | `#d0d7de` | Input borders, card outlines, table borders |
-| `--border-strong` | `#a3a9cc` | `#636c76` | High-emphasis borders, active input, focused non-accent element |
-
-#### Accent / interactive tokens
-
-| Token | Dark | Light | Purpose |
-|-------|------|-------|---------|
-| `--accent` | `#bd93f9` | `#0969da` | Primary interactive purple — buttons, links, focus rings |
-| `--accent-hover` | `#caa9fa` | `#0860ca` | Hover state of an accent element |
-| `--accent-pressed` | `#a679f2` | `#0550ae` | Active / pressed state |
-| `--accent-subtle` | `#3d3a5c` | `#ddf4ff` | Tinted selection background, highlighted row, tag fill |
-| `--accent-fg` | `#bd93f9` | `#0969da` | Accent-colored text or icon on a surface (not on accent bg) |
-
-#### Status / semantic tokens
-
-Each status group has three sub-tokens: `fg` (text/icon color), `bg` (tinted fill), `border` (outline).
-
-| Token | Dark fg | Dark bg | Dark border | Light fg | Light bg | Light border |
-|-------|---------|---------|-------------|----------|----------|--------------|
-| `--color-success-fg` | `#50fa7b` | — | — | `#1a7f37` | — | — |
-| `--color-success-bg` | — | `#16281d` | — | — | `#dafbe1` | — |
-| `--color-success-border` | — | — | `#2fa855` | — | — | `#82cfb0` |
-| `--color-warning-fg` | `#ffb86c` | — | — | `#9a6700` | — | — |
-| `--color-warning-bg` | — | `#2e2113` | — | — | `#fff8c5` | — |
-| `--color-warning-border` | — | — | `#d68f3e` | — | — | `#d4a72c` |
-| `--color-error-fg` | `#ff5555` | — | — | `#d1242f` | — | — |
-| `--color-error-bg` | — | `#2e1616` | — | — | `#ffebe9` | — |
-| `--color-error-border` | — | — | `#d63f3f` | — | — | `#cf222e` |
-| `--color-info-fg` | `#8be9fd` | — | — | `#0969da` | — | — |
-| `--color-info-bg` | — | `#16282a` | — | — | `#ddf4ff` | — |
-| `--color-info-border` | — | — | `#4fc4dc` | — | — | `#54aeff` |
-
-Status fg contrast on `--bg`: success 10.4:1 / warning 8.4:1 / error 4.5:1 / info 10.3:1 — all WCAG AA ✓
-
-> **Icons:** use the same fg token as adjacent text — `--fg` for primary icons, `--fg-muted` for decorative or secondary icons, `--accent-fg` for interactive icons, status fg tokens for status icons. No independent icon color tokens.
-
-### Pre-checked contrast table
-
-Only use these foreground / background pairings. Any combination not in this table must be contrast-checked before use.
-
-| Foreground | Background | Ratio | Passes |
-|------------|------------|-------|--------|
-| `--fg` | `--bg` | 13:1 / 17:1 | AA + AAA ✓ |
-| `--fg` | `--bg-subtle` | 15:1 / 15:1 | AA + AAA ✓ |
-| `--fg` | `--bg-elevated` | 13:1 / 17:1 | AA + AAA ✓ |
-| `--fg` | `--bg-overlay` | 11:1 / 17:1 | AA + AAA ✓ |
-| `--fg` | `--accent-subtle` | 10:1 / 14:1 | AA + AAA ✓ |
-| `--fg-muted` | `--bg` | 6.2:1 / 5.5:1 | AA ✓ |
-| `--fg-muted` | `--bg-subtle` | 6.9:1 / 5.0:1 | AA ✓ |
-| `--fg-muted` | `--bg-elevated` | 5.9:1 / 5.5:1 | AA ✓ |
-| `--fg-subtle` | `--bg` | 3.9:1 / 3.5:1 | AA (large/UI) ✓ |
-| `--fg-on-accent` | `--accent` | 5.9:1 / 5.7:1 | AA ✓ |
-| `--fg-link` | `--bg` | 5.9:1 / 5.7:1 | AA ✓ |
-| `--color-success-fg` | `--bg` | 10.4:1 / 5.4:1 | AA ✓ |
-| `--color-warning-fg` | `--bg` | 8.4:1 / 5.6:1 | AA ✓ |
-| `--color-error-fg` | `--bg` | 4.5:1 / 5.2:1 | AA ✓ |
-| `--color-info-fg` | `--bg` | 10.3:1 / 5.7:1 | AA ✓ |
-| `--color-success-fg` | `--color-success-bg` | 11.3:1 / 7:1 | AA ✓ |
-| `--color-warning-fg` | `--color-warning-bg` | 9.2:1 / 8:1 | AA ✓ |
-| `--color-error-fg` | `--color-error-bg` | 5.4:1 / 6:1 | AA ✓ |
-| `--color-info-fg` | `--color-info-bg` | 11.1:1 / 7:1 | AA ✓ |
-
-### Full CSS variable block (web)
+Dark is the default; `html.theme-light` overrides it; no theme class (auto) follows the system.
 
 ```css
-/* ── Dark theme ─────────────────────────────────────────────────── */
-html.theme-dark {
-  /* Surface */
-  --bg:           #282a36;
-  --bg-subtle:    #21222c;
-  --bg-elevated:  #2b2d3a;
-  --bg-overlay:   #343746;
-  --bg-inset:     #1e1f29;
-
-  /* Text */
-  --fg:           #f8f8f2;
-  --fg-muted:     #a3a9cc;
-  --fg-subtle:    #7b83ad;
-  --fg-disabled:  #565f89;
-  --fg-on-accent: #282a36;
-  --fg-link:      #bd93f9;
-
-  /* Border */
-  --border-subtle: #2b2d3a;
-  --border:        #44475a;
-  --border-strong: #a3a9cc;
-
-  /* Accent */
-  --accent:        #bd93f9;
-  --accent-hover:  #caa9fa;
-  --accent-pressed:#a679f2;
-  --accent-subtle: #3d3a5c;
-  --accent-fg:     #bd93f9;
-
-  /* Status */
-  --color-success-fg:     #50fa7b;
-  --color-success-bg:     #16281d;
-  --color-success-border: #2fa855;
-
-  --color-warning-fg:     #ffb86c;
-  --color-warning-bg:     #2e2113;
-  --color-warning-border: #d68f3e;
-
-  --color-error-fg:       #ff5555;
-  --color-error-bg:       #2e1616;
-  --color-error-border:   #d63f3f;
-
-  --color-info-fg:        #8be9fd;
-  --color-info-bg:        #16282a;
-  --color-info-border:    #4fc4dc;
+:root {
+  --color-bg: #282a36;
+  --color-bg-secondary: #21222c;
+  --color-bg-card: #2b2d3a;
+  --color-bg-hover: #343746;
+  --color-bg-active: #44475a;
+  --color-code-bg: rgba(255, 255, 255, 0.1);
+  --color-text: #f8f8f2;
+  --color-muted: #b8c0e0;
+  --color-border: #959bad;
+  --color-border-hover: #8c95ad;
+  --color-border-strong: #abb3c8;
+  --color-success: #50fa7b;
+  --color-success-bg: rgba(80, 250, 123, 0.15);
+  --color-error: #ffb3b3;
+  --color-error-bg: rgba(255, 179, 179, 0.15);
+  --color-warning: #ffb86c;
+  --color-warning-bg: rgba(255, 184, 108, 0.15);
+  --color-info: #8be9fd;
+  --color-info-bg: rgba(139, 233, 253, 0.15);
+  --color-primary: #e0c7ff;
+  --color-primary-bg: rgba(224, 199, 255, 0.15);
+  --color-secondary: #50fa7b;
+  --color-accent: #ffb3d9;
+  --color-on-error: #282a36;
+  --color-error-text: #ffb3b3;
+  --color-success-text: #50fa7b;
+  --color-warning-text: #ffb86c;
+  --color-info-text: #8be9fd;
+  --color-on-primary: #282a36;
+  --color-overlay: rgba(0, 0, 0, 0.6);
 }
 
-/* ── Light theme ────────────────────────────────────────────────── */
 html.theme-light {
-  /* Surface */
-  --bg:           #ffffff;
-  --bg-subtle:    #f6f8fa;
-  --bg-elevated:  #ffffff;
-  --bg-overlay:   #ffffff;
-  --bg-inset:     #eaeef2;
-
-  /* Text */
-  --fg:           #1f2328;
-  --fg-muted:     #636c76;
-  --fg-subtle:    #818b98;
-  --fg-disabled:  #adb5c0;
-  --fg-on-accent: #ffffff;
-  --fg-link:      #0969da;
-
-  /* Border */
-  --border-subtle: #eaeef2;
-  --border:        #d0d7de;
-  --border-strong: #636c76;
-
-  /* Accent */
-  --accent:        #0969da;
-  --accent-hover:  #0860ca;
-  --accent-pressed:#0550ae;
-  --accent-subtle: #ddf4ff;
-  --accent-fg:     #0969da;
-
-  /* Status */
-  --color-success-fg:     #1a7f37;
-  --color-success-bg:     #dafbe1;
-  --color-success-border: #82cfb0;
-
-  --color-warning-fg:     #9a6700;
-  --color-warning-bg:     #fff8c5;
-  --color-warning-border: #d4a72c;
-
-  --color-error-fg:       #d1242f;
-  --color-error-bg:       #ffebe9;
-  --color-error-border:   #cf222e;
-
-  --color-info-fg:        #0969da;
-  --color-info-bg:        #ddf4ff;
-  --color-info-border:    #54aeff;
+  --color-bg: #ffffff;
+  --color-bg-secondary: #f6f8fa;
+  --color-bg-card: #ffffff;
+  --color-bg-hover: #eff2f5;
+  --color-bg-active: #e6eaef;
+  --color-code-bg: rgba(0, 0, 0, 0.05);
+  --color-text: #1f2328;
+  --color-muted: #59636e;
+  --color-border: #818b98;
+  --color-border-hover: #6e7781;
+  --color-border-strong: #59636e;
+  --color-success: #1a7f37;
+  --color-success-bg: rgba(26, 127, 55, 0.12);
+  --color-error: #d1242f;
+  --color-error-bg: rgba(209, 36, 47, 0.12);
+  --color-warning: #7d4e00;
+  --color-warning-bg: rgba(154, 103, 0, 0.12);
+  --color-info: #0969da;
+  --color-info-bg: rgba(9, 105, 218, 0.12);
+  --color-primary: #0969da;
+  --color-primary-bg: rgba(9, 105, 218, 0.12);
+  --color-secondary: #1a7f37;
+  --color-accent: #8250df;
+  --color-on-error: #ffffff;
+  --color-error-text: #a40e26;
+  --color-success-text: #116329;
+  --color-warning-text: #7d4e00;
+  --color-info-text: #0550ae;
+  --color-on-primary: #ffffff;
+  --color-overlay: rgba(0, 0, 0, 0.4);
 }
 
-/* ── Auto (no JS / no theme class) ─────────────────────── */
-@media (prefers-color-scheme: dark) {
-  html:not(.theme-dark):not(.theme-light) {
-    --bg: #282a36; --bg-subtle: #21222c; --bg-elevated: #2b2d3a;
-    --bg-overlay: #343746; --bg-inset: #1e1f29;
-    --fg: #f8f8f2; --fg-muted: #a3a9cc; --fg-subtle: #7b83ad;
-    --fg-disabled: #565f89; --fg-on-accent: #282a36; --fg-link: #bd93f9;
-    --border-subtle: #2b2d3a; --border: #44475a; --border-strong: #a3a9cc;
-    --accent: #bd93f9; --accent-hover: #caa9fa; --accent-pressed: #a679f2;
-    --accent-subtle: #3d3a5c; --accent-fg: #bd93f9;
-    --color-success-fg: #50fa7b; --color-success-bg: #16281d; --color-success-border: #2fa855;
-    --color-warning-fg: #ffb86c; --color-warning-bg: #2e2113; --color-warning-border: #d68f3e;
-    --color-error-fg:   #ff5555; --color-error-bg:   #2e1616; --color-error-border:   #d63f3f;
-    --color-info-fg:    #8be9fd; --color-info-bg:    #16282a; --color-info-border:    #4fc4dc;
-  }
-}
+/* auto: no theme class */
 @media (prefers-color-scheme: light) {
   html:not(.theme-dark):not(.theme-light) {
-    --bg: #ffffff; --bg-subtle: #f6f8fa; --bg-elevated: #ffffff;
-    --bg-overlay: #ffffff; --bg-inset: #eaeef2;
-    --fg: #1f2328; --fg-muted: #636c76; --fg-subtle: #818b98;
-    --fg-disabled: #adb5c0; --fg-on-accent: #ffffff; --fg-link: #0969da;
-    --border-subtle: #eaeef2; --border: #d0d7de; --border-strong: #636c76;
-    --accent: #0969da; --accent-hover: #0860ca; --accent-pressed: #0550ae;
-    --accent-subtle: #ddf4ff; --accent-fg: #0969da;
-    --color-success-fg: #1a7f37; --color-success-bg: #dafbe1; --color-success-border: #82cfb0;
-    --color-warning-fg: #9a6700; --color-warning-bg: #fff8c5; --color-warning-border: #d4a72c;
-    --color-error-fg:   #d1242f; --color-error-bg:   #ffebe9; --color-error-border:   #cf222e;
-    --color-info-fg:    #0969da; --color-info-bg:    #ddf4ff; --color-info-border:    #54aeff;
+    --color-bg: #ffffff;
+    --color-bg-secondary: #f6f8fa;
+    --color-bg-card: #ffffff;
+    --color-bg-hover: #eff2f5;
+    --color-bg-active: #e6eaef;
+    --color-code-bg: rgba(0, 0, 0, 0.05);
+    --color-text: #1f2328;
+    --color-muted: #59636e;
+    --color-border: #818b98;
+    --color-border-hover: #6e7781;
+    --color-border-strong: #59636e;
+    --color-success: #1a7f37;
+    --color-success-bg: rgba(26, 127, 55, 0.12);
+    --color-error: #d1242f;
+    --color-error-bg: rgba(209, 36, 47, 0.12);
+    --color-warning: #7d4e00;
+    --color-warning-bg: rgba(154, 103, 0, 0.12);
+    --color-info: #0969da;
+    --color-info-bg: rgba(9, 105, 218, 0.12);
+    --color-primary: #0969da;
+    --color-primary-bg: rgba(9, 105, 218, 0.12);
+    --color-secondary: #1a7f37;
+    --color-accent: #8250df;
+    --color-on-error: #ffffff;
+    --color-error-text: #a40e26;
+    --color-success-text: #116329;
+    --color-warning-text: #7d4e00;
+    --color-info-text: #0550ae;
+    --color-on-primary: #ffffff;
+    --color-overlay: rgba(0, 0, 0, 0.4);
   }
 }
 ```
 
-### Desktop / TUI token mapping (Rust)
+### Desktop / TUI mapping
 
-```rust
-pub struct Theme {
-    // Surface
-    pub bg: Color, pub bg_subtle: Color, pub bg_elevated: Color,
-    pub bg_overlay: Color, pub bg_inset: Color,
-    // Text
-    pub fg: Color, pub fg_muted: Color, pub fg_subtle: Color,
-    pub fg_disabled: Color, pub fg_on_accent: Color, pub fg_link: Color,
-    // Border
-    pub border_subtle: Color, pub border: Color, pub border_strong: Color,
-    // Accent
-    pub accent: Color, pub accent_hover: Color, pub accent_pressed: Color,
-    pub accent_subtle: Color, pub accent_fg: Color,
-    // Status
-    pub success: StatusColors, pub warning: StatusColors,
-    pub error: StatusColors,   pub info: StatusColors,
-}
-pub struct StatusColors { pub fg: Color, pub bg: Color, pub border: Color }
-```
-
-Pass the active `Theme` instance through your widget/component tree; never read `dark-light` in individual widgets.
-
-### TUI ANSI fallback mapping
-
-When true-color is unavailable (16-color or 8-color terminal), map tokens to the nearest ANSI color:
-
-| Token | Dark ANSI | Light ANSI |
-|-------|-----------|------------|
-| `--fg` | `BrightWhite` | `Black` |
-| `--fg-muted` | `White` | `DarkGray` |
-| `--fg-subtle` | `BrightBlack` (gray) | `BrightBlack` |
-| `--fg-disabled` | `BrightBlack` | `BrightBlack` |
-| `--fg-on-accent` | `Black` | `White` |
-| `--accent` / `--accent-fg` | `BrightMagenta` | `Blue` |
-| `--color-success-fg` | `BrightGreen` | `Green` |
-| `--color-warning-fg` | `BrightYellow` | `Yellow` |
-| `--color-error-fg` | `BrightRed` | `Red` |
-| `--color-info-fg` | `BrightBlue` | `Blue` |
-
-Respect `NO_COLOR` — strip all color tokens and emojis when set; bold, underline and italic may remain.
+Use one shared theme struct with the same roles (Background, Foreground, Primary, Secondary, Accent, Success, Warning, Error, Info, Surface, SurfaceAlt, Border, Muted) and pass it through the widget tree; never read the OS theme in individual widgets. Terminals use ANSI-safe colors for the same roles, not literal hex. Respect `NO_COLOR`: no color and no emojis; bold, underline and italic may remain.
 
 ### Mobile equivalents
 
-| CSS token | iOS (SwiftUI) | Android (Material You) |
-|-----------|---------------|------------------------|
-| `--bg` | `.systemBackground` | `colorSurface` |
-| `--bg-subtle` | `.secondarySystemBackground` | `colorSurfaceVariant` |
-| `--bg-elevated` | `.tertiarySystemBackground` | `colorSurfaceContainer` |
-| `--fg` | `.label` | `colorOnSurface` |
-| `--fg-muted` | `.secondaryLabel` | `colorOnSurfaceVariant` |
-| `--fg-disabled` | `.tertiaryLabel` | `colorOutline` |
-| `--accent` | `.tintColor` / `AccentColor` | `colorPrimary` |
-| `--color-error-fg` | `.systemRed` | `colorError` |
-| `--color-success-fg` | `.systemGreen` | custom `colorSuccess` |
-| `--color-warning-fg` | `.systemOrange` | custom `colorWarning` |
-
-Use semantic system colors where available — they automatically adapt to dark/light/high-contrast modes without custom logic.
+| Role | iOS (SwiftUI) | Android (Material You) |
+|------|---------------|------------------------|
+| `--color-bg` | `.systemBackground` | `colorSurface` |
+| `--color-bg-secondary` | `.secondarySystemBackground` | `colorSurfaceVariant` |
+| `--color-bg-card` | `.tertiarySystemBackground` | `colorSurfaceContainer` |
+| `--color-text` | `.label` | `colorOnSurface` |
+| `--color-muted` | `.secondaryLabel` | `colorOnSurfaceVariant` |
+| `--color-primary` | `.tintColor` / `AccentColor` | `colorPrimary` |
+| `--color-error` | `.systemRed` | `colorError` |
+| `--color-success` | `.systemGreen` | custom `colorSuccess` |
+| `--color-warning` | `.systemOrange` | custom `colorWarning` |
 
 ---
 
@@ -330,7 +185,7 @@ Use semantic system colors where available — they automatically adapt to dark/
 - Progressive enhancement: every page works without JavaScript
 - No client-side routing (SPAs); no business logic in JS
 - No inline CSS or JavaScript; no `<style>` blocks in templates; no inline event handler attributes (`onclick`, `onchange`, `onsubmit`, …) — CSP blocks them; use a native HTML mechanism first, external-JS `addEventListener` only as enhancement
-- No JavaScript `alert()` / `confirm()` — confirmations use native `<dialog>` with `<form method="dialog">` (close/cancel buttons need no JS); a dialog carries the class `modal` and is built from `<div class="modal-header">`, `<div class="modal-body">` and `<div class="modal-actions">`, never from `<header>`, `<main>` or `<footer>`; status messages use toast notifications
+- No JavaScript `alert()` / `confirm()` — a destructive confirmation is a non-modal `[popover]`, and blocking flows use a native `<dialog>` with `<form method="dialog">` (close/cancel buttons need no JS); a dialog carries the class `modal` and is built from `<div class="modal-header">`, `<div class="modal-body">` and `<div class="modal-actions">`, never from `<header>`, `<main>` or `<footer>`; status messages use toast notifications
 - Prefer native elements over JS re-implementations: `<details>/<summary>` for accordions; `:hover`/`:focus-within`, `popover`, or `title` for dropdowns and tooltips; `loading="lazy"` for image lazy loading; CSS `scroll-behavior: smooth` (with a `prefers-reduced-motion` override) for smooth scroll and back-to-top `<a href="#top">` links; `position: sticky` for sticky headers; `<progress>` for progress bars; `<button type="reset">` for form reset
 - Form validation: HTML5 `required`/`pattern`/`type=` first; style invalid state with CSS `:user-invalid`; JS only mirrors `validationMessage` text as an enhancement — never blur-handler styling
 
@@ -348,12 +203,15 @@ not a spec for one named feature.
 
 **Breakpoints:**
 
-| Target | Media query |
-|--------|-------------|
-| Mobile (base) | none |
-| Tablet | `@media (min-width: 768px)` |
-| Desktop | `@media (min-width: 1024px)` |
-| Wide | `@media (min-width: 1440px)` |
+| Name | Media query |
+|------|-------------|
+| base | none |
+| sm | `@media (min-width: 640px)` |
+| md | `@media (min-width: 768px)` |
+| lg | `@media (min-width: 1024px)` |
+| xl | `@media (min-width: 1280px)` |
+
+No query at any other width. Components adapt with container queries; only page layout uses viewport queries.
 
 ### Accessibility — WCAG 2.1 AA minimum
 - Semantic HTML — headings in order, landmarks (`<main>`, `<nav>`, `<aside>`), buttons are `<button>`
@@ -379,7 +237,7 @@ Apply to: IPv6, onion addresses, API tokens, hashes, UUIDs, Base64 blobs.
 
 Every web UI footer uses this exact row order, centered, top to bottom:
 
-1. **Onion address** (only when Tor is enabled and running): 🧅 icon + the full `.onion` address in a monospace code pill + copy-to-clipboard button with visible "Copied!" feedback
+1. **Onion and I2P addresses** (one row each, only when that network is enabled and running): icon + the full `.onion` / `.b32.i2p` address in a monospace code pill + copy-to-clipboard button with visible "Copied!" feedback
 2. **Page links**: About • Privacy • Contact • Help
 3. **Branding**: Made with ❤️ • {project_version} — "Made with" links to `{PLATFORM_REPO_URL}` with `target="_blank"`
 4. **Build stamp**: `Last update: {build_datetime}` in human-readable format `%B %-d, %Y at %H:%M:%S %Z` (e.g. `December 4, 2025 at 13:05:13 EST`), linked to the health endpoint
@@ -395,10 +253,10 @@ footer p {
 - The onion address uses the Long strings CSS above (`.onion-address`) so it never overflows on mobile
 
 ### Theme implementation (web)
-Use the full CSS variable block from the **Design Token System** section above — copy it verbatim into your project's root stylesheet. Do not use the old three-token stub.
+Use the color block from the **Design Token System** section above in the root stylesheet.
 
 - Theme preference lives in a `theme` cookie; the server reads it and renders the `theme-dark` or `theme-light` class on `<html>` — correct theme on first paint, no flash, works with JS disabled
-- `auto` (no cookie or `theme=auto`): no theme class — the `@media (prefers-color-scheme: …)` blocks in the token CSS handle it in pure CSS, including live OS preference changes
+- No cookie: `dark` (the default). `theme=auto`: no theme class — the `@media (prefers-color-scheme: …)` blocks in the token CSS handle it in pure CSS, including live OS preference changes
 - Theme toggle: a POST form works without JS; external JS may intercept the click to set the cookie and swap the theme class in place (no page reload) as an enhancement
 - Never use localStorage for theme — the server benefits from reading the value, so it belongs in a cookie; localStorage is only for optional JS convenience copies (e.g. a resource-owner token whose load-bearing copy is an HttpOnly cookie) or pure client-only state — never load-bearing
 
@@ -417,7 +275,7 @@ Use the full CSS variable block from the **Design Token System** section above �
 
 - **Never bare `100vh`** — use `min-height: 100dvh` (or `height: 100dvh`) so mobile browser bars do not clip content; add `env(safe-area-inset-*)` padding on anything touching a screen edge (drawer, toast, banner, bottom actions)
 - **No-JS hamburger/drawer** — a checkbox (`.nav-checkbox`) toggles the drawer; hamburger below 768px, inline links from 768px; drawer `height: 100dvh; width: min(280px, 85vw)`; the scrim `<label>` closes it; while open, `body:has(.nav-checkbox:checked) { overflow: hidden }`; JavaScript (overflow detection, Esc, focus handling) is an enhancement only
-- **Single accent** — one brand color `web.ui.accent` (`#RRGGBB`) in `server.yml` or a `server.d/` drop-in under `{config_dir}` drives the primary interactive color (the template names it `--color-primary`; this file's `--accent` family is the equivalent token set)
+- **Single accent** — one brand color `web.ui.accent` (`#RRGGBB`) in `server.yml` or a `server.d/` drop-in under `{config_dir}` drives the primary interactive color, `--color-primary`
 - **Cookie-consent banner** — non-essential cookies and tracking are opt-in only: nothing non-essential runs until the visitor accepts; there is no opt-out mode
 
 ---
@@ -619,11 +477,12 @@ Use the full CSS variable block from the **Design Token System** section above �
 
 ### Toast / Snackbar / Banner
 
-- **Toast / Snackbar** — transient, non-blocking; appears at bottom of screen (mobile) or bottom-center / top-right (desktop/web); auto-dismisses on a timer
-- Duration: informational = 3s; with an action button = 5s; error = persistent until explicitly dismissed
-- Maximum one toast visible at a time; queue additional toasts; never stack them simultaneously
+- **Toast / Snackbar** — transient, non-blocking, auto-dismisses on a timer
+- Duration: success and info = 3s; warning or with an action = 5s; error = persistent until dismissed
+- **Web:** top-right, stacked newest on top, at most 5 visible, pause on hover, Escape dismisses the topmost; a form POST without JS shows a server-rendered flash message instead
+- **Native mobile:** bottom of the screen, one at a time, further ones queued
 - A toast may carry one action button (e.g. "Undo", "Retry") — never two
-- Tapping outside a toast does not dismiss it; only the timer, action button, or an explicit × does
+- Tapping outside a toast does not dismiss it; only the timer, a click on the toast, its action button or an explicit × does
 - Never use a toast for an error that requires user action — use a dialog or banner instead
 - **Banner** — persistent, full-width; sits below the top bar or above the content area; used for offline state, degraded-mode warnings, or required-action notices; always has a dismiss or action path
 - **Severity tiers** (apply to both toast and banner):
@@ -644,7 +503,8 @@ Use the full CSS variable block from the **Design Token System** section above �
 - Scrim behind the sheet: tap dismisses; scrim opacity scales with sheet position (0 at closed → 0.5 at full open)
 - Sheet stacking: underlying sheet scales down and shifts back (card-stack effect); maximum two sheets deep; never three
 - **Modal dialogs** — centered overlay; used for decisions that block proceeding; always provide both a confirm and a cancel path
-- Dialogs for consequential actions (destructive, data loss) must not be dismissable by tapping the scrim — only explicit buttons
+- **Web:** a modal closes on Escape and backdrop click (warn first on unsaved changes); a destructive confirmation is a non-modal `[popover]` anchored to its button, and typed confirmation or reauthentication is its own form page
+- **Native:** dialogs for destructive or data-loss actions close only through explicit buttons
 - Full-screen modals: use for complex flows requiring full attention; always provide a clear back/close affordance in the top bar
 
 ### Popovers & Tooltips

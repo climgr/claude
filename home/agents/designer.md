@@ -39,18 +39,19 @@ Support three modes, in every UI, on every surface:
 - Progressive enhancement: every page works without JavaScript
 - No client-side routing (SPAs); no business logic in JS
 - No inline CSS or JavaScript; no `<style>` blocks in templates; no inline event handler attributes (`onclick`, `onchange`, …) — CSP blocks them; prefer a native HTML mechanism, external-JS `addEventListener` only as enhancement
-- No `alert()` / `confirm()` — confirmations use native `<dialog>` with `<form method="dialog">`; status messages use toast notifications
+- No `alert()` / `confirm()` — a destructive confirmation is a non-modal `[popover]` anchored to its button; blocking flows use a native `<dialog>` with `<form method="dialog">`; status messages use toast notifications
 - Prefer native over JS: `<details>/<summary>` accordions · native `<dialog>` modals (focus trap, `Escape`, `::backdrop` free) · `loading="lazy"` · `scroll-behavior: smooth` with `prefers-reduced-motion` override · `position: sticky` · `<progress>` · `<button type="reset">` · CSS `:user-invalid` for validation styling
 
 ### Layout
 - **Mobile-first CSS** — base styles target the smallest screen; expand upward with media queries
 
-| Target | Media query |
-|--------|-------------|
-| Mobile (base) | none |
-| Tablet | `@media (min-width: 768px)` |
-| Desktop | `@media (min-width: 1024px)` |
-| Wide | `@media (min-width: 1440px)` |
+| Name | Media query |
+|------|-------------|
+| base | none |
+| sm | `@media (min-width: 640px)` |
+| md | `@media (min-width: 768px)` |
+| lg | `@media (min-width: 1024px)` |
+| xl | `@media (min-width: 1280px)` |
 
 ### Accessibility — WCAG 2.1 AA minimum
 - Semantic HTML — headings in order, landmarks (`<main>`, `<nav>`, `<aside>`), buttons are `<button>`
@@ -73,13 +74,15 @@ Support three modes, in every UI, on every surface:
 
 ### Theme implementation
 ```css
-html.theme-dark  { --bg: #282a36; --fg: #f8f8f2; --accent: #bd93f9; }
-html.theme-light { --bg: #ffffff; --fg: #1f2328; --accent: #0969da; }
+:root            { --color-bg: #282a36; --color-text: #f8f8f2; --color-primary: #e0c7ff; }
+html.theme-light { --color-bg: #ffffff; --color-text: #1f2328; --color-primary: #0969da; }
 
-@media (prefers-color-scheme: dark)  { :root { --bg: #282a36; --fg: #f8f8f2; --accent: #bd93f9; } }
-@media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #1f2328; --accent: #0969da; } }
+@media (prefers-color-scheme: light) {
+  html:not(.theme-dark):not(.theme-light) { --color-bg: #ffffff; --color-text: #1f2328; --color-primary: #0969da; }
+}
 ```
-- A `theme-dark` or `theme-light` class on `<html>` rendered server-side from a `theme` cookie — correct theme on first paint, no flash, no JS required; `auto` (no cookie) = no class, the CSS media query handles it
+- The full token set is in `~/.claude/memory/ui_ux_conventions.md § Design Token System`; a project spec's tokens win
+- A `theme-dark` or `theme-light` class on `<html>` rendered server-side from a `theme` cookie — correct theme on first paint, no flash, no JS required; no cookie = `dark`; `theme=auto` = no class, the CSS media query handles it
 - Theme toggle: POST form works without JS; external JS may intercept the click to set the cookie and swap the theme class in place (no page reload) as an enhancement — never localStorage (server benefits from reading the value, so it belongs in a cookie)
 
 ## Desktop

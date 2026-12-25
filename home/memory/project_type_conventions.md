@@ -67,9 +67,9 @@ See `~/.claude/memory/ui_ux_conventions.md` for the full design system. Key rule
 - **Server-side rendering only** — Go templates, Jinja2, ERB, etc. for Go/Rust/Python servers. No React/Vue/Angular for core content. Node/TypeScript web projects (Express, Fastify, Next.js SSR) follow their own conventions in `~/.claude/CLAUDE.md` — SSR is still required; client-side rendering is still forbidden.
 - **Progressive enhancement** — every page works without JavaScript; JS is an enhancement only. HTMX and Alpine.js are permitted as progressive-enhancement libraries because they do not require client-side rendering or routing — they augment server-rendered HTML in place. They must not be used to bypass SSR or to move business logic to the client.
 - **Mobile-first CSS** — base styles target mobile; expand with `@media (min-width: …)` breakpoints.
-- **Breakpoints:** mobile (none) · tablet (`768px`) · desktop (`1024px`) · wide (`1440px`)
+- **Breakpoints:** base (none) · sm (`640px`) · md (`768px`) · lg (`1024px`) · xl (`1280px`)
 - **Dark-first theme** — ship dark mode first; light mode and `auto` (system preference) also required.
-- **Theme via CSS custom properties** — never hardcode colors inline; use `--bg`, `--fg`, `--accent` variables.
+- **Theme via CSS custom properties** — never hardcode colors inline; use `--color-bg`, `--color-text`, `--color-primary` variables.
 - **WCAG 2.1 AA** — 4.5:1 contrast for normal text, 3:1 for large text; semantic HTML; keyboard navigable.
 - **Touch targets minimum 44×44 px**.
 - **No JavaScript `alert()` / `confirm()`** — confirmations use native `<dialog>` with `<form method="dialog">`; status messages use toast notifications.
