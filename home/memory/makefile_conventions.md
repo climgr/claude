@@ -10,7 +10,7 @@ type: user
 - **Never hardcode `PROJECT_NAME` or `PROJECT_ORG`** — always infer from git remote
 - **`VERSION` for local builds only** — explicit `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git); never hardcode; CI never uses the Makefile or `release.txt`; see `~/.claude/memory/version_conventions.md`
 - **`@` prefix suppresses echo** — every recipe line that is not intentional debug output uses `@`
-- **`help` is always the first target** — `make` alone prints the help screen
+- **`help` is the default goal** (`.DEFAULT_GOAL := help`) — `make` alone prints the help screen
 - **Never used in CI** — workflows run explicit commands with all env vars set; they do not call `make`
 - **Local only — no outbound writes** — the Makefile is a local developer tool; it must never push, publish, or write to any remote system. Specifically forbidden in any Makefile target: `docker push`, `docker buildx ... --push`, `git commit`, `git push`, `git tag`, `npm publish`, `cargo publish`, `gh release`, `glab release`, or any equivalent. `docker pull` is allowed — fetching images and dependencies (remote → local) is fine; sending artifacts or commits outward (local → remote) is not.
 
@@ -28,6 +28,15 @@ PROJECT_ORG := $(shell sed -n 's/^project_org:[[:space:]]*//p' IDEA.md 2>/dev/nu
 ifeq ($(PROJECT_ORG),)
 PROJECT_ORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
 endif
+
+# The frozen identity from IDEA.md (internal_name), PROJECT_NAME on first run
+INTERNAL_NAME := $(shell sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md 2>/dev/null | head -n1 | tr -d '[:space:]')
+ifeq ($(INTERNAL_NAME),)
+INTERNAL_NAME := $(PROJECT_NAME)
+endif
+# Build output and caches live under the project temp root, never in the checkout
+TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
 
 # Local builds only: VERSION env (user override, AI never sets it) > non-empty release.txt > devel rule (short commit id, "devel" outside git)
 VERSION       ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || echo devel; fi)
@@ -163,14 +172,13 @@ LANG_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 |----------|----------------|----------|----------------|
 | Go (primary) | Host bind-mount | `GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod` + `GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build` (capped, `execution_hierarchy.md`) | `/usr/local/share/go/pkg/mod` + `/usr/local/share/go/cache` |
 | Go (fallback) | Named volume | `GO_VOL := go-state` | `/usr/local/share/go` (GOPATH + GOCACHE + GOMODCACHE combined) |
-| Rust (cargo) | Named volume | `RUST_CARGO_VOL := rust-cargo` | `/usr/local/share/cargo` |
-| Rust (rustup) | Named volume | `RUST_RUSTUP_VOL := rust-rustup` | `/usr/local/share/rustup` |
-| Rust (sccache) | Named volume | `RUST_SCCACHE_VOL := rust-sccache` | `/root/.cache/sccache` |
+| Rust (primary) | Host bind-mount | `CARGO_CACHE`, `RUSTUP_CACHE`, `SCCACHE_CACHE`, `CARGO_TARGET` under `$(PROJECT_TMP_DIR)/rust/` (capped, `execution_hierarchy.md`) | `/usr/local/share/cargo`, `/usr/local/share/rustup`, `/root/.cache/sccache`, `/app/target` |
+| Rust (fallback) | Named volume | `RUST_CARGO_VOL`, `RUST_RUSTUP_VOL`, `RUST_SCCACHE_VOL` | the first three paths above |
 | Node | Host dir | `NPM_CACHE ?= $(HOME)/.npm` | `/root/.npm` |
 | Python (pip) | Host dir | `PIP_CACHE ?= $(HOME)/.cache/pip` | `/root/.cache/pip` |
 | Python (uv) | Host dir | `UV_CACHE ?= $(HOME)/.cache/uv` | `/root/.cache/uv` |
 
-Go **primary** uses **host bind-mounts** (`GO_CACHE`, `GO_BUILD`) — always `@mkdir -p $(GO_CACHE) $(GO_BUILD)` before the docker run; **fallback** uses the `go-state` named volume (Docker creates it automatically). Rust uses **named volumes** — Docker creates them automatically; no `mkdir -p` needed. Node and Python use **host dir mounts** — always `@mkdir -p` the host dir before the docker run.
+Go **primary** uses **host bind-mounts** (`GO_CACHE`, `GO_BUILD`) — always `@mkdir -p $(GO_CACHE) $(GO_BUILD)` before the docker run; **fallback** uses the `go-state` named volume (Docker creates it automatically). Rust **primary** also uses host bind-mounts (`@mkdir -p` first); its named volumes are the fallback. Node and Python use **host dir mounts** — always `@mkdir -p` the host dir before the docker run.
 
 - Always `--rm --name $(PROJECT_NAME)-XXXXXXXX` — never leave build containers running; the name enables targeted cleanup (`docker stop $(PROJECT_NAME)-XXXXXXXX`); `XXXXXXXX` is exactly 8 random lowercase hex characters: `$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)`. Never add `-it` to batch build/test targets (breaks CI — no TTY); `-it` only on explicit interactive-shell targets (e.g. `make shell`)
 - Always `-w /app` — explicit working directory
