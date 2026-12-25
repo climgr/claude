@@ -7,4 +7,4 @@
   - [ ] orgs, custom domains, notification email, profile visibility
 - [ ] Audit home/agents/rust-auth-builder.md against the rust templates
   - [ ] same open items as the Go builder; its integration tests need a real project Db and are unverified
-- [ ] Audit home/memory/*.md against the templates: cicd, dockerfile and makefile remainders
+- [ ] Audit home/memory against the templates: cicd remainder, dockerfile Compose section

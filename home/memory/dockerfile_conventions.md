@@ -236,8 +236,7 @@ This ensures workflows function correctly after a fork without editing any value
 # Install packages
 RUN apk add --no-cache bash curl tini tor i2pd tzdata ca-certificates ...
 
-# Create runtime directories
-RUN mkdir -p /config /data/...
+# No runtime directories: the binary creates them from the env vars, and volume mounts create the mount points
 
 # Copy binary from builder
 COPY --from=builder /app /usr/local/bin/{name}
@@ -246,7 +245,7 @@ COPY --from=builder /app /usr/local/bin/{name}
 COPY docker/rootfs/ /
 
 # Copy Dockerfile into image for reference
-# NOTE: if the image declares a non-root USER (see "Non-root User" below), /root/Dockerfile is
+# NOTE: if the image declares a non-root USER (see "Runtime User" below), /root/Dockerfile is
 # not readable by the runtime user. In that case copy to a world-readable path instead, e.g.
 # COPY docker/Dockerfile /usr/local/share/{name}/Dockerfile
 COPY docker/Dockerfile /root/Dockerfile
@@ -275,38 +274,42 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 - Internal port is always 80; host mapping is in `docker-compose.yml`
 - `docker/rootfs/` mirrors Linux FHS — files placed there are `COPY`'d into the image at `/`
 - `apk add --no-cache` — never without `--no-cache`
-- **Image contract** — EVERY image the project ships (release, `:devel`, the all-in-one Debian image, any variant) installs `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates` in its FINAL stage. `tor` and `i2pd` are installed even though I2P is opt-in: a missing package is an image bug, never a runtime fallback. A project may ADD packages, never remove these
+- **Image contract** — EVERY image the project ships (release, `:devel`, the all-in-one Debian image, any variant) installs `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates` in its FINAL stage; the server template images also install `git`. `tor` and `i2pd` are installed even though I2P is opt-in: a missing package is an image bug, never a runtime fallback. A project may ADD packages, never remove these
 - **Image check** — after every build, CI and `tests/docker.sh` run `docker run --rm --entrypoint sh {image} -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'` and fail on any missing command
 - No secrets, credentials, or `.env` values baked into the image
 
-## Non-root User
+## Runtime User
 
-Containers must not run as root unless the process genuinely requires it. Add to the runtime stage after `chmod`:
-
-```dockerfile
-# Create a non-root user for runtime
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-USER appuser
-```
-
-If the app must bind to port 80 (or other privileged ports): use `tini` + `setcap` or remap to an unprivileged port (≥1024) inside the container and map externally via `docker-compose.yml`. Exceptions (filesystem mounts, device access, service management) must be documented in `{project_dir}/IDEA.md`.
+For the server templates: no `USER` directive and no user creation in the Dockerfile. The container starts `tini → entrypoint.sh → binary`, and the binary creates its directories, users and permissions and drops privileges itself. For a third-party or custom image whose process cannot drop privileges, run it as a non-root user.
 
 ## entrypoint.sh
 
-`docker/rootfs/usr/local/bin/entrypoint.sh` is the only file that should live between `tini` and the application binary. Minimum required content:
+`docker/rootfs/usr/local/bin/entrypoint.sh` is the only file between `tini` and the application binary. It is minimal: export environment defaults, optionally start helper services, then `exec` the binary.
 
 ```bash
 #!/usr/bin/env bash
-# shellcheck shell=bash
-# entrypoint.sh — container startup script
-# Called by: tini → entrypoint.sh → app
-# Add pre-start setup here (env checks, migrations, etc.)
-exec "$@"
+set -eo pipefail
+
+APP_NAME="{project_name}"
+APP_BIN="/usr/local/bin/${APP_NAME}"
+
+export TZ="${TZ:-America/New_York}"
+export CONFIG_DIR="${CONFIG_DIR:-/config/${APP_NAME}}"
+export DATA_DIR="${DATA_DIR:-/data/${APP_NAME}}"
+
+flags=(--port "${PORT:-80}")
+# DEBUG accepts every truthy value, case-insensitive
+case "${DEBUG,,}" in
+  true|yes|1|on|enable) flags+=(--debug) ;;
+esac
+
+exec "${APP_BIN}" --address "${LISTEN:-[::]}" "${flags[@]}" "$@"
 ```
 
 Rules:
-- Must end with `exec "$@"` — replaces the shell process with the app so PID 1 signal handling is preserved
-- Never `source` secrets or credentials — use environment variables injected at runtime
+- Ends with `exec` of the binary, which then handles signals itself; trap signals only to stop helper services before that
+- Never creates directories, users or permissions and never manages Tor — the binary does
+- All customization goes here; never change `ENTRYPOINT` or `CMD`
 - Always executable (`chmod 755`)
 
 ## Dockerfile.dev — Devel Image
@@ -317,7 +320,7 @@ Rules:
 
 - **Same image structure as release** — not a toolchain image; the compiled binary is baked in, not mounted at runtime
 - **Binary runs in debug mode** — pass debug flags via `ENV` or `CMD`; do not change the image structure
-- **`MODE=devel`** — set via `ENV` in `Dockerfile.dev` (not the release `Dockerfile`). The application must accept `dev`, `devel`, and `development` as synonymous valid values for `MODE`
+- **`ENV MODE=development`** — baked only in `Dockerfile.dev` (the release `Dockerfile` sets no `MODE`)
 - **Pushed to the registry** as `{project_org}/{project_name}:devel` — built by a `build-devel` **job inside the same `docker.yml`** workflow that builds the standard image (never a separate `docker-devel.yml` file). `docker.yml`'s `on:` block gains a `schedule: - cron: '0 4 * * *'` trigger alongside its existing push/tag/`workflow_dispatch` triggers; `build-devel` runs on that schedule, `workflow_dispatch` and pushes, but only on `main` (there is no `master`, `devel`, `dev` or `beta` branch), while `build-standard` runs on every push except the schedule event. One file, shared triggers/env/concurrency group, no duplicated workflow boilerplate. Where an all-in-one image exists (`docker/Dockerfile.aio`), it is *also* a single-file, multi-job workflow (`docker-aio.yml`) — the AIO image is the only image type that gets its own dedicated workflow file, because it is a materially different image (different base, different service composition), not just a different build mode. There is no `Dockerfile.dev.aio` by default, so `docker-aio.yml` normally has no devel job/tag unless a project explicitly adds that variant
 - **No source mount, no hot-reload** — source is compiled into the image at build time; for live-reload development use the compose dev service with the `:devel` image
 - Starts with `tini → entrypoint.sh → {binary} --debug` (or equivalent debug flag for the project)

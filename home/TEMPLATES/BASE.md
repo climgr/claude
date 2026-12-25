@@ -272,13 +272,13 @@ Docker is **REQUIRED**. The language toolchain MUST NOT run on the host.
 
 ```text
 docker/
-├── Dockerfile              # builds the dev/build/test image from the standard language image
+├── Dockerfile              # multi-stage runtime image: language builder stage + minimal runtime stage
 ├── Dockerfile.dev          # optional devel image (baked MODE=development, tagged :devel)
 ├── docker-compose.yml      # production/human runtime
 ├── docker-compose.dev.yml  # human development only (debug/devel)
 ├── docker-compose.test.yml # automated testing
 ├── rootfs/                 # build-time overlay, mirrors the container filesystem
-│   └── usr/local/bin/entrypoint.sh  # sets non-root UID/GID, prepares cache dirs
+│   └── usr/local/bin/entrypoint.sh  # minimal: env defaults, then exec of the application
 └── README.md               # how to build, run tests, run the app
 ```
 
@@ -288,8 +288,8 @@ See `~/.claude/memory/dockerfile_conventions.md` for the required layout, fields
 
 ### Mandatory Image Properties
 
-- Base image: standard maintained image for the language (`casjaysdev/go:latest`, `casjaysdev/rust:latest`, `node:alpine`) — rolling, never pinned to a version tag
-- Non-root user matching host UID/GID by default
+- Builder stage and toolchain runs use the standard maintained language image (`casjaysdev/go:latest`, `casjaysdev/rust:latest`, `node:alpine`) — rolling, never pinned to a version tag
+- Runtime user per `~/.claude/memory/dockerfile_conventions.md § Runtime User`
 - Language toolchain caches persist across runs (host directories or named volumes, per the language conventions)
 - `CGO_ENABLED=0` for Go; static linking for Rust; equivalent for other languages
 
