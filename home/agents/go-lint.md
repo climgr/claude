@@ -19,7 +19,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 ### Makefile — required variables and targets
 
 - `PROJECT_NAME` and `PROJECT_ORG` must be inferred from `git remote get-url origin` — never hardcoded strings. Flag literal values.
-- Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id, `devel` outside git). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` stripped).
+- Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id, `devel` outside git). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` or `V` stripped).
 - `COMMIT_ID` is the canonical name for the short git hash — never `VCS_REF`. Flag `VCS_REF` usage.
 - LDFLAGS must include `-s -w` and `-trimpath` for the `release` and `docker` targets. Flag if either is missing. The `build` target (debug binaries) omits `-s -w`.
 - Required targets: exactly `build`, `test`, `release`, `docker`, `clean`, `help`. Flag any that are absent and any extra target (`dev`, `local`, `beta`, `release-check`, `all`, `lint`).
@@ -50,7 +50,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 
 ### Build info variables
 
-- `main.go` (or equivalent entry point) must declare `Version`, `CommitID`, `BuildDate` as `var` set by ldflags. Flag missing declarations or wrong names (e.g. `GitCommit` instead of `CommitID`, `BuildTime` instead of `BuildDate`).
+- `src/version.go` must declare `Version`, `CommitID`, `BuildEpoch`, `OfficialSite` and `BuildDate` as package-level `var`s; `Version`, `CommitID`, `BuildEpoch` and `OfficialSite` are ldflags and `BuildDate` is derived from `BuildEpoch` in `init()`, never an ldflag. Flag missing declarations, wrong names (e.g. `GitCommit`, `BuildTime`) or a `-X main.BuildDate` ldflag.
 
 ### Standard CLI flags (binaries with a help flag)
 
