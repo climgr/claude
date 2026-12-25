@@ -41,18 +41,18 @@ Every downstream consumer reads from the single Makefile `VERSION` variable (loc
 ### Go
 
 ```go
-// main.go — set by LDFLAGS at build time
+// src/version.go — set by LDFLAGS at build time
 var (
     // -X 'main.Version=$(VERSION)'
     Version   = "devel"
     // -X 'main.CommitID=$(COMMIT_ID)'
-    CommitID  = "unknown"
+    CommitID  = "N/A"
     // -X 'main.BuildEpoch=$(BUILD_EPOCH)'
     BuildEpoch = "0"
     // -X 'main.OfficialSite=$(OFFICIAL_SITE)'
     OfficialSite = ""
     // derived from BuildEpoch in init(); not an ldflag
-    BuildDate = "unknown"
+    BuildDate = "N/A"
 )
 ```
 
