@@ -2706,7 +2706,6 @@ use crate::models::user::{
 use crate::state::AppState;
 
 const INVALID_CREDENTIALS: &str = "Invalid credentials";
-const INVITE_INVALID: &str = "This invite link is no longer valid";
 // Invite/activation tokens are namespaced apart from API tokens.
 const INVITE_TOKEN_PREFIX: &str = "inv_";
 // Password reset links live for one hour, email verification links for a day.
@@ -3017,11 +3016,11 @@ pub async fn accept_invite(
     let invite = match state.db.get_user_invite(&hash_token(&code)).await {
         Ok(Some(invite)) => invite,
         // Unknown, expired and used all render the same generic state.
-        Ok(None) => return err(StatusCode::BAD_REQUEST, "INVITE_INVALID", INVITE_INVALID),
+        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
         Err(_) => return server_error(),
     };
     if !invite.valid(now) {
-        return err(StatusCode::BAD_REQUEST, "INVITE_INVALID", INVITE_INVALID);
+        return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
     }
     if let Err(e) = validate_password(&body.password) {
         return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
@@ -3219,27 +3218,15 @@ pub async fn confirm_password_reset(
     let reset = match state.db.get_password_reset(&hash_token(&body.token)).await {
         Ok(Some(reset)) => reset,
         Ok(None) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "RESET_INVALID",
-                "This reset link has expired. Please request a new one",
-            )
+            return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
         }
         Err(_) => return server_error(),
     };
     if reset.used {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "RESET_USED",
-            "This reset link has already been used",
-        );
+        return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
     }
     if reset.expired(now) {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "RESET_EXPIRED",
-            "This reset link has expired. Please request a new one",
-        );
+        return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
     }
     if let Err(e) = validate_password(&body.new_password) {
         return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
@@ -3986,12 +3973,12 @@ pub async fn accept_invite(
     let invite = match state.db.get_org_invite(&hash_token(&token)).await {
         Ok(Some(invite)) => invite,
         Ok(None) => {
-            return err(StatusCode::BAD_REQUEST, "ORG_INVITE_EXPIRED", "This invite has expired")
+            return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
         }
         Err(_) => return server_error(),
     };
     if invite.accepted || now > invite.expires_at {
-        return err(StatusCode::BAD_REQUEST, "ORG_INVITE_EXPIRED", "This invite has expired");
+        return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
     }
     if state.db.add_org_member(invite.org_id, user_id, &invite.role, now).await.is_err() {
         return server_error();
@@ -5636,7 +5623,7 @@ fn session_cookie_carries_all_security_attributes() {
 }
 ```
 
-Private-registration mode is covered the same way: build a second `test_state()` with `cfg.server.auth.users.registration.mode = "private"`, post the same register body, and assert `StatusCode::NOT_FOUND`. Every remaining handler in Step 8 — invite, accept-invite, password change, password reset (forgot/reset), email verify, token list/revoke (assert a duplicate token name is `409 TOKEN_NAME_TAKEN` and the raw token is `{prefix}{32 alphanumeric}`), org CRUD and membership, domain add/verify — gets its own file following this exact harness and the same six categories.
+Private-registration mode is covered the same way: build a second `test_state()` with `cfg.server.auth.users.registration.mode = "private"`, post the same register body, and assert `StatusCode::NOT_FOUND`. Every remaining handler in Step 8 — invite, accept-invite, password change, password reset (forgot/reset), email verify, token list/revoke (assert a duplicate token name is `409 CONFLICT` and the raw token is `{prefix}{32 alphanumeric}`), org CRUD and membership, domain add/verify — gets its own file following this exact harness and the same six categories.
 
 ---
 

@@ -2288,8 +2288,9 @@ func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *mode
 
 // loginUser finishes a login whose password matched a user account.
 func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.User) {
+    // A suspended account answers exactly like a wrong password.
     if user.Suspended {
-        writeErr(w, http.StatusForbidden, "ACCOUNT_SUSPENDED", "Your account has been suspended")
+        writeInvalidCredentials(w)
         return
     }
     token := ""
@@ -2993,7 +2994,7 @@ func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
     }
     invite, err := h.DB.GetUserInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "code")))
     if err != nil || invite == nil || !invite.Valid() {
-        writeErr(w, http.StatusBadRequest, "INVITE_INVALID", "This invite link is no longer valid")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
     if err := model.ValidatePassword(req.Password); err != nil {
@@ -3184,16 +3185,15 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
     }
     reset, err := h.DB.GetPasswordResetByTokenHash(r.Context(), model.HashToken(req.Token))
     if err != nil || reset == nil {
-        writeErr(w, http.StatusBadRequest, "RESET_INVALID", "This reset link is no longer valid")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
     if reset.Used {
-        writeErr(w, http.StatusBadRequest, "RESET_USED", "This reset link has already been used")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
     if reset.Expired() {
-        writeErr(w, http.StatusBadRequest, "RESET_EXPIRED",
-            "This reset link has expired. Please request a new one")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
     hash, err := model.HashPassword(req.NewPassword)
@@ -3847,11 +3847,11 @@ func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
     defer responseFloor(time.Now())
     invite, err := h.DB.GetOrgInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "token")))
     if err != nil || invite == nil || invite.Accepted {
-        writeErr(w, http.StatusBadRequest, "INVITE_INVALID", "This invite link is no longer valid")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
     if time.Now().Unix() > invite.ExpiresAt {
-        writeErr(w, http.StatusBadRequest, "INVITE_EXPIRED", "This invite has expired")
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
     if err := h.DB.AddOrgMember(r.Context(), &model.OrgMember{
@@ -5303,11 +5303,11 @@ func TestUserLogin(t *testing.T) {
             wantCode:   "INVALID_CREDENTIALS",
         },
         {
-            name:       "suspended account is refused after the password check",
+            name:       "suspended account is indistinguishable",
             body:       `{"login":"mallory","password":"` + password + `"}`,
             lookup:     func(context.Context, string) (*model.User, error) { return banned, nil },
-            wantStatus: http.StatusForbidden,
-            wantCode:   "ACCOUNT_SUSPENDED",
+            wantStatus: http.StatusUnauthorized,
+            wantCode:   "INVALID_CREDENTIALS",
         },
     }
 
