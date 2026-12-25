@@ -422,7 +422,7 @@ Both `volumes/` and `docker/volumes/` are gitignored — runtime data is never c
 
 ### Dev Compose (`docker-compose.dev.yml`)
 
-Human debug/devel only. Uses the `:devel` image (built from `docker/Dockerfile.dev`). `DEBUG` on, `MODE: dev`, no `172.17.0.1:` bind, no valkey.
+Human debug/devel only. Uses the `:devel` image (built from `docker/Dockerfile.dev`). `DEBUG` on, `MODE: development`, no `172.17.0.1:` bind, no valkey.
 
 ```yaml
 name: {name}
@@ -442,8 +442,8 @@ services:
     pull_policy: always
     logging: *default-logging
     environment:
-      DEBUG: 1
-      MODE: dev
+      DEBUG: true
+      MODE: development
       PORT: 80
       TZ: ${TZ:-America/New_York}
     volumes:
@@ -679,10 +679,10 @@ Rules:
 
 ### Test Compose (`docker-compose.test.yml`)
 
-Testing the built binary/server. `DEBUG` on, `MODE: dev`, `172.17.0.1:` bind, valkey included.
+Automated testing with the `:devel` image. `DEBUG: true`, `MODE: development`, `172.17.0.1:` bind, ephemeral valkey; the test script sets `TEST_RUN_NAME` and `TEST_HOST_PORT`.
 
 ```yaml
-name: {name}
+name: ${TEST_RUN_NAME:?set by the test script}
 
 x-logging: &default-logging
   driver: json-file
@@ -692,22 +692,23 @@ x-logging: &default-logging
 
 services:
   {name}:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    container_name: {name}-app
+    image: ghcr.io/{org}/{name}:devel
+    container_name: ${TEST_RUN_NAME:?}-app
     hostname: {name}
     restart: "no"
+    pull_policy: always
     logging: *default-logging
     environment:
-      DEBUG: 1
-      MODE: dev
+      DEBUG: true
+      MODE: development
       PORT: 80
       TZ: ${TZ:-America/New_York}
       CACHE_URL: valkey://{name}-cache:6379
     volumes:
-      - ./volumes/config:/config:z
-      - ./volumes/data:/data:z
+      # CRITICAL: ./volumes/ must resolve to $TEMP_DIR/volumes/, NOT project directory
+      # This file MUST be copied to a temp directory before running (unless invoked via tests/ scripts)
+      - ./volumes/config:/config
+      - ./volumes/data:/data
     ports:
       # host port is chosen at run time by the test script (a free port in 64xxx exported as TEST_HOST_PORT), never a fixed number
       - "172.17.0.1:${TEST_HOST_PORT}:80"
@@ -725,7 +726,7 @@ services:
 
   {name}-cache:
     image: valkey/valkey:alpine
-    container_name: {name}-cache
+    container_name: ${TEST_RUN_NAME:?}-cache
     restart: "no"
     logging: *default-logging
     tmpfs:
@@ -743,8 +744,8 @@ services:
 networks:
   {name}:
     driver: bridge
-    # explicit name for reliable cleanup
-    name: {name}
+    # per-run name, removed by docker compose down
+    name: ${TEST_RUN_NAME:?}
 ```
 
 Test Compose rules:
@@ -752,8 +753,8 @@ Test Compose rules:
 - AI copies `docker-compose.test.yml` to a temp dir before running — `./volumes` resolves to `{tempdir}/volumes/`
 - Named bridge network for all test services — never `--network host` or default bridge
 - The valkey cache service uses `tmpfs` — no persistent volume, always starts clean
-- **Dev and test use production's names**: container names (`{name}-app`, `{name}-cache`), the compose `name:` and the network are the same in every file, so the three files differ by environment variables only (plus the image tag and port binding). Dev and test never run on a production host: a shared name makes `docker compose up` there adopt and replace production's containers, so never run them on one
-- Network name is explicit (`{name}`) so `docker network rm {name}` cleans up reliably
+- **Per-run names in test**: compose `name:`, container names and network come from `${TEST_RUN_NAME}`, so a test never adopts or replaces another stack; dev and production use the `{name}` names
+- After the run: `docker compose down -v --remove-orphans`, then remove that temp dir
 - Never mount `./volumes/` or any project directory path at runtime during tests
 
 ### AI Docker Compose rules
