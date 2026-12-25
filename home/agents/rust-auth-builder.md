@@ -2104,6 +2104,8 @@ Config paths below follow the structs from Step 12 (`state.cfg.server.auth.*`) p
 ### Shared handler helpers (`src/handlers/response.rs`)
 
 ```rust
+use axum::{extract::{FromRequest, Request}, Form};
+use serde::de::DeserializeOwned;
 use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -2134,6 +2136,33 @@ pub fn err(status: StatusCode, code: &str, message: &str) -> Response {
         Json(json!({"ok": false, "error": code, "message": message})),
     )
         .into_response()
+}
+
+// Input is a request body sent as JSON or as a browser form.
+pub struct Input<T>(pub T);
+
+impl<S, T> FromRequest<S> for Input<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Send,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let form = req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
+        let parsed = if form {
+            Form::<T>::from_request(req, state).await.map(|Form(v)| v).ok()
+        } else {
+            Json::<T>::from_request(req, state).await.map(|Json(v)| v).ok()
+        };
+        parsed
+            .map(Input)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Request body is not valid"))
+    }
 }
 
 // server_error is the generic 500 used whenever a DB call fails — it never
@@ -2199,11 +2228,12 @@ Profile token routes, all under `require_admin`: `GET|POST {base}/profile/token`
 Rate limits applied at the router: `server.auth.login` (5/900s) on `login`, `auth.password_change` (3/3600s) on `change_password`.
 
 ```rust
+use crate::handlers::response::Input;
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
-    Extension, Json,
+    Extension,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -2307,7 +2337,7 @@ pub async fn login(
     Query(query): Query<HashMap<String, String>>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    Json(body): Json<LoginRequest>,
+    Input(body): Input<LoginRequest>,
 ) -> Response {
     let api = is_api_request(uri.path());
     let ident = [&body.identifier, &body.login, &body.username]
@@ -2513,7 +2543,7 @@ pub async fn change_password(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
     Path(admin_username): Path<String>,
-    Json(body): Json<ChangePasswordRequest>,
+    Input(body): Input<ChangePasswordRequest>,
 ) -> Response {
     let admin = match admin_self(&state, admin_id, &admin_username).await {
         Ok(admin) => admin,
@@ -2604,7 +2634,7 @@ pub async fn rotate_profile_token(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
     Path(admin_username): Path<String>,
-    Json(body): Json<ProfileTokenRequest>,
+    Input(body): Input<ProfileTokenRequest>,
 ) -> Response {
     let admin = match admin_self(&state, admin_id, &admin_username).await {
         Ok(admin) => admin,
@@ -2654,7 +2684,7 @@ pub async fn adopt_profile_token(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
     Path(admin_username): Path<String>,
-    Json(body): Json<ProfileTokenRequest>,
+    Input(body): Input<ProfileTokenRequest>,
 ) -> Response {
     let admin = match admin_self(&state, admin_id, &admin_username).await {
         Ok(admin) => admin,
@@ -2710,11 +2740,12 @@ Admins and users share one implementation; state lives in the four two-factor ta
 Enrollment is setup → verify → acknowledge; nothing is enforced until the acknowledgement.
 
 ```rust
+use crate::handlers::response::Input;
 use axum::{
     extract::{ConnectInfo, OriginalUri, Path, State},
     http::{HeaderMap, StatusCode},
     response::Response,
-    Extension, Json,
+    Extension,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -2862,7 +2893,7 @@ pub async fn two_factor(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    Json(body): Json<MfaRequest>,
+    Input(body): Input<MfaRequest>,
 ) -> Response {
     let record = match partial(&state, &headers, &body).await {
         Ok(record) => record,
@@ -2884,7 +2915,7 @@ pub async fn recovery_use(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    Json(body): Json<MfaRequest>,
+    Input(body): Input<MfaRequest>,
 ) -> Response {
     let record = match partial(&state, &headers, &body).await {
         Ok(record) => record,
@@ -3067,7 +3098,7 @@ macro_rules! security_route {
             State(state): State<Arc<AppState>>,
             Extension(AdminId(admin_id)): Extension<AdminId>,
             Path(admin_username): Path<String>,
-            Json(body): Json<MfaRequest>,
+            Input(body): Input<MfaRequest>,
         ) -> Response {
             match admin_account(&state, admin_id, &admin_username).await {
                 Ok(account) => $action(&state, account, body).await,
@@ -3078,7 +3109,7 @@ macro_rules! security_route {
         pub async fn $user(
             State(state): State<Arc<AppState>>,
             Extension(UserId(user_id)): Extension<UserId>,
-            Json(body): Json<MfaRequest>,
+            Input(body): Input<MfaRequest>,
         ) -> Response {
             match user_account(&state, user_id).await {
                 Ok(account) => $action(&state, account, body).await,
@@ -3120,18 +3151,20 @@ pub async fn user_security(
 
 ### Feature 3 — User auth handler (`src/handlers/user_auth.rs`)
 
-Browser routes live under `/server/auth/*`; each has an API mirror under `/api/{api_version}/server/auth/*`. Login and logout are the shared `login` / `logout` handlers in the admin section above — there is no user-specific login route. Routes: `POST /server/auth/register` and `/api/{api_version}/server/auth/register` · `POST /server/{admin_path}/users/invite` · `POST /server/{admin_path}/users/create` · `POST /api/{api_version}/server/auth/invite/user/{code}` · `GET|PATCH /api/{api_version}/users` (SERVER.md "Users": current user's profile) · `POST /api/{api_version}/users/security/password` · `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` · `POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` · `GET /server/auth/verify/{code}` and `/api/{api_version}/server/auth/verify/{code}`.
+Browser routes live under `/server/auth/*`; each has an API mirror under `/api/{api_version}/server/auth/*`. Login and logout are the shared `login` / `logout` handlers in the admin section above — there is no user-specific login route. Routes: `POST /server/auth/register` and `/api/{api_version}/server/auth/register` · `POST /server/{admin_path}/users/invite` · `POST /server/{admin_path}/users/create` · `POST /api/{api_version}/server/auth/invite/user/{token}` · `GET|PATCH /api/{api_version}/users` (SERVER.md "Users": current user's profile) · `POST /api/{api_version}/users/security/password` · `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` · `POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` · `GET /server/auth/verify/{token}` and `/api/{api_version}/server/auth/verify/{token}`.
 
 Rate limits applied at the router: `server.auth.register` (5/3600s), `auth.invite_create` (20/3600s), `server.auth.invite.user` (10/3600s), `auth.password_change` (3/3600s), `server.auth.password.forgot` (3/3600s), `server.auth.password.reset` (3/3600s), `server.auth.verify` (5/3600s). Login is rate limited as `server.auth.login` (see the admin section).
 
 The invite-accept body carries an `email` only for the pure-invite flow, where no `users` row exists yet and the NOT NULL/UNIQUE `users.email` column has to be filled at accept time; the admin direct-create flow already has the row and ignores it.
 
 ```rust
+use crate::handlers::response::Input;
+use axum::extract::OriginalUri;
 use axum::{
     extract::{ConnectInfo, Path, State},
     http::{HeaderMap, StatusCode},
     response::Response,
-    Extension, Json,
+    Extension,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -3212,7 +3245,7 @@ pub async fn register(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(mut body): Json<RegisterRequest>,
+    Input(mut body): Input<RegisterRequest>,
 ) -> Response {
     // Private mode hides the endpoint entirely — checked before any other work.
     if state.cfg.server.auth.users.registration.mode != "open" {
@@ -3307,12 +3340,15 @@ pub struct InviteRequest {
     pub username: String,
 }
 
+// Fixed lifetime of a direct-activation token.
+const ACTIVATION_TTL: i64 = 24 * 60 * 60;
+
 // new_invite creates a user_invites row and returns the raw (never stored) token.
-async fn new_invite(state: &AppState, username: &str, admin_id: i64) -> Option<(String, i64)> {
+async fn new_invite(state: &AppState, username: &str, admin_id: i64, ttl: i64) -> Option<(String, i64)> {
     let (raw, token_hash) = new_token_raw(INVITE_TOKEN_PREFIX).ok()?;
     let id = new_session_id().ok()?;
     let now = chrono::Utc::now().timestamp();
-    let expires_at = now + state.cfg.server.auth.users.invite_expiry;
+    let expires_at = now + ttl;
     let invite = UserInvite {
         id,
         username: username.to_string(),
@@ -3343,7 +3379,7 @@ async fn username_available(state: &AppState, username: &str) -> Result<bool, ()
 pub async fn admin_invite_user(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
-    Json(mut body): Json<InviteRequest>,
+    Input(mut body): Input<InviteRequest>,
 ) -> Response {
     body.username = crate::models::user::normalize_name(&body.username);
     if let Err(e) = validate_username(&body.username) {
@@ -3360,7 +3396,8 @@ pub async fn admin_invite_user(
         }
         Err(_) => return server_error(),
     }
-    let Some((raw, expires_at)) = new_invite(&state, &body.username, admin_id).await else {
+    let ttl = state.cfg.server.auth.users.invite_expiry;
+    let Some((raw, expires_at)) = new_invite(&state, &body.username, admin_id, ttl).await else {
         return server_error();
     };
     created(json!({
@@ -3380,7 +3417,7 @@ pub struct CreateUserRequest {
 pub async fn admin_create_user(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
-    Json(mut body): Json<CreateUserRequest>,
+    Input(mut body): Input<CreateUserRequest>,
 ) -> Response {
     body.username = crate::models::user::normalize_name(&body.username);
     if let Err(e) = validate_username(&body.username) {
@@ -3419,10 +3456,10 @@ pub async fn admin_create_user(
         Ok(id) => id,
         Err(_) => return server_error(),
     };
-    let Some((raw, _expires_at)) = new_invite(&state, &body.username, admin_id).await else {
+    let Some((raw, _expires_at)) = new_invite(&state, &body.username, admin_id, ACTIVATION_TTL).await else {
         return server_error();
     };
-    let activation_url = format!("{}/server/auth/invite/user/{}", base_url(&state), raw);
+    let activation_url = format!("{}/server/auth/activate/{}", base_url(&state), raw);
 
     if state.mailer.is_configured() {
         let _ = state
@@ -3449,23 +3486,61 @@ pub struct AcceptInviteRequest {
     pub email: String,
 }
 
-// POST /api/{api_version}/server/auth/invite/user/{code}
+// An invalid, expired or used invite or activation token.
+fn dead_link(path: &str) -> Response {
+    if path.contains("/auth/activate/") {
+        return err(StatusCode::NOT_FOUND, "INVALID_ACTIVATION", "Not found");
+    }
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
+}
+
+// Keeps the first character and the domain.
+fn mask_email(email: &str) -> String {
+    match email.split_once('@') {
+        Some((local, domain)) if !local.is_empty() => {
+            format!("{}***@{domain}", local.chars().next().unwrap_or('*'))
+        }
+        _ => String::new(),
+    }
+}
+
+// GET /api/{api_version}/server/auth/invite/user/{token} and .../activate/{token}: validates the
+// token without consuming it.
+pub async fn invite_info(
+    State(state): State<Arc<AppState>>,
+    OriginalUri(uri): OriginalUri,
+    Path(token): Path<String>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    match state.db.get_user_invite(&hash_token(&token)).await {
+        Ok(Some(invite)) if invite.valid(now) => ok(json!({
+            "valid": true,
+            "username": invite.username,
+            "expires_at": chrono::DateTime::from_timestamp(invite.expires_at, 0).map(|t| t.to_rfc3339()),
+        })),
+        Ok(_) => dead_link(uri.path()),
+        Err(_) => server_error(),
+    }
+}
+
+// POST on /server/auth/invite/user/{token} and /server/auth/activate/{token} (and API mirrors).
 pub async fn accept_invite(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    OriginalUri(uri): OriginalUri,
     Path(code): Path<String>,
     headers: HeaderMap,
-    Json(mut body): Json<AcceptInviteRequest>,
+    Input(mut body): Input<AcceptInviteRequest>,
 ) -> Response {
     let now = chrono::Utc::now().timestamp();
     let invite = match state.db.get_user_invite(&hash_token(&code)).await {
         Ok(Some(invite)) => invite,
         // Unknown, expired and used all render the same generic state.
-        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
+        Ok(None) => return dead_link(uri.path()),
         Err(_) => return server_error(),
     };
     if !invite.valid(now) {
-        return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
+        return dead_link(uri.path());
     }
     if let Err(e) = validate_password(&body.password) {
         return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
@@ -3516,7 +3591,16 @@ pub async fn accept_invite(
     let Some(cookie) = start_user_session(&state, user_id, &headers, peer).await else {
         return server_error();
     };
-    let mut res = ok(json!({"user_id": user_id, "username": invite.username}));
+    let created = body.email.clone();
+    let mut res = ok(json!({
+        "id": user_id,
+        "username": invite.username,
+        "email": mask_email(&created),
+        "status": "active",
+    }));
+    if !created.is_empty() {
+        *res.status_mut() = StatusCode::CREATED;
+    }
     set_cookie(&mut res, &cookie);
     res
 }
@@ -3551,7 +3635,7 @@ pub struct UpdateMeRequest {
 pub async fn update_me(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
-    Json(body): Json<UpdateMeRequest>,
+    Input(body): Input<UpdateMeRequest>,
 ) -> Response {
     let now = chrono::Utc::now().timestamp();
     if state
@@ -3582,7 +3666,7 @@ pub struct ChangePasswordRequest {
 pub async fn change_password(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
-    Json(body): Json<ChangePasswordRequest>,
+    Input(body): Input<ChangePasswordRequest>,
 ) -> Response {
     let user = match state.db.get_user(user_id).await {
         Ok(Some(user)) => user,
@@ -3615,7 +3699,7 @@ pub struct ResetRequest {
 // POST /server/auth/password/forgot and its /api/{api_version}/server/auth/password/forgot mirror
 pub async fn request_password_reset(
     State(state): State<Arc<AppState>>,
-    Json(mut body): Json<ResetRequest>,
+    Input(mut body): Input<ResetRequest>,
 ) -> Response {
     // The response never varies — account existence is never confirmed.
     let neutral = ok(json!({"message": "If an account exists, a reset link was sent"}));
@@ -3639,7 +3723,7 @@ pub async fn request_password_reset(
         used: false,
     };
     if state.db.create_password_reset(&reset).await.is_ok() {
-        let link = format!("{}/server/auth/password/reset?token={}", base_url(&state), raw);
+        let link = format!("{}/server/auth/password/reset/{}", base_url(&state), raw);
         let _ = state
             .mailer
             .send(&user.email, "Reset your password", &format!("Reset link: {link}"))
@@ -3650,15 +3734,27 @@ pub async fn request_password_reset(
 
 #[derive(Debug, Deserialize)]
 pub struct ResetConfirmRequest {
+    #[serde(default)]
     pub token: String,
-    pub new_password: String,
+    pub password: String,
+    // Sent by the web form only.
+    #[serde(default)]
+    pub confirm_password: String,
 }
 
-// POST /server/auth/password/reset and its /api/{api_version}/server/auth/password/reset mirror
+// POST /server/auth/password/reset/{token} (web) and POST /api/{api_version}/server/auth/password/reset
+// (token in the body, never in the URL).
 pub async fn confirm_password_reset(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<ResetConfirmRequest>,
+    from_path: Option<Path<String>>,
+    Input(mut body): Input<ResetConfirmRequest>,
 ) -> Response {
+    if let Some(Path(token)) = from_path {
+        body.token = token;
+        if body.confirm_password != body.password {
+            return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "The passwords do not match");
+        }
+    }
     let now = chrono::Utc::now().timestamp();
     let reset = match state.db.get_password_reset(&hash_token(&body.token)).await {
         Ok(Some(reset)) => reset,
@@ -3673,10 +3769,10 @@ pub async fn confirm_password_reset(
     if reset.expired(now) {
         return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
     }
-    if let Err(e) = validate_password(&body.new_password) {
+    if let Err(e) = validate_password(&body.password) {
         return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
-    let Ok(hash) = hash_password(&body.new_password) else {
+    let Ok(hash) = hash_password(&body.password) else {
         return server_error();
     };
     if state.db.update_user_password(reset.user_id, &hash, now).await.is_err() {
@@ -3692,13 +3788,22 @@ pub async fn confirm_password_reset(
     ok_empty()
 }
 
-// GET /server/auth/verify/{code} and its /api/{api_version}/server/auth/verify/{code} mirror
+#[derive(Debug, Deserialize)]
+pub struct VerifyRequest {
+    #[serde(default)]
+    pub token: String,
+}
+
+// POST /server/auth/verify/{token} (web) and POST /api/{api_version}/server/auth/verify with
+// `{"token": "…"}`. A GET of the web route only renders the confirmation page.
 pub async fn verify_email(
     State(state): State<Arc<AppState>>,
-    Path(code): Path<String>,
+    from_path: Option<Path<String>>,
+    Input(body): Input<VerifyRequest>,
 ) -> Response {
     let now = chrono::Utc::now().timestamp();
-    let token_hash = hash_token(&code);
+    let token = from_path.map_or(body.token, |Path(token)| token);
+    let token_hash = hash_token(&token);
     let record = match state.db.get_email_verification(&token_hash).await {
         Ok(Some(record)) => record,
         Ok(None) => {
@@ -3724,7 +3829,7 @@ pub async fn verify_email(
     if state.db.mark_email_verification_used(&token_hash).await.is_err() {
         return server_error();
     }
-    ok(json!({"message": "Email address verified"}))
+    ok(json!({"verified": true}))
 }
 ```
 
@@ -3733,11 +3838,12 @@ pub async fn verify_email(
 Routes (same logic, three route groups, SERVER.md "Users" and "Orgs" API tables): users — `GET|POST /api/{api_version}/users/tokens` and `GET|DELETE /api/{api_version}/users/tokens/{token_id}` behind `require_user` (browser: `/users/tokens`); admins — `GET|POST /api/{api_version}/server/{admin_path}/security/tokens` and `GET|DELETE /api/{api_version}/server/{admin_path}/security/tokens/{token_id}` behind `require_admin`; orgs (built only with Feature 4) — `GET|POST /api/{api_version}/orgs/{slug}/tokens` and `GET|DELETE /api/{api_version}/orgs/{slug}/tokens/{token_id}` behind `require_user`, org owner or org admin only (browser: `/orgs/{slug}/tokens`). Org tokens use the `org_` prefix, are shown once at creation and reach that org only. For the user and admin routes, whichever extension the middleware set decides the owner. All rows live in the unified `tokens` table; revoking deletes the row.
 
 ```rust
+use crate::handlers::response::Input;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::Response,
-    Extension, Json,
+    Extension,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -3932,7 +4038,7 @@ pub async fn create_token(
     State(state): State<Arc<AppState>>,
     admin: Option<Extension<AdminId>>,
     user: Option<Extension<UserId>>,
-    Json(body): Json<CreateTokenRequest>,
+    Input(body): Input<CreateTokenRequest>,
 ) -> Response {
     let Some((owner_type, owner_id)) = owner(admin, user) else {
         return unauthenticated();
@@ -3983,7 +4089,7 @@ pub async fn create_org_token(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
-    Json(body): Json<CreateTokenRequest>,
+    Input(body): Input<CreateTokenRequest>,
 ) -> Response {
     match org_owner(&state, &slug, user_id).await {
         Ok((owner_type, owner_id)) => create_for(&state, &owner_type, owner_id, body).await,
@@ -4021,11 +4127,12 @@ pub async fn revoke_org_token(
 Routes: `GET|POST /api/{api_version}/orgs` · `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` · `GET|POST /api/{api_version}/orgs/{slug}/members` · `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) · `POST /api/{api_version}/orgs/{slug}/invites` · `GET /api/{api_version}/orgs/invites/{token}`. All are behind `require_user`.
 
 ```rust
+use crate::handlers::response::Input;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::Response,
-    Extension, Json,
+    Extension,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -4091,7 +4198,7 @@ pub struct CreateOrgRequest {
 pub async fn create_org(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
-    Json(body): Json<CreateOrgRequest>,
+    Input(body): Input<CreateOrgRequest>,
 ) -> Response {
     let slug = body.slug.trim().to_lowercase();
     if let Err(e) = validate_org_slug(&slug) {
@@ -4162,7 +4269,7 @@ pub async fn update_org(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
-    Json(body): Json<UpdateOrgRequest>,
+    Input(body): Input<UpdateOrgRequest>,
 ) -> Response {
     let (org, role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -4247,7 +4354,7 @@ pub async fn add_member(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
-    Json(body): Json<AddMemberRequest>,
+    Input(body): Input<AddMemberRequest>,
 ) -> Response {
     let (org, role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -4282,7 +4389,7 @@ pub async fn change_member_role(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path((slug, member_id)): Path<(String, i64)>,
-    Json(body): Json<ChangeRoleRequest>,
+    Input(body): Input<ChangeRoleRequest>,
 ) -> Response {
     let (org, role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -4355,7 +4462,7 @@ pub async fn create_invite(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
-    Json(mut body): Json<OrgInviteRequest>,
+    Input(mut body): Input<OrgInviteRequest>,
 ) -> Response {
     let (org, role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -4444,11 +4551,12 @@ pub async fn accept_invite(
 Routes: `GET|POST /api/{api_version}/domains` · `GET|DELETE /api/{api_version}/domains/{domain}` · `POST /api/{api_version}/domains/{domain}/verify`. All are behind `require_user`.
 
 ```rust
+use crate::handlers::response::Input;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::Response,
-    Extension, Json,
+    Extension,
 };
 use hickory_resolver::{config::{ResolverConfig, ResolverOpts}, TokioAsyncResolver};
 use serde::Deserialize;
@@ -4515,7 +4623,7 @@ pub struct AddDomainRequest {
 pub async fn add_domain(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
-    Json(body): Json<AddDomainRequest>,
+    Input(body): Input<AddDomainRequest>,
 ) -> Response {
     let domain = match validate_domain(&body.domain) {
         Ok(domain) => domain,
@@ -4816,6 +4924,13 @@ pub struct LoginTemplate {
 pub struct TwoFactorTemplate {
     pub csrf_token: String,
 }
+
+#[derive(Template)]
+#[template(path = "auth/verify_email.html")]
+pub struct VerifyEmailTemplate {
+    pub csrf_token: String,
+    pub token: String,
+}
 ```
 
 ### CSRF failure — `{TEMPLATE_DIR}/auth/csrf_error.html`
@@ -4977,14 +5092,18 @@ The ONE login page for Server Admins and regular users: `GET /server/auth/login`
   <div class="auth-card">
     <h1 class="auth-title">Set new password</h1>
     {% if let Some(error) = error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-    <form method="POST" action="/server/auth/password/reset">
+    <form method="POST" action="/server/auth/password/reset/{{ token }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="token" value="{{ token }}">
       <div class="field">
-        <label for="new_password">New password</label>
-        <input id="new_password" type="password" name="new_password"
+        <label for="password">New password</label>
+        <input id="password" type="password" name="password"
                minlength="8" autocomplete="new-password" required autofocus>
         <span class="field-hint">At least 8 characters</span>
+      </div>
+      <div class="field">
+        <label for="confirm_password">Confirm new password</label>
+        <input id="confirm_password" type="password" name="confirm_password"
+               minlength="8" autocomplete="new-password" required>
       </div>
       <button type="submit" class="btn btn-primary btn-full">Set password</button>
     </form>
@@ -4993,9 +5112,26 @@ The ONE login page for Server Admins and regular users: `GET /server/auth/login`
 {% endblock %}
 ```
 
+### Email verification — `{TEMPLATE_DIR}/auth/verify_email.html`
+
+```html
+{% extends "layouts/public.html" %}
+{% block content %}
+<div class="auth-container">
+  <div class="auth-card">
+    <h1 class="auth-title">Confirm your email address</h1>
+    <form method="POST" action="/server/auth/verify/{{ token }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-primary btn-full">Verify email</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+```
+
 ### Invite / activation accept — `{TEMPLATE_DIR}/auth/invite_accept.html`
 
-Rendered for both the admin-invite and direct-create private-mode flows (Step 4/8) — the token identifies which; the form is identical either way. If the token is invalid/expired/used, render the generic invalid state instead of this form (never distinguish the reason).
+Rendered for both the admin-invite and direct-create private-mode flows (Step 4/8) — the token identifies which; the pure-invite page also asks for the email address (`ask_email`), and `action` is the page's own path. If the token is invalid/expired/used, render the generic invalid state instead of this form (never distinguish the reason).
 
 ```html
 {% extends "layouts/public.html" %}
@@ -5006,7 +5142,7 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
     <h1 class="auth-title">Welcome, {{ username }}</h1>
     <p>Set a password to activate your account.</p>
     {% if let Some(error) = error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-    <form method="POST" action="/server/auth/invite/user/{{ token }}">
+    <form method="POST" action="{{ action }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="field">
         <label for="password">Password</label>
@@ -5014,6 +5150,12 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
                autocomplete="new-password" required autofocus>
         <span class="field-hint">At least 8 characters</span>
       </div>
+      {% if ask_email %}
+      <div class="field">
+        <label for="email">Email address</label>
+        <input id="email" type="email" name="email" autocomplete="email" required>
+      </div>
+      {% endif %}
       <button type="submit" class="btn btn-primary btn-full">Activate account</button>
     </form>
     {% else %}
@@ -5213,9 +5355,11 @@ Register HTML-serving routes alongside the API routes. Each HTML route renders t
 | GET | `/server/{admin_path}` | redirects to `/server/auth/login` when there is no admin session | none |
 | GET | `/server/auth/register` | `auth/register.html` (404 when `user.registration.mode == "private"`) | none |
 | GET | `/server/auth/password/forgot` | `auth/password_reset_request.html` | none |
-| GET | `/server/auth/password/reset` | `auth/password_reset_confirm.html` (reads the emailed `?token=`) | none |
-| GET | `/server/auth/verify/{code}` | verifies the email, then redirects to `/users` | none |
-| GET | `/server/auth/invite/user/{code}` | `auth/invite_accept.html` | none |
+| GET | `/server/auth/password/reset/{token}` | `auth/password_reset_confirm.html` (does not consume the token) | none |
+| GET | `/server/auth/2fa` | `auth/two_factor.html` | partial session |
+| GET | `/server/auth/verify/{token}` | `auth/verify_email.html` (does not consume the token) | none |
+| GET | `/server/auth/activate/{token}` | `auth/invite_accept.html` | none |
+| GET | `/server/auth/invite/user/{token}` | `auth/invite_accept.html` | none |
 | GET | `/users` | `auth/profile.html` | require_user |
 | GET | `/orgs/new` | `auth/org_new.html` | require_user |
 | GET | `/domains/add` | `auth/domain_add.html` | require_user |
@@ -5230,7 +5374,7 @@ Find the router assembly file (`src/routes/mod.rs`). Add these route groups, and
 Allowlist → Blocklist → RateLimit → GeoIP → CSRF → Auth → Handler
 ```
 
-Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{code},password/forgot,password/reset,invite/user/{code}}` and their `/api/{api_version}/server/auth/*` mirrors. `login` and `logout` are mounted ONCE each and serve admins and users. Mount `require_token` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `require_admin` finds no session.
+Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{token},password/forgot,password/reset/{token},activate/{token},2fa,recovery/use,invite/user/{token}}` and their `/api/{api_version}/server/auth/*` mirrors. `login` and `logout` are mounted ONCE each and serve admins and users. Mount `require_token` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `require_admin` finds no session.
 
 Admin routes use `require_admin`. User routes use `require_user` or `require_token`. Public auth routes (login, register, reset) have no auth middleware but do have `rate_limit_for(...)` applied per-route. `middlewares::auth::csrf_double` wraps every route in Step 9's frontend group and every non-token-authenticated route in Step 8's API group (i.e. everything reachable from a browser form) — it must sit outside `require_admin`/`require_user` so the token check still runs, but does not need to wrap `require_token`-protected API routes, since Bearer-token clients are not vulnerable to cross-site form submission.
 

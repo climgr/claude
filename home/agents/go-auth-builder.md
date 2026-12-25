@@ -1900,6 +1900,7 @@ import (
     "encoding/json"
     "errors"
     "net/http"
+    "strings"
 
     "{MODULE}/src/config"
     "{MODULE}/src/middleware"
@@ -2012,9 +2013,44 @@ func writeOrgSlugInvalid(w http.ResponseWriter, err error) {
 
 // decodeJSON caps the body at 1 MiB and reports whether decoding succeeded.
 // It writes the 400 response itself on failure.
+// It also takes a browser form post: every field as a string, checkboxes as booleans.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+    if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+        return decodeForm(w, r, dst)
+    }
     if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(dst); err != nil {
         writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Request body is not valid JSON")
+        return false
+    }
+    return true
+}
+
+// formBooleans are the fields a form sends as a checkbox or hidden flag.
+var formBooleans = map[string]bool{"acknowledged": true}
+
+func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
+    r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+    if err := r.ParseForm(); err != nil {
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Request body is not a valid form")
+        return false
+    }
+    fields := map[string]any{}
+    for key, values := range r.PostForm {
+        if len(values) == 0 {
+            continue
+        }
+        if formBooleans[key] {
+            fields[key] = values[0] != "" && values[0] != "false" && values[0] != "0"
+            continue
+        }
+        fields[key] = values[0]
+    }
+    raw, err := json.Marshal(fields)
+    if err == nil {
+        err = json.Unmarshal(raw, dst)
+    }
+    if err != nil {
+        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Request body is not a valid form")
         return false
     }
     return true
@@ -3176,16 +3212,16 @@ admin section above (`Login`, `Logout`) — there is no user-specific login rout
 Routes: `GET|POST /server/auth/register` and `POST /api/{api_version}/server/auth/register` (`server.auth.register`, 5 / 3600s) ·
 `POST /server/{admin_path}/users/invite` (`auth.invite_create`, 20 / 3600s, RequireAdmin) ·
 `POST /server/{admin_path}/users/create` (RequireAdmin) ·
-`POST /api/{api_version}/server/auth/invite/user/{code}` (`server.auth.invite.user`, 10 / 3600s) ·
+`GET|POST /server/auth/invite/user/{token}` and `/server/auth/activate/{token}` with their API mirrors (`server.auth.invite.user`, 10 / 3600s; GET is `UserInviteInfo`, POST `UserAcceptInvite`) ·
 `GET|PATCH /api/{api_version}/users` (RequireUser; SERVER.md "Users": current user's profile) ·
 `POST /api/{api_version}/users/security/password` (RequireUser, `auth.password_change`, 3 / 3600s) ·
 `POST /server/auth/password/forgot` and `/api/{api_version}/server/auth/password/forgot` (`server.auth.password.forgot`, 3 / 3600s) ·
-`POST /server/auth/password/reset` and `/api/{api_version}/server/auth/password/reset` (`server.auth.password.reset`, 3 / 3600s) ·
-`GET /server/auth/verify/{code}` and `/api/{api_version}/server/auth/verify/{code}` (`server.auth.verify`, 5 / 3600s).
+`GET|POST /server/auth/password/reset/{token}` and `POST /api/{api_version}/server/auth/password/reset` (`server.auth.password.reset`, 3 / 3600s) ·
+`GET|POST /server/auth/verify/{token}` and `POST /api/{api_version}/server/auth/verify` (`server.auth.verify`, 5 / 3600s).
 
 Admin invite and direct-create are reachable in BOTH registration modes — the
 mode gates only the public `/server/auth/register` form. The password-setup page itself
-is the SSR route `GET /server/auth/invite/user/{code}` (Step 10), not a `/api/` endpoint;
+is the SSR route `GET /server/auth/invite/user/{token}` (Step 10);
 that page handler validates the token before rendering the form and shows the
 same generic "This invite link is no longer valid" state for unknown, expired
 and already-used tokens alike.
@@ -3197,6 +3233,7 @@ import (
     "errors"
     "fmt"
     "net/http"
+    "strings"
     "time"
 
     "{MODULE}/src/model"
@@ -3362,7 +3399,10 @@ func (h *Handler) UserRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 // newInvite mints an invite token and stores only its hash.
-func (h *Handler) newInvite(r *http.Request, adminID int64, username string) (raw string, expiresAt int64, err error) {
+// activationTTL is the fixed lifetime of a direct-activation token.
+const activationTTL = 24 * 60 * 60
+
+func (h *Handler) newInvite(r *http.Request, adminID int64, username string, ttl int) (raw string, expiresAt int64, err error) {
     raw, hash, err := model.NewTokenRaw("")
     if err != nil {
         return "", 0, err
@@ -3372,7 +3412,7 @@ func (h *Handler) newInvite(r *http.Request, adminID int64, username string) (ra
         return "", 0, err
     }
     now := time.Now().Unix()
-    expiresAt = now + int64(orDefault(h.Auth.Users.InviteExpiry, defaultInviteExpiry))
+    expiresAt = now + int64(ttl)
     if err := h.DB.CreateUserInvite(r.Context(), &model.UserInvite{
         ID:        id,
         Username:  username,
@@ -3418,14 +3458,14 @@ func (h *Handler) AdminInviteUser(w http.ResponseWriter, r *http.Request) {
             "That username already has a pending or active account")
         return
     }
-    raw, expiresAt, err := h.newInvite(r, adminIDFrom(r), req.Username)
+    raw, expiresAt, err := h.newInvite(r, adminIDFrom(r), req.Username, orDefault(h.Auth.Users.InviteExpiry, defaultInviteExpiry))
     if err != nil {
         writeInternal(w)
         return
     }
     writeOK(w, http.StatusCreated, map[string]any{
         "username":   req.Username,
-        "invite_url": fmt.Sprintf("%s/auth/invite/%s", h.BaseURL, raw),
+        "invite_url": fmt.Sprintf("%s/server/auth/invite/user/%s", h.BaseURL, raw),
         "expires_at": expiresAt,
     })
 }
@@ -3481,12 +3521,12 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    raw, _, err := h.newInvite(r, adminIDFrom(r), req.Username)
+    raw, _, err := h.newInvite(r, adminIDFrom(r), req.Username, activationTTL)
     if err != nil {
         writeInternal(w)
         return
     }
-    activationURL := fmt.Sprintf("%s/auth/invite/%s", h.BaseURL, raw)
+    activationURL := fmt.Sprintf("%s/server/auth/activate/%s", h.BaseURL, raw)
 
     data := map[string]any{"user_id": userID, "username": req.Username}
     if h.Mail != nil && h.Mail.Configured() {
@@ -3508,16 +3548,51 @@ type inviteAcceptRequest struct {
     Email string `json:"email"`
 }
 
-// UserAcceptInvite handles POST /api/{api_version}/server/auth/invite/user/{code}.
+// deadLink answers an invalid, expired or used invite or activation token.
+func deadLink(w http.ResponseWriter, r *http.Request) {
+    if strings.Contains(r.URL.Path, "/auth/activate/") {
+        writeErr(w, http.StatusNotFound, "INVALID_ACTIVATION", "Not found")
+        return
+    }
+    writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+}
+
+// UserInviteInfo handles GET /api/{api_version}/server/auth/invite/user/{token} and
+// .../activate/{token}: it validates the token without consuming it.
+func (h *Handler) UserInviteInfo(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
+    invite, err := h.DB.GetUserInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "token")))
+    if err != nil || invite == nil || !invite.Valid() {
+        deadLink(w, r)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{
+        "valid":      true,
+        "username":   invite.Username,
+        "expires_at": time.Unix(invite.ExpiresAt, 0).UTC().Format(time.RFC3339),
+    })
+}
+
+// maskEmail keeps the first character and the domain.
+func maskEmail(email string) string {
+    local, domain, ok := strings.Cut(email, "@")
+    if !ok || local == "" {
+        return ""
+    }
+    return local[:1] + "***@" + domain
+}
+
+// UserAcceptInvite handles POST on /server/auth/invite/user/{token} and /server/auth/activate/{token}
+// (and their API mirrors).
 func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
     defer responseFloor(time.Now())
     var req inviteAcceptRequest
     if !decodeJSON(w, r, &req) {
         return
     }
-    invite, err := h.DB.GetUserInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "code")))
+    invite, err := h.DB.GetUserInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "token")))
     if err != nil || invite == nil || !invite.Valid() {
-        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        deadLink(w, r)
         return
     }
     if err := model.ValidatePassword(req.Password); err != nil {
@@ -3569,7 +3644,11 @@ func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{"user_id": userID, "username": invite.Username})
+    status, email := http.StatusOK, ""
+    if user == nil {
+        status, email = http.StatusCreated, maskEmail(req.Email)
+    }
+    writeOK(w, status, map[string]any{"id": userID, "username": invite.Username, "email": email, "status": "active"})
 }
 
 // UserMe handles GET /api/{api_version}/users (the current user's profile).
@@ -3683,7 +3762,7 @@ func (h *Handler) UserPasswordResetRequest(w http.ResponseWriter, r *http.Reques
         CreatedAt: now,
         ExpiresAt: now + passwordResetTTL,
     }); err == nil && h.Mail != nil && h.Mail.Configured() {
-        link := fmt.Sprintf("%s/server/auth/password/reset?token=%s", h.BaseURL, raw)
+        link := fmt.Sprintf("%s/server/auth/password/reset/%s", h.BaseURL, raw)
         _ = h.Mail.Send(r.Context(), user.Email, "Reset your password",
             "Reset your password: "+link)
     }
@@ -3691,18 +3770,28 @@ func (h *Handler) UserPasswordResetRequest(w http.ResponseWriter, r *http.Reques
 }
 
 type passwordResetConfirmRequest struct {
-    Token       string `json:"token"`
-    NewPassword string `json:"new_password"`
+    Token    string `json:"token"`
+    Password string `json:"password"`
+    // Sent by the web form only.
+    ConfirmPassword string `json:"confirm_password"`
 }
 
-// UserPasswordResetConfirm handles POST /server/auth/password/reset and its /api/{api_version}/server/auth/password/reset mirror.
+// UserPasswordResetConfirm handles POST /server/auth/password/reset/{token} (web) and
+// POST /api/{api_version}/server/auth/password/reset (token in the body, never in the URL).
 func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
     defer responseFloor(time.Now())
     var req passwordResetConfirmRequest
     if !decodeJSON(w, r, &req) {
         return
     }
-    if err := model.ValidatePassword(req.NewPassword); err != nil {
+    if fromPath := pathParam(r, "token"); fromPath != "" {
+        req.Token = fromPath
+        if req.ConfirmPassword != req.Password {
+            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "The passwords do not match")
+            return
+        }
+    }
+    if err := model.ValidatePassword(req.Password); err != nil {
         writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
@@ -3719,7 +3808,7 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
-    hash, err := model.HashPassword(req.NewPassword)
+    hash, err := model.HashPassword(req.Password)
     if err != nil {
         writeInternal(w)
         return
@@ -3740,10 +3829,24 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
     writeOK(w, http.StatusOK, nil)
 }
 
-// UserEmailVerify handles GET /server/auth/verify/{code} and its /api/{api_version}/server/auth/verify/{code} mirror.
+type verifyRequest struct {
+    Token string `json:"token"`
+}
+
+// UserEmailVerify handles POST /server/auth/verify/{token} (web) and
+// POST /api/{api_version}/server/auth/verify with `{"token": "…"}`. A GET of the web route only
+// renders the confirmation page, so a link scanner never consumes the token.
 func (h *Handler) UserEmailVerify(w http.ResponseWriter, r *http.Request) {
     defer responseFloor(time.Now())
-    id, userID, _, expiresAt, used, err := h.DB.GetEmailVerification(r.Context(), model.HashToken(pathParam(r, "code")))
+    token := pathParam(r, "token")
+    if token == "" {
+        var req verifyRequest
+        if !decodeJSON(w, r, &req) {
+            return
+        }
+        token = req.Token
+    }
+    id, userID, _, expiresAt, used, err := h.DB.GetEmailVerification(r.Context(), model.HashToken(token))
     if err != nil || used {
         writeErr(w, http.StatusBadRequest, "INVALID_VERIFICATION_TOKEN",
             "This verification link is no longer valid")
@@ -3762,7 +3865,7 @@ func (h *Handler) UserEmailVerify(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{"message": "Email address verified"})
+    writeOK(w, http.StatusOK, map[string]any{"verified": true})
 }
 ```
 
@@ -4775,14 +4878,18 @@ to `/server/{admin_path}` and users to `/users`.
   <div class="auth-card">
     <h1 class="auth-title">Set new password</h1>
     {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
-    <form method="POST" action="/server/auth/password/reset">
+    <form method="POST" action="/server/auth/password/reset/{{.Token}}">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <input type="hidden" name="token" value="{{.Token}}">
       <div class="field">
-        <label for="new_password">New password</label>
-        <input id="new_password" type="password" name="new_password"
+        <label for="password">New password</label>
+        <input id="password" type="password" name="password"
                minlength="8" autocomplete="new-password" required autofocus>
         <span class="field-hint">At least 8 characters</span>
+      </div>
+      <div class="field">
+        <label for="confirm_password">Confirm new password</label>
+        <input id="confirm_password" type="password" name="confirm_password"
+               minlength="8" autocomplete="new-password" required>
       </div>
       <button type="submit" class="btn btn-primary btn-full">Set password</button>
     </form>
@@ -4791,9 +4898,26 @@ to `/server/{admin_path}` and users to `/users`.
 {{end}}
 ```
 
+### Email verification — `{TEMPLATE_DIR}/auth/verify_email.html`
+
+```html
+{{template "layout" .}}
+{{define "content"}}
+<div class="auth-container">
+  <div class="auth-card">
+    <h1 class="auth-title">Confirm your email address</h1>
+    <form method="POST" action="/server/auth/verify/{{.Token}}">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn btn-primary btn-full">Verify email</button>
+    </form>
+  </div>
+</div>
+{{end}}
+```
+
 ### Invite / activation accept — `{TEMPLATE_DIR}/auth/invite_accept.html`
 
-Rendered for both the admin-invite and direct-create private-mode flows (Step 4/8) — the token identifies which; the form is identical either way. If the token is invalid/expired/used, render the generic invalid state instead of this form (never distinguish the reason).
+Rendered for both the admin-invite and direct-create private-mode flows (Step 4/8); `.Action` is the page's own path (`/server/auth/invite/user/{token}` or `/server/auth/activate/{token}`). The pure-invite page also asks for the email address. If the token is invalid/expired/used, render the generic invalid state instead of this form (never distinguish the reason).
 
 ```html
 {{template "layout" .}}
@@ -4804,7 +4928,7 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
     <h1 class="auth-title">Welcome, {{.Username}}</h1>
     <p>Set a password to activate your account.</p>
     {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
-    <form method="POST" action="/server/auth/invite/user/{{.Token}}">
+    <form method="POST" action="{{.Action}}">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <div class="field">
         <label for="password">Password</label>
@@ -4812,6 +4936,12 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
                autocomplete="new-password" required autofocus>
         <span class="field-hint">At least 8 characters</span>
       </div>
+      {{if .AskEmail}}
+      <div class="field">
+        <label for="email">Email address</label>
+        <input id="email" type="email" name="email" autocomplete="email" required>
+      </div>
+      {{end}}
       <button type="submit" class="btn btn-primary btn-full">Activate account</button>
     </form>
     {{else}}
@@ -5011,9 +5141,11 @@ Register HTML-serving routes alongside the API routes. Each HTML route renders t
 | GET | `/server/{admin_path}` | redirects to `/server/auth/login` when there is no admin session | none |
 | GET | `/server/auth/register` | `auth/register.html` (404 when `user.registration.mode == "private"`) | none |
 | GET | `/server/auth/password/forgot` | `auth/password_reset_request.html` | none |
-| GET | `/server/auth/password/reset` | `auth/password_reset_confirm.html` (reads the emailed `?token=`) | none |
-| GET | `/server/auth/verify/{code}` | verifies the email, then redirects to `/users` | none |
-| GET | `/server/auth/invite/user/{code}` | `auth/invite_accept.html` | none |
+| GET | `/server/auth/password/reset/{token}` | `auth/password_reset_confirm.html` (does not consume the token) | none |
+| GET | `/server/auth/2fa` | `auth/two_factor.html` | partial session |
+| GET | `/server/auth/verify/{token}` | `auth/verify_email.html` (does not consume the token) | none |
+| GET | `/server/auth/invite/user/{token}` | `auth/invite_accept.html` | none |
+| GET | `/server/auth/activate/{token}` | `auth/invite_accept.html` | none |
 | GET | `/users` | `auth/profile.html` | RequireUser |
 | GET | `/orgs/new` | `auth/org_new.html` | RequireUser |
 | GET | `/domains/add` | `auth/domain_add.html` | RequireUser |
@@ -5028,7 +5160,7 @@ Find the router file. Add these route groups in middleware order:
 Allowlist → Blocklist → RateLimit → GeoIP → CSRF → Auth → Handler
 ```
 
-Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{code},password/forgot,password/reset,invite/user/{code}}` and their `/api/{api_version}/server/auth/*` mirrors. `Login` and `Logout` are mounted ONCE each and serve admins and users. Mount `RequireToken(db, "{project_name}")` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `RequireAdmin` finds no session.
+Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{token},password/forgot,password/reset/{token},invite/user/{token},activate/{token},2fa,recovery/use}` and their `/api/{api_version}/server/auth/*` mirrors. `Login` and `Logout` are mounted ONCE each and serve admins and users. Mount `RequireToken(db, "{project_name}")` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `RequireAdmin` finds no session.
 
 Admin routes use the admin session middleware. User routes use the user session or token middleware. Public auth routes (login, register, reset) have no auth middleware but have rate limiting. `middleware.CSRFDouble` wraps every route in Step 9's frontend group and every non-token-authenticated route in Step 8's API group (i.e. everything reachable from a browser form) — it must sit outside `RequireAdmin`/`RequireUser` so the token check still runs, but does not need to wrap `RequireToken`-protected API routes (it also lets a `/api/` request with a Bearer token and no session cookie through, for the admin API), since Bearer-token clients are not vulnerable to cross-site form submission.
 
@@ -5426,6 +5558,21 @@ func TestAdminProfileTokenCreateThenRegenerate(t *testing.T) {
     }
     if len(store.tokens) != 1 || store.tokens[0].TokenHash == first {
         t.Fatal("regenerate must replace the value of the one profile token")
+    }
+}
+
+// TestPasswordResetWebForm pins the path token, the form body and the confirmation field.
+func TestPasswordResetWebForm(t *testing.T) {
+    h := newTestHandler(&stubStore{})
+    mux := http.NewServeMux()
+    mux.HandleFunc("POST /server/auth/password/reset/{token}", h.UserPasswordResetConfirm)
+    r := httptest.NewRequest(http.MethodPost, "/server/auth/password/reset/abc",
+        strings.NewReader("password=correct-horse-battery&confirm_password=different"))
+    r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+    w := httptest.NewRecorder()
+    mux.ServeHTTP(w, r)
+    if w.Code != http.StatusBadRequest || decodeEnvelope(t, w)["error"] != "VALIDATION_FAILED" {
+        t.Fatalf("status = %d (%q)", w.Code, w.Body.String())
     }
 }
 
