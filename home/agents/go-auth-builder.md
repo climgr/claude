@@ -317,7 +317,10 @@ CREATE TABLE IF NOT EXISTS server_roles (
     updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 -- built-in regular-user roles; none of them grants Server Admin access
-INSERT OR IGNORE INTO server_roles (id, name, builtin) VALUES (1,'admin',1), (2,'moderator',1), (3,'user',1);
+INSERT OR IGNORE INTO server_roles (id, name, permissions_json, builtin) VALUES
+    (1,'admin','["read","write","delete","moderate"]',1),
+    (2,'moderator','["read","write","moderate"]',1),
+    (3,'user','["read"]',1);
 
 CREATE TABLE IF NOT EXISTS users (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -400,6 +403,22 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     time_format   TEXT NOT NULL DEFAULT 'auto',
     reduce_motion INTEGER NOT NULL DEFAULT 0,
     updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+
+CREATE TABLE IF NOT EXISTS login_events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    at      INTEGER NOT NULL,
+    success INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, at);
+
+-- one row per user and UTC day, counted from that user's API tokens
+CREATE TABLE IF NOT EXISTS api_usage (
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day      TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
 );
 
 CREATE TABLE IF NOT EXISTS user_invites (
@@ -1372,6 +1391,31 @@ import (
     "strings"
 )
 
+// Role maps `server_roles`; the store (un)marshals permissions_json.
+type Role struct {
+    ID          int64    `db:"id" json:"id"`
+    Name        string   `db:"name" json:"name"`
+    Permissions []string `db:"-" json:"permissions"`
+    Builtin     bool     `db:"builtin" json:"builtin"`
+    CreatedAt   int64    `db:"created_at" json:"created_at"`
+    UpdatedAt   int64    `db:"updated_at" json:"updated_at"`
+}
+
+// Permissions is the canonical regular-user permission catalogue.
+var Permissions = []string{"read", "write", "delete", "moderate"}
+
+// LoginEvent maps `login_events`.
+type LoginEvent struct {
+    At      int64 `db:"at"`
+    Success bool  `db:"success"`
+}
+
+// UsageDay maps `api_usage`.
+type UsageDay struct {
+    Day      string `db:"day" json:"day"`
+    Requests int64  `db:"requests" json:"requests"`
+}
+
 // Appearance maps the appearance columns of `user_preferences`.
 type Appearance struct {
     Theme        string `db:"theme" json:"theme"`
@@ -1869,7 +1913,7 @@ type AuthDB interface {
     TouchUserSession(ctx context.Context, id string) error
     // GetToken looks a token up by SHA-256 hash; scope is "global", "read-write" or "read".
     GetToken(ctx context.Context, hash string) (ownerType string, ownerID int64, tokenID int64, scope string, expiresAt *int64, err error)
-    // TouchToken sets last_used_at to now.
+    // TouchToken sets last_used_at to now and counts the request in api_usage for a user token.
     TouchToken(ctx context.Context, id int64) error
 }
 ```
@@ -2266,6 +2310,12 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
     return true
 }
 
+// formLists repeat in a form (checkbox groups); formIntegers are decimal text.
+var (
+    formLists    = map[string]bool{"permissions": true}
+    formIntegers = map[string]bool{"replacement_role_id": true}
+)
+
 // formBooleans are the fields a form sends as a checkbox or hidden flag.
 var formBooleans = map[string]bool{
     "acknowledged": true, "show_email": true, "show_orgs": true, "org_visibility": true,
@@ -2289,7 +2339,14 @@ func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
             fields[key] = last != "" && last != "false" && last != "0"
             continue
         }
-        fields[key] = values[0]
+        switch {
+        case formLists[key]:
+            fields[key] = values
+        case formIntegers[key]:
+            fields[key] = json.Number(values[0])
+        default:
+            fields[key] = values[0]
+        }
     }
     raw, err := json.Marshal(fields)
     if err == nil {
@@ -2622,6 +2679,21 @@ type Store interface {
     RoleExists(ctx context.Context, name string) (bool, error)
     // SetUserRole sets users.role_id to the named role.
     SetUserRole(ctx context.Context, userID int64, role string) error
+    ListRoles(ctx context.Context) ([]model.Role, error)
+    // GetRole returns ErrNotFound for an unknown id.
+    GetRole(ctx context.Context, id int64) (*model.Role, error)
+    // CreateRole and UpdateRole return ErrConflict for a taken name.
+    CreateRole(ctx context.Context, role *model.Role) (int64, error)
+    UpdateRole(ctx context.Context, role *model.Role) error
+    // DeleteRole moves the role's users to replacementID and removes it, in one transaction.
+    DeleteRole(ctx context.Context, id, replacementID int64) error
+    // UserPermissions returns the permissions of the user's role.
+    UserPermissions(ctx context.Context, userID int64) ([]string, error)
+    ListUserSessions(ctx context.Context, userID int64) ([]model.UserSession, error)
+    RecordUserLogin(ctx context.Context, userID, at int64, success bool) error
+    // ListLoginEvents and ListAPIUsage return the newest rows first, at most limit.
+    ListLoginEvents(ctx context.Context, userID int64, limit int) ([]model.LoginEvent, error)
+    ListAPIUsage(ctx context.Context, userID int64, limit int) ([]model.UsageDay, error)
     UpdateUserProfile(ctx context.Context, userID int64, displayName, bio, avatarURL string, at int64) error
     UpdateUserPassword(ctx context.Context, userID int64, hash string, at int64) error
     UpdateUserLogin(ctx context.Context, userID, at int64, ip string) error
@@ -2826,6 +2898,12 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     case user != nil && user.PasswordHash != "" && userOK:
         h.loginUser(w, r, user)
     default:
+        if user != nil {
+            if err := h.DB.RecordUserLogin(r.Context(), user.ID, time.Now().Unix(), false); err != nil {
+                writeInternal(w)
+                return
+            }
+        }
         middleware.RecordAuthFailure(clientIP(r), "")
         writeInvalidCredentials(w)
     }
@@ -2916,6 +2994,10 @@ func (h *Handler) finishUserLogin(w http.ResponseWriter, r *http.Request, user *
         return
     }
     if err := h.DB.UpdateUserLogin(r.Context(), user.ID, time.Now().Unix(), clientIP(r)); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.RecordUserLogin(r.Context(), user.ID, time.Now().Unix(), true); err != nil {
         writeInternal(w)
         return
     }
@@ -4961,13 +5043,14 @@ All routes under `middleware.RequireAdmin`; `{a}` = `/server/{admin_path}` with 
 | `GET {a}/users/invites` · `GET|DELETE {a}/users/invites/{id}` | `UserInviteList` · `UserInviteGet` · `UserInviteRevoke` |
 
 `UserRole` assigns an existing `server_roles` name; `UserList` filters on `status` and `role`.
-Creating, editing and deleting custom roles is not built. The daily
+Custom roles are managed by `role_handler.go` (below). The daily
 `user_cleanup` task purges accounts whose `purge_after` has passed.
 
 ```go
 package handler
 
 import (
+    "context"
     "net/http"
     "strconv"
     "strings"
@@ -5346,8 +5429,44 @@ func (h *Handler) UserDetail(w http.ResponseWriter, r *http.Request) {
     if user, ok := h.targetUser(w, r); ok {
         detail := moderatedUser(user)
         detail["display_name"], detail["avatar_url"], detail["bio"] = user.DisplayName, user.AvatarURL, user.Bio
+        if err := h.addActivity(r.Context(), user.ID, detail); err != nil {
+            writeInternal(w)
+            return
+        }
         writeOK(w, http.StatusOK, detail)
     }
+}
+
+// activityLimit bounds the login history and usage days an admin sees.
+const activityLimit = 50
+
+// addActivity adds sessions, login history and API usage: times, outcomes and counts, never an
+// address or a user agent.
+func (h *Handler) addActivity(ctx context.Context, userID int64, detail map[string]any) error {
+    sessions, err := h.DB.ListUserSessions(ctx, userID)
+    if err != nil {
+        return err
+    }
+    events, err := h.DB.ListLoginEvents(ctx, userID, activityLimit)
+    if err != nil {
+        return err
+    }
+    usage, err := h.DB.ListAPIUsage(ctx, userID, activityLimit)
+    if err != nil {
+        return err
+    }
+    seen, history := []map[string]any{}, []map[string]any{}
+    for _, s := range sessions {
+        seen = append(seen, map[string]any{"created_at": rfc3339(s.CreatedAt), "last_seen_at": rfc3339(s.LastSeen)})
+    }
+    for _, e := range events {
+        history = append(history, map[string]any{"at": rfc3339(e.At), "success": e.Success})
+    }
+    if usage == nil {
+        usage = []model.UsageDay{}
+    }
+    detail["sessions"], detail["login_history"], detail["api_usage"] = seen, history, usage
+    return nil
 }
 
 type userDeleteRequest struct {
@@ -5496,6 +5615,219 @@ func (h *Handler) UserInviteRevoke(w http.ResponseWriter, r *http.Request) {
         return
     }
     writeOK(w, http.StatusOK, nil)
+}
+```
+
+### Roles (`src/handler/role_handler.go`)
+
+| Route (`/api/{api_version}/server/{admin_path}/roles`; web `/server/{admin_path}/users/roles`) | Handler |
+|---|---|
+| `GET` · `POST` | `RoleList` · `RoleCreate` |
+| `GET` · `PATCH` · `DELETE .../{id}` (web: `GET` · `POST` · `POST .../{id}/delete`) | `RoleGet` · `RoleUpdate` · `RoleDelete` |
+
+All require an admin. Built-in roles are immutable (`403`). A web delete also sends `confirm`,
+the role name typed. Wrap each project resource route that regular users reach in
+`RequirePermission` (inside `RequireUser` or the token middleware); the account's own `/users/*`
+and the `/orgs/{slug}/*` routes are not wrapped.
+
+```go
+package handler
+
+import (
+    "errors"
+    "net/http"
+    "regexp"
+    "slices"
+    "strconv"
+    "strings"
+    "time"
+
+    "{MODULE}/src/model"
+)
+
+var roleName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,31}$`)
+
+type roleRequest struct {
+    Name        *string  `json:"name"`
+    Permissions []string `json:"permissions"`
+}
+
+// RoleList handles GET .../roles.
+func (h *Handler) RoleList(w http.ResponseWriter, r *http.Request) {
+    roles, err := h.DB.ListRoles(r.Context())
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeList(w, r, roles)
+}
+
+func (h *Handler) targetRole(w http.ResponseWriter, r *http.Request) (*model.Role, bool) {
+    id, err := strconv.ParseInt(pathParam(r, "id"), 10, 64)
+    if err == nil {
+        var role *model.Role
+        role, err = h.DB.GetRole(r.Context(), id)
+        if err == nil {
+            return role, true
+        }
+        if !errors.Is(err, ErrNotFound) {
+            writeInternal(w)
+            return nil, false
+        }
+    }
+    writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+    return nil, false
+}
+
+// RoleGet handles GET .../roles/{id}.
+func (h *Handler) RoleGet(w http.ResponseWriter, r *http.Request) {
+    if role, ok := h.targetRole(w, r); ok {
+        writeOK(w, http.StatusOK, role)
+    }
+}
+
+// apply validates the request and copies it onto role.
+func (req roleRequest) apply(w http.ResponseWriter, role *model.Role) bool {
+    if req.Name != nil {
+        role.Name = strings.ToLower(strings.TrimSpace(*req.Name))
+    }
+    if !roleName.MatchString(role.Name) {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "A role name is 2 to 32 of a-z, 0-9, _ and -")
+        return false
+    }
+    if req.Permissions != nil {
+        for _, p := range req.Permissions {
+            if !slices.Contains(model.Permissions, p) {
+                writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Unknown permission")
+                return false
+            }
+        }
+        role.Permissions = req.Permissions
+    }
+    return true
+}
+
+func writeRoleError(w http.ResponseWriter, err error) {
+    if errors.Is(err, ErrConflict) {
+        writeErr(w, http.StatusConflict, "CONFLICT", "That role name already exists")
+        return
+    }
+    writeInternal(w)
+}
+
+// RoleCreate handles POST .../roles.
+func (h *Handler) RoleCreate(w http.ResponseWriter, r *http.Request) {
+    var req roleRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    now := time.Now().Unix()
+    role := &model.Role{Permissions: []string{}, CreatedAt: now, UpdatedAt: now}
+    if !req.apply(w, role) {
+        return
+    }
+    id, err := h.DB.CreateRole(r.Context(), role)
+    if err != nil {
+        writeRoleError(w, err)
+        return
+    }
+    role.ID = id
+    writeOK(w, http.StatusCreated, role)
+}
+
+// customRole is targetRole for a change: a built-in role answers 403.
+func (h *Handler) customRole(w http.ResponseWriter, r *http.Request) (*model.Role, bool) {
+    role, ok := h.targetRole(w, r)
+    if ok && role.Builtin {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Built-in roles cannot be changed")
+        return nil, false
+    }
+    return role, ok
+}
+
+// RoleUpdate handles PATCH .../roles/{id}.
+func (h *Handler) RoleUpdate(w http.ResponseWriter, r *http.Request) {
+    role, ok := h.customRole(w, r)
+    if !ok {
+        return
+    }
+    var req roleRequest
+    if !decodeJSON(w, r, &req) || !req.apply(w, role) {
+        return
+    }
+    role.UpdatedAt = time.Now().Unix()
+    if err := h.DB.UpdateRole(r.Context(), role); err != nil {
+        writeRoleError(w, err)
+        return
+    }
+    writeOK(w, http.StatusOK, role)
+}
+
+type roleDeleteRequest struct {
+    ReplacementRoleID int64  `json:"replacement_role_id"`
+    Confirm           string `json:"confirm"`
+}
+
+// RoleDelete handles DELETE .../roles/{id}.
+func (h *Handler) RoleDelete(w http.ResponseWriter, r *http.Request) {
+    role, ok := h.customRole(w, r)
+    if !ok {
+        return
+    }
+    var req roleDeleteRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if !isAPIRequest(r) && req.Confirm != role.Name {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Type the role name to confirm")
+        return
+    }
+    _, err := h.DB.GetRole(r.Context(), req.ReplacementRoleID)
+    if err != nil && !errors.Is(err, ErrNotFound) {
+        writeInternal(w)
+        return
+    }
+    if err != nil || req.ReplacementRoleID == role.ID {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Choose another existing role")
+        return
+    }
+    if err := h.DB.DeleteRole(r.Context(), role.ID, req.ReplacementRoleID); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
+}
+
+// methodPermission is the default mapping of a protected resource route.
+func methodPermission(method string) string {
+    switch method {
+    case http.MethodGet, http.MethodHead:
+        return "read"
+    case http.MethodDelete:
+        return "delete"
+    }
+    return "write"
+}
+
+// RequirePermission answers 403 when the signed-in user's role lacks the permission; "" takes
+// it from the method. Cross-account moderation also wraps the route with "moderate".
+func (h *Handler) RequirePermission(permission string, next http.HandlerFunc) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        granted, err := h.DB.UserPermissions(r.Context(), userIDFrom(r))
+        if err != nil {
+            writeInternal(w)
+            return
+        }
+        needed := permission
+        if needed == "" {
+            needed = methodPermission(r.Method)
+        }
+        if !slices.Contains(granted, needed) {
+            writeErr(w, http.StatusForbidden, "FORBIDDEN", "Your role does not allow that")
+            return
+        }
+        next(w, r)
+    }
 }
 ```
 
@@ -7854,6 +8186,8 @@ func (s *stubStore) GetUserByEmail(ctx context.Context, email string) (*model.Us
     return s.userByEmail(ctx, email)
 }
 
+func (s *stubStore) RecordUserLogin(context.Context, int64, int64, bool) error { return nil }
+
 func (s *stubStore) RoleExists(_ context.Context, name string) (bool, error) {
     return name == "admin" || name == "moderator" || name == "user", nil
 }
@@ -8776,6 +9110,33 @@ func (s *roleStore) GetUserByID(context.Context, int64) (*model.User, error) {
 func (s *roleStore) SetUserRole(_ context.Context, _ int64, role string) error {
     s.role = role
     return nil
+}
+
+func (s *roleStore) GetRole(_ context.Context, id int64) (*model.Role, error) {
+    return &model.Role{ID: id, Name: "editor", Builtin: id <= 3}, nil
+}
+
+func (s *roleStore) UserPermissions(context.Context, int64) ([]string, error) {
+    return []string{"read"}, nil
+}
+
+func TestBuiltinRoleIsImmutableAndPermissionFollowsMethod(t *testing.T) {
+    h := &Handler{DB: &roleStore{}}
+    r := httptest.NewRequest(http.MethodDelete, "/api/v1/server/administration/roles/1", nil)
+    r.SetPathValue("id", "1")
+    w := httptest.NewRecorder()
+    h.RoleDelete(w, r)
+    if w.Code != http.StatusForbidden {
+        t.Fatalf("built-in delete: status = %d", w.Code)
+    }
+    guarded := h.RequirePermission("", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+    for method, want := range map[string]int{http.MethodGet: http.StatusOK, http.MethodPost: http.StatusForbidden} {
+        w := httptest.NewRecorder()
+        guarded(w, httptest.NewRequest(method, "/items", nil))
+        if w.Code != want {
+            t.Fatalf("%s: status = %d, want %d", method, w.Code, want)
+        }
+    }
 }
 
 func TestUserRoleAssignsOnlyKnownRoles(t *testing.T) {

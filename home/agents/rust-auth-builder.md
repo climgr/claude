@@ -324,7 +324,10 @@ CREATE TABLE IF NOT EXISTS server_roles (
     updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 -- built-in regular-user roles; none of them grants Server Admin access
-INSERT OR IGNORE INTO server_roles (id, name, builtin) VALUES (1,'admin',1), (2,'moderator',1), (3,'user',1);
+INSERT OR IGNORE INTO server_roles (id, name, permissions_json, builtin) VALUES
+    (1,'admin','["read","write","delete","moderate"]',1),
+    (2,'moderator','["read","write","moderate"]',1),
+    (3,'user','["read"]',1);
 
 CREATE TABLE IF NOT EXISTS users (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -407,6 +410,22 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     time_format   TEXT NOT NULL DEFAULT 'auto',
     reduce_motion INTEGER NOT NULL DEFAULT 0,
     updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+
+CREATE TABLE IF NOT EXISTS login_events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    at      INTEGER NOT NULL,
+    success INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, at);
+
+-- one row per user and UTC day, counted from that user's API tokens
+CREATE TABLE IF NOT EXISTS api_usage (
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day      TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
 );
 
 CREATE TABLE IF NOT EXISTS user_invites (
@@ -1215,6 +1234,34 @@ pub enum ValidationError {
     // Reserved names are reported to the client exactly like taken names.
     #[error("name is reserved")]
     Reserved,
+}
+
+// Maps `server_roles`; the store (de)serializes permissions_json.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Role {
+    pub id: i64,
+    pub name: String,
+    pub permissions: Vec<String>,
+    pub builtin: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+// The canonical regular-user permission catalogue.
+pub const PERMISSIONS: [&str; 4] = ["read", "write", "delete", "moderate"];
+
+// Maps `login_events`.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct LoginEvent {
+    pub at: i64,
+    pub success: bool,
+}
+
+// Maps `api_usage`.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct UsageDay {
+    pub day: String,
+    pub requests: i64,
 }
 
 // The appearance columns of `user_preferences`.
@@ -2077,7 +2124,7 @@ pub trait AuthDb: Send + Sync {
     async fn touch_user_session(&self, id: &str) -> sqlx::Result<()>;
     // get_token looks a token up by SHA-256 hash.
     async fn get_token(&self, hash: &str) -> sqlx::Result<Option<crate::models::token::Token>>;
-    // touch_token sets last_used_at to now.
+    // touch_token sets last_used_at to now and counts the request in api_usage for a user token.
     async fn touch_token(&self, id: i64) -> sqlx::Result<()>;
 }
 ```
@@ -2446,7 +2493,17 @@ const FORM_BOOLEANS: [&str; 6] =
 fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
     let mut fields = serde_json::Map::new();
     for (key, value) in url::form_urlencoded::parse(body) {
-        let value = if FORM_BOOLEANS.contains(&key.as_ref()) {
+        // A checkbox group repeats its key.
+        if key == "permissions" {
+            let list = fields.entry("permissions").or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            if let serde_json::Value::Array(list) = list {
+                list.push(serde_json::Value::String(value.into_owned()));
+            }
+            continue;
+        }
+        let value = if key == "replacement_role_id" {
+            serde_json::Value::from(value.parse::<i64>().unwrap_or_default())
+        } else if FORM_BOOLEANS.contains(&key.as_ref()) {
             serde_json::Value::Bool(!matches!(value.as_ref(), "" | "0" | "false"))
         } else {
             serde_json::Value::String(value.into_owned())
@@ -2689,6 +2746,7 @@ pub async fn login(
         &body.password,
     );
 
+    let user_id = user.as_ref().map(|u| u.id);
     if let Some(admin) = admin {
         if admin_ok && admin.enabled && !admin.password_hash.is_empty() {
             if let Some(res) = require_second_factor(&state, api, USER_TYPE_ADMIN, admin.id).await {
@@ -2704,6 +2762,11 @@ pub async fn login(
                 return res;
             }
             return finish_user_login(&state, &headers, peer, api, user, safe_redirect(query.get("redirect"), "/users"), None).await;
+        }
+    }
+    if let Some(id) = user_id {
+        if state.db.record_user_login(id, chrono::Utc::now().timestamp(), false).await.is_err() {
+            return server_error();
         }
     }
     // A failed password login counts against the same per-IP budget.
@@ -2788,6 +2851,9 @@ pub(crate) async fn finish_user_login(
     redirect: String,
     remaining: Option<i64>,
 ) -> Response {
+    if state.db.record_user_login(user.id, chrono::Utc::now().timestamp(), true).await.is_err() {
+        return server_error();
+    }
     if api {
         let Some(token) = issue_login_token(state, "user", TOKEN_PREFIX_USER, user.id).await else {
             return server_error();
@@ -4954,7 +5020,7 @@ All routes under `require_admin`; `{a}` = `/server/{admin_path}` with its `/api/
 | `GET {a}/users/invites` · `GET\|DELETE {a}/users/invites/{id}` | `user_invite_list` · `user_invite_get` · `user_invite_revoke` |
 
 `user_role` assigns an existing `server_roles` name; `user_list` filters on `status` and `role`.
-Creating, editing and deleting custom roles is not built. The daily
+Custom roles are managed by `roles.rs` (below). The daily
 `user_cleanup` task purges accounts whose `purge_after` has passed.
 
 ```rust
@@ -5356,10 +5422,30 @@ pub async fn user_detail(State(state): State<Arc<AppState>>, Path(id): Path<i64>
             detail["display_name"] = json!(user.display_name);
             detail["avatar_url"] = json!(user.avatar_url);
             detail["bio"] = json!(user.bio);
-            ok(detail)
+            match add_activity(&state, user.id, &mut detail).await {
+                Ok(()) => ok(detail),
+                Err(_) => server_error(),
+            }
         }
         Err(res) => res,
     }
+}
+
+// How many login events and usage days an admin sees.
+const ACTIVITY_LIMIT: i64 = 50;
+
+// Sessions, login history and API usage: times, outcomes and counts, never an address or a user agent.
+async fn add_activity(state: &AppState, user_id: i64, detail: &mut Value) -> sqlx::Result<()> {
+    let sessions = state.db.list_user_sessions(user_id).await?;
+    let events = state.db.list_login_events(user_id, ACTIVITY_LIMIT).await?;
+    let usage = state.db.list_api_usage(user_id, ACTIVITY_LIMIT).await?;
+    detail["sessions"] = sessions
+        .iter()
+        .map(|s| json!({ "created_at": rfc3339(s.created_at), "last_seen_at": rfc3339(s.last_seen) }))
+        .collect();
+    detail["login_history"] = events.iter().map(|e| json!({ "at": rfc3339(e.at), "success": e.success })).collect();
+    detail["api_usage"] = json!(usage);
+    Ok(())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -5501,6 +5587,224 @@ pub async fn user_invite_revoke(State(state): State<Arc<AppState>>, Path(id): Pa
         },
         Ok(None) => not_found(),
         Err(_) => server_error(),
+    }
+}
+```
+
+### Roles (`src/handlers/roles.rs`)
+
+| Route (`/api/{api_version}/server/{admin_path}/roles`; web `/server/{admin_path}/users/roles`) | Handler |
+|---|---|
+| `GET` · `POST` | `role_list` · `role_create` |
+| `GET` · `PATCH` · `DELETE .../{id}` (web: `GET` · `POST` · `POST .../{id}/delete`) | `role_get` · `role_update` · `role_delete` |
+
+All require an admin. Built-in roles are immutable (`403`). A web delete also sends `confirm`,
+the role name typed. Layer project resource routes that regular users reach with
+`require_permission` (inside `require_user` or `require_token`):
+`.route_layer(middleware::from_fn_with_state((state.clone(), ""), require_permission))`. The
+account's own `/users/*` and the `/orgs/{slug}/*` routes are not layered.
+
+```rust
+use axum::{
+    extract::{OriginalUri, Path, Request, State},
+    http::{Method, StatusCode},
+    middleware::Next,
+    response::Response,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+
+use crate::handlers::admin_auth::is_api_request;
+use crate::handlers::response::{created, err, ok, ok_empty, server_error, Input, Page};
+use crate::middlewares::auth::UserId;
+use crate::models::user::{Role, PERMISSIONS};
+use crate::state::AppState;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RoleRequest {
+    pub name: Option<String>,
+    pub permissions: Option<Vec<String>>,
+}
+
+fn not_found() -> Response {
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
+}
+
+fn invalid(message: &str) -> Response {
+    err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", message)
+}
+
+fn taken() -> Response {
+    err(StatusCode::CONFLICT, "CONFLICT", "That role name already exists")
+}
+
+fn valid_name(name: &str) -> bool {
+    let first = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    first
+        && (2..=32).contains(&name.len())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+// Validates the request and copies it onto the role; the message of the first problem.
+fn apply(body: RoleRequest, role: &mut Role) -> Result<(), &'static str> {
+    if let Some(name) = body.name {
+        role.name = name.trim().to_lowercase();
+    }
+    if !valid_name(&role.name) {
+        return Err("A role name is 2 to 32 of a-z, 0-9, _ and -");
+    }
+    if let Some(permissions) = body.permissions {
+        if !permissions.iter().all(|p| PERMISSIONS.contains(&p.as_str())) {
+            return Err("Unknown permission");
+        }
+        role.permissions = permissions;
+    }
+    Ok(())
+}
+
+async fn target_role(state: &AppState, id: i64) -> Result<Role, Response> {
+    state.db.get_role(id).await.map_err(|_| server_error())?.ok_or_else(not_found)
+}
+
+// target_role for a change: a built-in role answers 403.
+async fn custom_role(state: &AppState, id: i64) -> Result<Role, Response> {
+    let role = target_role(state, id).await?;
+    if role.builtin {
+        return Err(err(StatusCode::FORBIDDEN, "FORBIDDEN", "Built-in roles cannot be changed"));
+    }
+    Ok(role)
+}
+
+// GET .../roles
+pub async fn role_list(State(state): State<Arc<AppState>>, page: Page) -> Response {
+    match state.db.list_roles().await {
+        Ok(roles) => page.respond(&roles),
+        Err(_) => server_error(),
+    }
+}
+
+// GET .../roles/{id}
+pub async fn role_get(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
+    match target_role(&state, id).await {
+        Ok(role) => ok(json!(role)),
+        Err(res) => res,
+    }
+}
+
+// POST .../roles
+pub async fn role_create(State(state): State<Arc<AppState>>, Input(body): Input<RoleRequest>) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    let mut role = Role { id: 0, name: String::new(), permissions: Vec::new(), builtin: false, created_at: now, updated_at: now };
+    if let Err(message) = apply(body, &mut role) {
+        return invalid(message);
+    }
+    match state.db.create_role(&role).await {
+        Ok(Some(id)) => {
+            role.id = id;
+            created(json!(role))
+        }
+        Ok(None) => taken(),
+        Err(_) => server_error(),
+    }
+}
+
+// PATCH .../roles/{id}
+pub async fn role_update(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Input(body): Input<RoleRequest>,
+) -> Response {
+    let mut role = match custom_role(&state, id).await {
+        Ok(role) => role,
+        Err(res) => return res,
+    };
+    if let Err(message) = apply(body, &mut role) {
+        return invalid(message);
+    }
+    role.updated_at = chrono::Utc::now().timestamp();
+    match state.db.update_role(&role).await {
+        Ok(true) => ok(json!(role)),
+        Ok(false) => taken(),
+        Err(_) => server_error(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RoleDeleteRequest {
+    pub replacement_role_id: i64,
+    pub confirm: String,
+}
+
+// DELETE .../roles/{id}
+pub async fn role_delete(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    OriginalUri(uri): OriginalUri,
+    Input(body): Input<RoleDeleteRequest>,
+) -> Response {
+    let role = match custom_role(&state, id).await {
+        Ok(role) => role,
+        Err(res) => return res,
+    };
+    if !is_api_request(uri.path()) && body.confirm != role.name {
+        return invalid("Type the role name to confirm");
+    }
+    match state.db.get_role(body.replacement_role_id).await {
+        Ok(Some(replacement)) if replacement.id != role.id => {}
+        Ok(_) => return invalid("Choose another existing role"),
+        Err(_) => return server_error(),
+    }
+    match state.db.delete_role(role.id, body.replacement_role_id).await {
+        Ok(()) => ok_empty(),
+        Err(_) => server_error(),
+    }
+}
+
+// The default mapping of a protected resource route.
+fn method_permission(method: &Method) -> &'static str {
+    match *method {
+        Method::GET | Method::HEAD => "read",
+        Method::DELETE => "delete",
+        _ => "write",
+    }
+}
+
+// 403 when the signed-in user's role lacks the permission; "" takes it from the method.
+// Cross-account moderation also layers the route with "moderate".
+pub async fn require_permission(
+    State((state, permission)): State<(Arc<AppState>, &'static str)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(user_id) = request.extensions().get::<UserId>().map(|u| u.0) else {
+        return err(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Authentication required");
+    };
+    let Ok(granted) = state.db.user_permissions(user_id).await else {
+        return server_error();
+    };
+    let needed = if permission.is_empty() { method_permission(request.method()) } else { permission };
+    if !granted.iter().any(|p| p == needed) {
+        return err(StatusCode::FORBIDDEN, "FORBIDDEN", "Your role does not allow that");
+    }
+    next.run(request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_input_is_checked_and_methods_map_to_permissions() {
+        let mut role = Role { id: 4, name: "editor".into(), permissions: vec![], builtin: false, created_at: 0, updated_at: 0 };
+        let bad = RoleRequest { permissions: Some(vec!["root".into()]), ..Default::default() };
+        assert_eq!(apply(bad, &mut role), Err("Unknown permission"));
+        let ok = RoleRequest { name: Some(" Writer ".into()), permissions: Some(vec!["write".into()]) };
+        assert!(apply(ok, &mut role).is_ok());
+        assert_eq!(role.name, "writer");
+        assert_eq!((method_permission(&Method::HEAD), method_permission(&Method::PATCH)), ("read", "write"));
     }
 }
 ```
@@ -7389,6 +7693,20 @@ pub trait HandlerDb: Send + Sync {
     // role_exists reports whether server_roles holds this name; set_user_role sets users.role_id to it.
     async fn role_exists(&self, name: &str) -> sqlx::Result<bool>;
     async fn set_user_role(&self, user_id: i64, role: &str) -> sqlx::Result<()>;
+    async fn list_roles(&self) -> sqlx::Result<Vec<crate::models::user::Role>>;
+    async fn get_role(&self, id: i64) -> sqlx::Result<Option<crate::models::user::Role>>;
+    // create_role returns None and update_role false when the name is taken.
+    async fn create_role(&self, role: &crate::models::user::Role) -> sqlx::Result<Option<i64>>;
+    async fn update_role(&self, role: &crate::models::user::Role) -> sqlx::Result<bool>;
+    // Moves the role's users to replacement_id and removes it, in one transaction.
+    async fn delete_role(&self, id: i64, replacement_id: i64) -> sqlx::Result<()>;
+    // The permissions of the user's role.
+    async fn user_permissions(&self, user_id: i64) -> sqlx::Result<Vec<String>>;
+    async fn list_user_sessions(&self, user_id: i64) -> sqlx::Result<Vec<crate::models::user::UserSession>>;
+    async fn record_user_login(&self, user_id: i64, at: i64, success: bool) -> sqlx::Result<()>;
+    // Newest rows first, at most `limit`.
+    async fn list_login_events(&self, user_id: i64, limit: i64) -> sqlx::Result<Vec<crate::models::user::LoginEvent>>;
+    async fn list_api_usage(&self, user_id: i64, limit: i64) -> sqlx::Result<Vec<crate::models::user::UsageDay>>;
     async fn set_user_suspended(&self, id: i64, suspended: bool) -> sqlx::Result<()>;
     async fn soft_delete_user(&self, id: i64, purge_after: i64) -> sqlx::Result<()>;
     // Ends every session of the user and returns how many.
