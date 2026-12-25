@@ -56,7 +56,15 @@ LDFLAGS := -s -w \
 	-X 'main.BuildEpoch=$(BUILD_EPOCH)' \
 	-X 'main.OfficialSite=$(OFFICIAL_SITE)'
 
-REGISTRY  ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
+# lowercased: an OCI repository component must be lowercase
+REGISTRY  ?= ghcr.io/$(shell printf '%s' '$(PROJECT_ORG)/$(INTERNAL_NAME)' | tr '[:upper:]' '[:lower:]')
+# Debug builds keep symbols and DWARF, with no optimization or inlining
+DEBUG_LDFLAGS := \
+	-X 'main.Version=$(VERSION)' \
+	-X 'main.CommitID=$(COMMIT_ID)' \
+	-X 'main.BuildEpoch=$(BUILD_EPOCH)' \
+	-X 'main.OfficialSite=$(OFFICIAL_SITE)'
+DEBUG_GCFLAGS := all=-N -l
 
 # Everything generated lives outside the checkout under one stable project temp root
 TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
@@ -197,14 +205,19 @@ Every target that uses `GO_DOCKER` must create the cache dirs as its first step:
 ```makefile
 build:
 	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
-	$(GO_DOCKER) sh -c '$(TRIM_GO_BUILD); go build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/$(PROJECT_NAME) ./src'
+	$(GO_DOCKER) sh -c '$(TRIM_GO_BUILD); go build -buildvcs=false -gcflags "$(DEBUG_GCFLAGS)" -ldflags "$(DEBUG_LDFLAGS)" -o $(BINDIR)/$(PROJECT_NAME) ./src'
+
+release:
+	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
+	$(GO_DOCKER) sh -c '$(TRIM_GO_BUILD); go build -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(RELDIR)/$(PROJECT_NAME) ./src'
 
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	$(GO_DOCKER) sh -c '$(TRIM_GO_BUILD); go vet ./...'
-	$(GO_DOCKER) env GOMEMLIMIT=4GiB govulncheck ./...
+	$(GO_DOCKER) sh -c '$(TRIM_GO_BUILD); go vet ./... && staticcheck ./... && GOMEMLIMIT=4GiB govulncheck ./...'
 	$(GO_DOCKER) go test -v -cover ./...
 ```
+
+The full `test` target also runs `shellcheck` and `shfmt -d -i 2 -ci` on `tests/*.sh`, fails under 60% total coverage (coverage files under `$PROJECT_TMP_DIR/runs/`, see `tempdir_conventions.md`), then runs the binary checks (`./tests/run_tests.sh`).
 
 
 **Rule — any direct `docker run` with a Go toolchain image** (not via `GO_DOCKER` macro) must include the source and cache mounts:
@@ -245,7 +258,7 @@ Never use `VCS_REF` as an alias — `CommitID` is the canonical name.
 
 ## Registry
 
-Always `ghcr.io/{PROJECT_ORG}/{PROJECT_NAME}` — a release is tagged `:{VERSION}`, `:latest`, `:YYMM` and `:{commit_id}`; a push to `main` gets `:{commit_id}` only, a `*-beta` tag adds `:beta`, and `:devel` comes from the separate `build-devel` job in `docker.yml` (built from `Dockerfile.dev`).
+Always `ghcr.io/{project_org}/{internal_name}`, lowercased — a release is tagged `:{VERSION}`, `:latest`, `:YYMM` and `:{commit_id}`; a push to `main` gets `:{commit_id}` only, a `*-beta` tag adds `:beta`, and `:devel` comes from the separate `build-devel` job in `docker.yml` (built from `Dockerfile.dev`).
 
 Docker target uses `docker buildx build --load` for the local platform only — no `--push`, no multi-arch; pushing and multi-arch publishing are CI/CD's responsibility, not the Makefile's. `PLATFORMS` (space-separated, all 8 OS/arch pairs: linux, darwin, windows, freebsd x amd64, arm64) drives the binary `build` target, not `docker`.
 

@@ -205,9 +205,9 @@ Registry URL is determined by the git provider. **Never hardcode** the registry 
 
 | Provider | Registry prefix | Full image path |
 |----------|----------------|----------------|
-| GitHub | `ghcr.io` | `ghcr.io/{project_org}/{project_name}:{tag}` |
-| GitLab | `registry.gitlab.com` | `registry.gitlab.com/{project_org}/{project_name}:{tag}` |
-| Forgejo/Gitea | `{instance}` | `{instance}/{project_org}/{project_name}:{tag}` |
+| GitHub | `ghcr.io` | `ghcr.io/{project_org}/{internal_name}:{tag}` |
+| GitLab | `registry.gitlab.com` | `registry.gitlab.com/{project_org}/{internal_name}:{tag}` |
+| Forgejo/Gitea | `{instance}` | `{instance}/{project_org}/{internal_name}:{tag}` |
 
 **Base images and toolchains always pull from `docker.io`** (the implicit default):
 - Toolchain images: `casjaysdev/go:latest`, `casjaysdev/rust:latest`, `node:alpine`, `python:alpine`
@@ -218,8 +218,9 @@ Registry URL is determined by the git provider. **Never hardcode** the registry 
 
 ```makefile
 # For GitHub-hosted projects:
-REGISTRY := ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
-# For GitLab: REGISTRY := registry.gitlab.com/$(PROJECT_ORG)/$(PROJECT_NAME)
+# lowercased: an OCI repository component must be lowercase
+REGISTRY := ghcr.io/$(shell printf '%s' '$(PROJECT_ORG)/$(INTERNAL_NAME)' | tr '[:upper:]' '[:lower:]')
+# For GitLab, swap the ghcr.io prefix for registry.gitlab.com
 ```
 
 The Docker target uses `$(REGISTRY):{tag}` — never a hardcoded full image path.

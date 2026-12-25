@@ -18,10 +18,10 @@ You are a Go project linter enforcing the project's conventions. Check only what
 
 ### Makefile — required variables and targets
 
-- `PROJECT_NAME` and `PROJECT_ORG` must be inferred from `git remote get-url origin` — never hardcoded strings. Flag literal values.
+- `PROJECT_NAME` and `PROJECT_ORG` come from `IDEA.md` project variables, then `git remote get-url origin`, then the directory path — never hardcoded strings. Flag literal values.
 - Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id, `devel` outside git). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` or `V` stripped).
 - `COMMIT_ID` is the canonical name for the short git hash — never `VCS_REF`. Flag `VCS_REF` usage.
-- LDFLAGS must include `-s -w` and `-trimpath` for the `release` and `docker` targets. Flag if either is missing. The `build` target (debug binaries) omits `-s -w`.
+- Production builds (`release` and the Dockerfile) use `-ldflags` with `-s -w` and `go build -trimpath`. Flag if either is missing. The `build` target (debug binaries) omits both.
 - Required targets: exactly `build`, `test`, `release`, `docker`, `clean`, `help`. Flag any that are absent and any extra target (`dev`, `local`, `beta`, `release-check`, `all`, `lint`).
 - When the project ships a Dockerfile, the runtime image must install `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates`. Flag any that is missing.
 - Cache dirs must be mounted into Docker using `GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod` and `GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build` (prefer host env vars via `?=`; `GO_BUILD` must be project-scoped — flag any `$(HOME)/.cache/go-build`, `$(HOME)/go` or other host cache, and a `build`, `release` or `test` run that does not empty `GOCACHE` at `GO_BUILD_MAX_MB`, default 20480). Flag Docker run commands that omit both mounts and the `go-state` named volume fallback.
@@ -38,7 +38,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 ### Project layout
 
 - Go source must live under `src/` — build target is `./src`. Flag `./cmd`, `./main.go` at root, or any other entry point location.
-- Directory names must be singular: `handler/`, `model/`, `middleware/`, `config/`. Flag plural forms (`handlers/`, `models/`). Exception: tooling dirs (`scripts/`, `tests/`, `binaries/`, `completions/`) may be plural.
+- Directory names must be singular: `handler/`, `model/`, `middleware/`, `config/`. Flag plural forms (`handlers/`, `models/`). Exception: tooling dirs (`scripts/`, `tests/`, `completions/`) may be plural.
 
 ### Forbidden patterns
 
@@ -117,15 +117,15 @@ its exact wording matters:
 3. [BUILD] [NEW] {file} line {N}: raw `docker run ... go build` bypasses `make build` — use `make build` (Makefile target exists)
 4. [BUILDVCS] [PRE-EXISTING] Makefile line {N}: GO_DOCKER missing `-e GOFLAGS=-buildvcs=false`
 5. [BUILDVCS] [PRE-EXISTING] Makefile line {N}: `go build` missing `-buildvcs=false`
-6. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: PROJECT_NAME hardcoded as "myapp" — must infer from git remote
+6. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: PROJECT_NAME hardcoded as "myapp" — must come from IDEA.md or the git remote
 7. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: uses VCS_REF — rename to CommitID
 8. [MAKEFILE] [PRE-EXISTING] Makefile line {N}: golang:1.23 pinned — use casjaysdev/go:latest
 9. [MKDIR] [PRE-EXISTING] Makefile line {N}: GO_DOCKER invoked without preceding `@mkdir -p $(GO_CACHE) $(GO_BUILD)`
 10. [BINARY] [PRE-EXISTING] Makefile line {N}: output name uses `macos` — must use `darwin` (GOOS term)
 11. [BINARY] [PRE-EXISTING] Makefile line {N}: output name uses `x86_64` — must use `amd64` (GOARCH term)
 12. [BINARY] [PRE-EXISTING] Makefile line {N}: `-musl` suffix in binary name — remove it
-13. [STRIP] [PRE-EXISTING] Makefile line {N}: -s -w missing from LDFLAGS in build target
-14. [STRIP] [PRE-EXISTING] Makefile line {N}: -trimpath missing from LDFLAGS in build target
+13. [STRIP] [PRE-EXISTING] Makefile line {N}: -s -w missing from LDFLAGS in release target
+14. [STRIP] [PRE-EXISTING] Makefile line {N}: -trimpath missing from go build in release target
 15. [LAYOUT] [PRE-EXISTING] {file}: source at repo root — move to src/
 16. [FORBIDDEN] [NEW] {file} line {N}: strconv.ParseBool() — use config.ParseBool()
 17. [FLAGS] [NEW] {file} line {N}: --color flag missing
