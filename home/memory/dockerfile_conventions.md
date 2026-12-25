@@ -865,11 +865,17 @@ Same header format as `.gitignore`. Excludes everything that should not enter th
 .gitignore
 .gitattributes
 
+# CI/CD files (not needed in the container)
+.github/
+.gitea/
+.forgejo/
+.gitlab-ci.yml
+Jenkinsfile
+
 # local and secret config
 .env
 app.env
 default.env
-.claude/
 
 # build artifacts
 binaries/
@@ -882,13 +888,31 @@ releases/
 volumes/
 docker/volumes/
 
-# OS files
+# tests (not needed in the production image)
+tests/
+
+# documentation; builds and embedded tests read the root README, so keep it
+docs/
+*.md
+!README.md
+
+# build happens inside Docker
+Makefile
+
+# IDE and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
 .DS_Store
 Thumbs.db
 
-# docs and meta (not needed in image)
-*.md
-LICENSE*
+# AI config directories
+.claude/
+.cursor/
+.aider/
+.ai/
+.windsurf/
 ```
 
 ### Go project additions

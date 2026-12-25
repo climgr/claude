@@ -122,6 +122,12 @@ releases/
 # CI scratch directory: older specs told CI to create it, it is never created now and must never be committed
 .ci-tmp/
 
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+
 # Runtime volume data — NEVER commit (see compose rules below)
 volumes/
 docker/volumes/
