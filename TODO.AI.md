@@ -1,7 +1,6 @@
 # TODO
 
 - [ ] Audit home/agents/go-auth-builder.md against the go templates
-  - [ ] passkeys
   - [ ] user role assignment (needs a role table)
   - [ ] custom-domain SSL routes
   - [ ] admin username and account-email change, with verification of the new address

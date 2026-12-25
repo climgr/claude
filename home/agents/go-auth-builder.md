@@ -218,6 +218,57 @@ CREATE TABLE IF NOT EXISTS partial_sessions (
     consumed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    -- opaque UUID used by routes; never the WebAuthn credential ID
+    id                 TEXT PRIMARY KEY,
+    credential_id      TEXT NOT NULL UNIQUE,
+    user_type          TEXT NOT NULL,
+    user_id            INTEGER NOT NULL,
+    name               TEXT NOT NULL,
+    public_key         TEXT NOT NULL,
+    sign_count         INTEGER NOT NULL DEFAULT 0,
+    transports         TEXT,
+    aaguid             TEXT,
+    rp_id              TEXT NOT NULL,
+    -- webauthn.Credential as JSON; the columns above are lookup copies and this wins
+    credential_json    TEXT NOT NULL,
+    state              TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending_ack','active','unreadable')),
+    pending_expires_at INTEGER,
+    created_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    last_used          INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_type, user_id);
+
+CREATE TABLE IF NOT EXISTS webauthn_users (
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    rp_id       TEXT NOT NULL,
+    -- 32 random bytes, base64url; created once per account and rp_id, never changed
+    user_handle TEXT NOT NULL UNIQUE,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (user_type, user_id, rp_id)
+);
+
+CREATE TABLE IF NOT EXISTS webauthn_challenges (
+    id           TEXT PRIMARY KEY,
+    purpose      TEXT NOT NULL CHECK (purpose IN ('register','login','reauth')),
+    -- NULL only for a login challenge issued before the account is known
+    user_type    TEXT,
+    user_id      INTEGER,
+    -- SHA-256 of the session ID or token (register and reauth)
+    binding      TEXT,
+    challenge    TEXT NOT NULL,
+    rp_id        TEXT NOT NULL,
+    origin       TEXT NOT NULL,
+    -- webauthn.SessionData as JSON; never sent to the client
+    session_data TEXT NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    used_at      INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_expires ON webauthn_challenges(expires_at);
 ```
 
 ### Tables for Feature 2 (API tokens)
@@ -650,8 +701,57 @@ const (
     TOTPActive       = "active"
 )
 
-// CredentialTOTP is the credential_kind of a TOTP acknowledgement.
-const CredentialTOTP = "totp"
+// credential_kind values of a recovery-key acknowledgement.
+const (
+    CredentialTOTP    = "totp"
+    CredentialPasskey = "passkey"
+)
+
+// States of a passkey.
+const (
+    PasskeyPendingAck = "pending_ack"
+    PasskeyActive     = "active"
+)
+
+// Purposes of a WebAuthn challenge.
+const (
+    ChallengeRegister = "register"
+    ChallengeLogin    = "login"
+    ChallengeReauth   = "reauth"
+)
+
+// Passkey maps `passkeys`.
+type Passkey struct {
+    ID               string `db:"id"`
+    CredentialID     string `db:"credential_id"`
+    UserType         string `db:"user_type"`
+    UserID           int64  `db:"user_id"`
+    Name             string `db:"name"`
+    PublicKey        string `db:"public_key"`
+    SignCount        int64  `db:"sign_count"`
+    Transports       string `db:"transports"`
+    AAGUID           string `db:"aaguid"`
+    RPID             string `db:"rp_id"`
+    CredentialJSON   string `db:"credential_json"`
+    State            string `db:"state"`
+    PendingExpiresAt *int64 `db:"pending_expires_at"`
+    CreatedAt        int64  `db:"created_at"`
+    LastUsed         *int64 `db:"last_used"`
+}
+
+// WebAuthnChallenge maps `webauthn_challenges`; UserType is empty for a login challenge.
+type WebAuthnChallenge struct {
+    ID          string
+    Purpose     string
+    UserType    string
+    UserID      int64
+    Binding     string
+    Challenge   string
+    RPID        string
+    Origin      string
+    SessionData string
+    ExpiresAt   int64
+}
 
 // TOTPSecret maps `totp_secrets`; Secret is the enc:v1: value.
 type TOTPSecret struct {
@@ -2351,11 +2451,11 @@ type Store interface {
     // Two-factor (totp_secrets, recovery_keys, recovery_acknowledgements, partial_sessions)
     // GetTOTP returns ErrNotFound when the account has no TOTP row.
     GetTOTP(ctx context.Context, userType string, userID int64) (*model.TOTPSecret, error)
-    // SetPendingTOTP replaces the account's row with a pending_setup one.
+    // SetPendingTOTP replaces the account's row with a pending_setup one and drops a pending passkey.
     SetPendingTOTP(ctx context.Context, userType string, userID int64, encSecret string, expiresAt int64) error
     // SetTOTPPendingAck moves the row to pending_ack.
     SetTOTPPendingAck(ctx context.Context, id, expiresAt int64) error
-    // DeleteTOTP removes the account's TOTP row and recovery keys.
+    // DeleteTOTP removes the account's TOTP row, and the recovery keys when no active passkey is left.
     DeleteTOTP(ctx context.Context, userType string, userID int64) error
     // SetPendingRecoveryKeys drops any earlier pending set and inserts this one as pending_ack.
     SetPendingRecoveryKeys(ctx context.Context, userType string, userID int64, setID string, hashes []string, at int64) error
@@ -2364,6 +2464,25 @@ type Store interface {
     // check SetDigest over the stored pending set, activate the credential and the set, delete the
     // previous set. False when any step does not match.
     ActivateRecoveryAck(ctx context.Context, userType string, userID int64, idHash string, now int64) (bool, error)
+
+    // Passkeys (passkeys, webauthn_users, webauthn_challenges)
+    ListPasskeys(ctx context.Context, userType string, userID int64) ([]model.Passkey, error)
+    // GetPasskeyByCredentialID returns ErrNotFound when no row has this credential ID.
+    GetPasskeyByCredentialID(ctx context.Context, credentialID string) (*model.Passkey, error)
+    // CreatePendingPasskey drops the account's earlier pending enrollment (TOTP or passkey) first;
+    // ErrConflict when the credential ID is already registered.
+    CreatePendingPasskey(ctx context.Context, p *model.Passkey) error
+    UpdatePasskeyUse(ctx context.Context, id, credentialJSON string, signCount, at int64) error
+    // RenamePasskey and DeletePasskey report false when the account has no such passkey.
+    RenamePasskey(ctx context.Context, userType string, userID int64, id, name string) (bool, error)
+    // DeletePasskey also removes the recovery keys when it was the account's last second factor.
+    DeletePasskey(ctx context.Context, userType string, userID int64, id string) (bool, error)
+    // WebAuthnUserHandle stores fresh when the account has none for rpID and returns the stored one.
+    WebAuthnUserHandle(ctx context.Context, userType string, userID int64, rpID, fresh string) (string, error)
+    CreateWebAuthnChallenge(ctx context.Context, c *model.WebAuthnChallenge) error
+    // ConsumeWebAuthnChallenge marks the unused, unexpired row used in one statement and returns it,
+    // ErrNotFound otherwise.
+    ConsumeWebAuthnChallenge(ctx context.Context, id, purpose string, now int64) (*model.WebAuthnChallenge, error)
     // UseRecoveryKey marks one unused key of the ACTIVE set used (atomically) and returns the unused count.
     UseRecoveryKey(ctx context.Context, userType string, userID int64, keyHash string, now int64) (remaining int, ok bool, err error)
     CountRecoveryKeys(ctx context.Context, userType string, userID int64) (int, error)
@@ -2479,8 +2598,8 @@ for the JSON mirror: `POST {base}/password` (`auth.password_change`, 3 / 3600s) 
 the two-factor routes of `mfa_handler.go` (below) ·
 There is no admin session-info route, no `/auth/*` admin route and no admin TOTP-disable
 route: the template defines none. `{admin_username}` MUST equal the signed-in admin's
-username (`adminSelf` below), otherwise 404. Passkeys (`.../security/passkey/*`) are not
-built by this builder. Every admin-only route is wrapped in `middleware.RequireAdmin`; rate limits are
+username (`adminSelf` below), otherwise 404. Passkeys (`.../security/passkey/*`) live in
+`passkey_handler.go` (below). Every admin-only route is wrapped in `middleware.RequireAdmin`; rate limits are
 applied with `middleware.RateLimit` at registration time (Step 11), not inside
 the handler.
 
@@ -2498,6 +2617,7 @@ package handler
 
 import (
     "context"
+    "encoding/json"
     "crypto/rand"
     "crypto/subtle"
     "encoding/hex"
@@ -2805,6 +2925,9 @@ const profileTokenName = "profile"
 type profileTokenRequest struct {
     CurrentPassword string `json:"current_password"`
     TOTPCode        string `json:"totp_code"`
+    // passkey assertion of a passkey-only admin, from a reauth challenge
+    ChallengeID string          `json:"challenge_id"`
+    Credential  json.RawMessage `json:"credential"`
     // Only read by the "use an existing token" route.
     ExistingToken string `json:"existing_token"`
 }
@@ -2833,7 +2956,8 @@ func maskedToken(t *model.Token) map[string]any {
     }
 }
 
-// reauthAdmin re-checks the password and, when two-factor is on, a TOTP code.
+// reauthAdmin re-checks the password and, when two-factor is on, one second factor: a TOTP
+// code, or a passkey assertion for a passkey-only admin.
 func (h *Handler) reauthAdmin(w http.ResponseWriter, r *http.Request, admin *model.Admin, req profileTokenRequest) bool {
     if !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
         writeInvalidCredentials(w)
@@ -2844,8 +2968,24 @@ func (h *Handler) reauthAdmin(w http.ResponseWriter, r *http.Request, admin *mod
         writeInternal(w)
         return false
     }
-    if totp != nil && !h.checkTOTP(totp, req.TOTPCode) {
-        writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
+    if totp != nil {
+        if !h.checkTOTP(totp, req.TOTPCode) {
+            writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
+            return false
+        }
+        return true
+    }
+    keys, err := h.activePasskeys(r.Context(), model.UserTypeAdmin, admin.ID)
+    if err != nil {
+        writeInternal(w)
+        return false
+    }
+    if len(keys) == 0 {
+        return true
+    }
+    account := mfaAccount{model.UserTypeAdmin, admin.ID, admin.Username, admin.PasswordHash}
+    if _, ok := h.checkAssertion(r, account, req.ChallengeID, req.Credential); !ok {
+        writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid passkey assertion")
         return false
     }
     return true
@@ -2993,6 +3133,7 @@ package handler
 
 import (
     "context"
+    "encoding/json"
     "errors"
     "net/http"
     "strconv"
@@ -3025,6 +3166,9 @@ type mfaRequest struct {
     AcknowledgementID string `json:"acknowledgement_id"`
     Acknowledged      bool   `json:"acknowledged"`
     PartialToken      string `json:"partial_token"`
+    // passkey assertion of a passkey-only account, from a reauth challenge
+    ChallengeID string          `json:"challenge_id"`
+    Credential  json.RawMessage `json:"credential"`
 }
 
 func withExtra(body, extra map[string]any) map[string]any {
@@ -3059,7 +3203,19 @@ func (h *Handler) requireSecondFactor(w http.ResponseWriter, r *http.Request, us
         writeInternal(w)
         return true
     }
-    if t == nil {
+    keys, err := h.activePasskeys(r.Context(), userType, id)
+    if err != nil {
+        writeInternal(w)
+        return true
+    }
+    methods := []string{}
+    if t != nil {
+        methods = append(methods, "totp")
+    }
+    if len(keys) > 0 {
+        methods = append(methods, "passkey")
+    }
+    if len(methods) == 0 {
         return false
     }
     raw, err := model.NewSessionID()
@@ -3075,7 +3231,7 @@ func (h *Handler) requireSecondFactor(w http.ResponseWriter, r *http.Request, us
     if !isAPIRequest(r) {
         setSessionCookie(w, partialCookie, raw, "/server/auth", ttl)
     }
-    writeOK(w, http.StatusOK, map[string]any{"requires_2fa": true, "partial_token": raw})
+    writeOK(w, http.StatusOK, map[string]any{"requires_2fa": true, "partial_token": raw, "methods": methods})
     return true
 }
 
@@ -3213,7 +3369,16 @@ func (h *Handler) mfaStatus(w http.ResponseWriter, r *http.Request, a mfaAccount
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{"totp_enabled": t != nil, "recovery_keys_remaining": remaining})
+    keys, err := h.activePasskeys(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{
+        "totp_enabled":            t != nil,
+        "recovery_keys_remaining": remaining,
+        "passkeys":                passkeyViews(keys),
+    })
 }
 
 func (h *Handler) totpSetup(w http.ResponseWriter, r *http.Request, a mfaAccount) {
@@ -3251,8 +3416,8 @@ func (h *Handler) totpSetup(w http.ResponseWriter, r *http.Request, a mfaAccount
     writeOK(w, http.StatusOK, map[string]any{"secret": secret, "otpauth_uri": uri})
 }
 
-// issueRecoveryKeys stores a pending set bound to one TOTP credential and answers the keys once.
-func (h *Handler) issueRecoveryKeys(w http.ResponseWriter, r *http.Request, a mfaAccount, totpID int64) {
+// issueRecoveryKeys stores a pending set bound to one credential and answers the keys once.
+func (h *Handler) issueRecoveryKeys(w http.ResponseWriter, r *http.Request, a mfaAccount, kind, credentialID string, extra map[string]any) {
     keys, hashes, err := model.NewRecoveryKeys()
     if err != nil {
         writeInternal(w)
@@ -3277,8 +3442,8 @@ func (h *Handler) issueRecoveryKeys(w http.ResponseWriter, r *http.Request, a mf
         IDHash:         model.HashToken(ackID),
         UserType:       a.userType,
         UserID:         a.id,
-        CredentialKind: model.CredentialTOTP,
-        CredentialID:   strconv.FormatInt(totpID, 10),
+        CredentialKind: kind,
+        CredentialID:   credentialID,
         SetID:          setID,
         SetDigest:      model.SetDigest(hashes),
         ExpiresAt:      now + pendingMFATTL,
@@ -3286,7 +3451,9 @@ func (h *Handler) issueRecoveryKeys(w http.ResponseWriter, r *http.Request, a mf
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{"recovery_keys": keys, "acknowledgement_id": ackID})
+    writeOK(w, http.StatusOK, withExtra(map[string]any{
+        "recovery_keys": keys, "acknowledgement_id": ackID, "status": model.PasskeyPendingAck,
+    }, extra))
 }
 
 func (h *Handler) totpVerify(w http.ResponseWriter, r *http.Request, a mfaAccount) {
@@ -3309,7 +3476,7 @@ func (h *Handler) totpVerify(w http.ResponseWriter, r *http.Request, a mfaAccoun
         writeInternal(w)
         return
     }
-    h.issueRecoveryKeys(w, r, a, t.ID)
+    h.issueRecoveryKeys(w, r, a, model.CredentialTOTP, strconv.FormatInt(t.ID, 10), nil)
 }
 
 func (h *Handler) recoveryAck(w http.ResponseWriter, r *http.Request, a mfaAccount) {
@@ -3374,7 +3541,8 @@ func (h *Handler) totpDisable(w http.ResponseWriter, r *http.Request, a mfaAccou
     writeOK(w, http.StatusOK, nil)
 }
 
-// recoveryRegenerate issues a new pending set; the old one works until the acknowledgement.
+// recoveryRegenerate issues a new pending set; the old one works until the acknowledgement. The
+// second factor is a TOTP code, or a passkey assertion for a passkey-only account.
 func (h *Handler) recoveryRegenerate(w http.ResponseWriter, r *http.Request, a mfaAccount) {
     var req mfaRequest
     if !decodeJSON(w, r, &req) {
@@ -3389,15 +3557,30 @@ func (h *Handler) recoveryRegenerate(w http.ResponseWriter, r *http.Request, a m
         writeInternal(w)
         return
     }
-    if t == nil {
+    if t != nil {
+        if !h.checkTOTP(t, req.TOTPCode) {
+            rejectSecondFactor(w, r)
+            return
+        }
+        h.issueRecoveryKeys(w, r, a, model.CredentialTOTP, strconv.FormatInt(t.ID, 10), nil)
+        return
+    }
+    keys, err := h.activePasskeys(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if len(keys) == 0 {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
-    if !h.checkTOTP(t, req.TOTPCode) {
+    passkeyID, ok := h.checkAssertion(r, a, req.ChallengeID, req.Credential)
+    if !ok {
         rejectSecondFactor(w, r)
         return
     }
-    h.issueRecoveryKeys(w, r, a, t.ID)
+    // The acknowledgement re-activates the passkey that proved the request, which is already active.
+    h.issueRecoveryKeys(w, r, a, model.CredentialPasskey, passkeyID, nil)
 }
 
 func (h *Handler) adminMFA(w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request, mfaAccount)) {
@@ -3431,6 +3614,522 @@ func (h *Handler) UserTOTPDisable(w http.ResponseWriter, r *http.Request)  { h.u
 func (h *Handler) UserRecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
     h.userMFA(w, r, h.recoveryRegenerate)
 }
+```
+
+### Passkey handler (`src/handler/passkey_handler.go`)
+
+Uses `github.com/go-webauthn/webauthn`. The relying-party ID is the host of `BaseURL`; an IP
+address is no valid RP ID, so no ceremony starts there (`400 PASSKEY_UNAVAILABLE`). User
+verification is required. A passkey cannot authenticate until its recovery keys are
+acknowledged. A passkey sign-in is itself the second factor: no partial session.
+
+| Route (web and `/api/{api_version}` mirror) | Handler | Guard |
+|---|---|---|
+| `POST /server/auth/passkey/challenge` · `verify` | `PasskeyChallenge` · `PasskeyLogin` | rate limited; CSRF on web |
+| `POST {base}/security/passkey/setup` · `register` · `challenge` | `AdminPasskeySetup` · `AdminPasskeyRegister` · `AdminPasskeyReauth` | RequireAdmin |
+| `PATCH\|DELETE {base}/security/passkey/{passkey_id}` | `AdminPasskeyRename` · `AdminPasskeyDelete` | RequireAdmin |
+| `GET /users/security/passkeys` | `UserPasskeys` | RequireUser |
+| `POST /users/security/passkeys/registration/start` · `complete` | `UserPasskeySetup` · `UserPasskeyRegister` | RequireUser |
+| `DELETE /users/security/passkeys/{passkey_id}` | `UserPasskeyDelete` | RequireUser |
+| `POST /users/reauthenticate/passkey/challenge` | `UserPasskeyReauth` | RequireUser |
+
+Web forms have no `DELETE` or `PATCH`: mount `POST /users/security/passkeys/{passkey_id}/revoke`,
+`POST {base}/security/passkey/{passkey_id}/delete` and `.../rename` on the same handlers.
+
+```go
+package handler
+
+import (
+    "context"
+    "crypto/rand"
+    "encoding/base64"
+    "encoding/json"
+    "errors"
+    "net"
+    "net/http"
+    "net/url"
+    "strings"
+    "time"
+    "unicode"
+
+    "github.com/go-webauthn/webauthn/protocol"
+    "github.com/go-webauthn/webauthn/webauthn"
+
+    "{MODULE}/src/model"
+)
+
+// challengeTTL is how long a WebAuthn challenge lives, in seconds.
+const challengeTTL = 5 * 60
+
+var errPasskeyUnavailable = errors.New("passkeys need a host name")
+
+type passkeyRequest struct {
+    CurrentPassword string          `json:"current_password"`
+    ChallengeID     string          `json:"challenge_id"`
+    Credential      json.RawMessage `json:"credential"`
+    Name            string          `json:"name"`
+}
+
+// credentialJSON accepts the object a JSON client sends and the string a form sends.
+func credentialJSON(raw json.RawMessage) []byte {
+    var text string
+    if json.Unmarshal(raw, &text) == nil {
+        return []byte(text)
+    }
+    return raw
+}
+
+type webAuthnUser struct {
+    handle      []byte
+    name        string
+    credentials []webauthn.Credential
+}
+
+func (u webAuthnUser) WebAuthnID() []byte                         { return u.handle }
+func (u webAuthnUser) WebAuthnName() string                       { return u.name }
+func (u webAuthnUser) WebAuthnDisplayName() string                { return u.name }
+func (u webAuthnUser) WebAuthnCredentials() []webauthn.Credential { return u.credentials }
+
+// relyingParty derives the RP ID and origin from BaseURL.
+func (h *Handler) relyingParty() (*webauthn.WebAuthn, string, string, error) {
+    base, err := url.Parse(h.BaseURL)
+    if err != nil || base.Hostname() == "" || net.ParseIP(base.Hostname()) != nil {
+        return nil, "", "", errPasskeyUnavailable
+    }
+    origin := base.Scheme + "://" + base.Host
+    rp, err := webauthn.New(&webauthn.Config{RPID: base.Hostname(), RPDisplayName: h.ServerName, RPOrigins: []string{origin}})
+    return rp, base.Hostname(), origin, err
+}
+
+func writePasskeyUnavailable(w http.ResponseWriter) {
+    writeErr(w, http.StatusBadRequest, "PASSKEY_UNAVAILABLE", "Passkeys need a host name")
+}
+
+func randomID() (string, error) {
+    raw := make([]byte, 32)
+    if _, err := rand.Read(raw); err != nil {
+        return "", err
+    }
+    return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// requestBinding ties a challenge to the session cookie or bearer token that asked for it.
+func requestBinding(r *http.Request) string {
+    for _, name := range []string{"admin_session", "user_session"} {
+        if c, err := r.Cookie(name); err == nil {
+            return model.HashToken(c.Value)
+        }
+    }
+    return model.HashToken(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+}
+
+// activePasskeys lists the account's passkeys that can authenticate.
+func (h *Handler) activePasskeys(ctx context.Context, userType string, id int64) ([]model.Passkey, error) {
+    all, err := h.DB.ListPasskeys(ctx, userType, id)
+    if err != nil {
+        return nil, err
+    }
+    active := []model.Passkey{}
+    for _, p := range all {
+        if p.State == model.PasskeyActive {
+            active = append(active, p)
+        }
+    }
+    return active, nil
+}
+
+// passkeyViews never carries a credential ID or a public key.
+func passkeyViews(keys []model.Passkey) []map[string]any {
+    out := []map[string]any{}
+    for _, p := range keys {
+        var lastUsed any
+        if p.LastUsed != nil {
+            lastUsed = time.Unix(*p.LastUsed, 0).UTC().Format(time.RFC3339)
+        }
+        out = append(out, map[string]any{
+            "passkey_id":   p.ID,
+            "name":         p.Name,
+            "created_at":   time.Unix(p.CreatedAt, 0).UTC().Format(time.RFC3339),
+            "last_used_at": lastUsed,
+        })
+    }
+    return out
+}
+
+func (h *Handler) webAuthnAccount(ctx context.Context, userType string, id int64, name, rpID string) (webAuthnUser, error) {
+    fresh, err := randomID()
+    if err != nil {
+        return webAuthnUser{}, err
+    }
+    stored, err := h.DB.WebAuthnUserHandle(ctx, userType, id, rpID, fresh)
+    if err != nil {
+        return webAuthnUser{}, err
+    }
+    handle, err := base64.RawURLEncoding.DecodeString(stored)
+    if err != nil {
+        return webAuthnUser{}, err
+    }
+    user := webAuthnUser{handle: handle, name: name}
+    keys, err := h.DB.ListPasskeys(ctx, userType, id)
+    if err != nil {
+        return webAuthnUser{}, err
+    }
+    for _, p := range keys {
+        var credential webauthn.Credential
+        if p.RPID == rpID && json.Unmarshal([]byte(p.CredentialJSON), &credential) == nil {
+            user.credentials = append(user.credentials, credential)
+        }
+    }
+    return user, nil
+}
+
+// saveChallenge stores the ceremony state and answers the options with the opaque challenge ID.
+func (h *Handler) saveChallenge(w http.ResponseWriter, r *http.Request, c model.WebAuthnChallenge, session *webauthn.SessionData, options any) {
+    data, err := json.Marshal(session)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if c.ID, err = randomID(); err != nil {
+        writeInternal(w)
+        return
+    }
+    c.Challenge, c.SessionData = session.Challenge, string(data)
+    c.ExpiresAt = time.Now().Unix() + challengeTTL
+    if err := h.DB.CreateWebAuthnChallenge(r.Context(), &c); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"challenge_id": c.ID, "expires_in": challengeTTL, "options": options})
+}
+
+func (h *Handler) consumeChallenge(r *http.Request, id, purpose string) (*model.WebAuthnChallenge, webauthn.SessionData, bool) {
+    var session webauthn.SessionData
+    c, err := h.DB.ConsumeWebAuthnChallenge(r.Context(), id, purpose, time.Now().Unix())
+    if err != nil || json.Unmarshal([]byte(c.SessionData), &session) != nil {
+        return nil, session, false
+    }
+    return c, session, true
+}
+
+func (h *Handler) passkeySetup(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req passkeyRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if !model.CheckPassword(a.passwordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return
+    }
+    rp, rpID, origin, err := h.relyingParty()
+    if err != nil {
+        writePasskeyUnavailable(w)
+        return
+    }
+    user, err := h.webAuthnAccount(r.Context(), a.userType, a.id, a.name, rpID)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    exclude := []protocol.CredentialDescriptor{}
+    for _, c := range user.credentials {
+        exclude = append(exclude, c.Descriptor())
+    }
+    creation, session, err := rp.BeginRegistration(user,
+        webauthn.WithExclusions(exclude),
+        webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
+            ResidentKey:      protocol.ResidentKeyRequirementPreferred,
+            UserVerification: protocol.VerificationRequired,
+        }),
+        webauthn.WithConveyancePreference(protocol.PreferNoAttestation),
+    )
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    h.saveChallenge(w, r, model.WebAuthnChallenge{
+        Purpose: model.ChallengeRegister, UserType: a.userType, UserID: a.id,
+        Binding: requestBinding(r), RPID: rpID, Origin: origin,
+    }, session, creation.Response)
+}
+
+func validPasskeyName(name string) bool {
+    n := len([]rune(name))
+    return n >= 1 && n <= 64 && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+func (h *Handler) passkeyRegister(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req passkeyRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    req.Name = strings.TrimSpace(req.Name)
+    if !validPasskeyName(req.Name) {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "A passkey name is 1 to 64 characters")
+        return
+    }
+    rp, rpID, _, err := h.relyingParty()
+    if err != nil {
+        writePasskeyUnavailable(w)
+        return
+    }
+    invalid := func() {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That passkey registration is not valid")
+    }
+    c, session, ok := h.consumeChallenge(r, req.ChallengeID, model.ChallengeRegister)
+    if !ok || c.UserType != a.userType || c.UserID != a.id || c.Binding != requestBinding(r) || c.RPID != rpID {
+        invalid()
+        return
+    }
+    user, err := h.webAuthnAccount(r.Context(), a.userType, a.id, a.name, rpID)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    parsed, err := protocol.ParseCredentialCreationResponseBytes(credentialJSON(req.Credential))
+    if err != nil {
+        invalid()
+        return
+    }
+    credential, err := rp.CreateCredential(user, session, parsed)
+    if err != nil {
+        invalid()
+        return
+    }
+    stored, err := json.Marshal(credential)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    transports, err := json.Marshal(credential.Transport)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    id, err := randomID()
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    now := time.Now().Unix()
+    expires := now + pendingMFATTL
+    err = h.DB.CreatePendingPasskey(r.Context(), &model.Passkey{
+        ID:               id,
+        CredentialID:     base64.RawURLEncoding.EncodeToString(credential.ID),
+        UserType:         a.userType,
+        UserID:           a.id,
+        Name:             req.Name,
+        PublicKey:        base64.StdEncoding.EncodeToString(credential.PublicKey),
+        SignCount:        int64(credential.Authenticator.SignCount),
+        Transports:       string(transports),
+        AAGUID:           base64.StdEncoding.EncodeToString(credential.Authenticator.AAGUID),
+        RPID:             rpID,
+        CredentialJSON:   string(stored),
+        State:            model.PasskeyPendingAck,
+        PendingExpiresAt: &expires,
+        CreatedAt:        now,
+    })
+    if errors.Is(err, ErrConflict) {
+        writeErr(w, http.StatusConflict, "CONFLICT", "That passkey is already registered")
+        return
+    }
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    h.issueRecoveryKeys(w, r, a, model.CredentialPasskey, id, map[string]any{"passkey_id": id})
+}
+
+// assertPasskey verifies an assertion against a consumed challenge and records the use. The
+// account is the owner stored with the credential, never a value from the request.
+func (h *Handler) assertPasskey(r *http.Request, purpose, challengeID string, raw json.RawMessage) (*model.Passkey, *model.WebAuthnChallenge, bool) {
+    rp, rpID, _, err := h.relyingParty()
+    if err != nil {
+        return nil, nil, false
+    }
+    c, session, ok := h.consumeChallenge(r, challengeID, purpose)
+    if !ok || c.RPID != rpID {
+        return nil, nil, false
+    }
+    parsed, err := protocol.ParseCredentialRequestResponseBytes(credentialJSON(raw))
+    if err != nil {
+        return nil, nil, false
+    }
+    key, err := h.DB.GetPasskeyByCredentialID(r.Context(), base64.RawURLEncoding.EncodeToString(parsed.RawID))
+    if err != nil || key.State != model.PasskeyActive || key.RPID != rpID {
+        return nil, nil, false
+    }
+    user, err := h.webAuthnAccount(r.Context(), key.UserType, key.UserID, key.Name, rpID)
+    if err != nil {
+        return nil, nil, false
+    }
+    var credential *webauthn.Credential
+    if purpose == model.ChallengeLogin {
+        credential, err = rp.ValidateDiscoverableLogin(func(_, _ []byte) (webauthn.User, error) {
+            return user, nil
+        }, session, parsed)
+    } else {
+        credential, err = rp.ValidateLogin(user, session, parsed)
+    }
+    if err != nil || credential.Authenticator.CloneWarning {
+        return nil, nil, false
+    }
+    stored, err := json.Marshal(credential)
+    if err != nil {
+        return nil, nil, false
+    }
+    if err := h.DB.UpdatePasskeyUse(r.Context(), key.ID, string(stored), int64(credential.Authenticator.SignCount), time.Now().Unix()); err != nil {
+        return nil, nil, false
+    }
+    return key, c, true
+}
+
+// checkAssertion proves a reauth assertion belongs to the signed-in account.
+func (h *Handler) checkAssertion(r *http.Request, a mfaAccount, challengeID string, raw json.RawMessage) (string, bool) {
+    key, c, ok := h.assertPasskey(r, model.ChallengeReauth, challengeID, raw)
+    if !ok || key.UserType != a.userType || key.UserID != a.id || c.Binding != requestBinding(r) {
+        return "", false
+    }
+    return key.ID, true
+}
+
+func (h *Handler) passkeyReauth(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    rp, rpID, origin, err := h.relyingParty()
+    if err != nil {
+        writePasskeyUnavailable(w)
+        return
+    }
+    user, err := h.webAuthnAccount(r.Context(), a.userType, a.id, a.name, rpID)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if len(user.credentials) == 0 {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    assertion, session, err := rp.BeginLogin(user, webauthn.WithUserVerification(protocol.VerificationRequired))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    h.saveChallenge(w, r, model.WebAuthnChallenge{
+        Purpose: model.ChallengeReauth, UserType: a.userType, UserID: a.id,
+        Binding: requestBinding(r), RPID: rpID, Origin: origin,
+    }, session, assertion.Response)
+}
+
+// PasskeyChallenge handles POST /server/auth/passkey/challenge and its API mirror.
+func (h *Handler) PasskeyChallenge(w http.ResponseWriter, r *http.Request) {
+    rp, rpID, origin, err := h.relyingParty()
+    if err != nil {
+        writePasskeyUnavailable(w)
+        return
+    }
+    assertion, session, err := rp.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    h.saveChallenge(w, r, model.WebAuthnChallenge{Purpose: model.ChallengeLogin, RPID: rpID, Origin: origin}, session, assertion.Response)
+}
+
+// PasskeyLogin handles POST /server/auth/passkey/verify and its API mirror.
+func (h *Handler) PasskeyLogin(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
+    var req passkeyRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    key, _, ok := h.assertPasskey(r, model.ChallengeLogin, req.ChallengeID, req.Credential)
+    if !ok {
+        writeInvalidCredentials(w)
+        return
+    }
+    if key.UserType == model.UserTypeAdmin {
+        admin, err := h.DB.GetAdminByID(r.Context(), key.UserID)
+        if err != nil || admin.Disabled {
+            writeInvalidCredentials(w)
+            return
+        }
+        h.finishAdminLogin(w, r, admin, nil)
+        return
+    }
+    user, err := h.DB.GetUserByID(r.Context(), key.UserID)
+    if err != nil || user.Suspended || user.PurgeAfter != nil {
+        writeInvalidCredentials(w)
+        return
+    }
+    h.finishUserLogin(w, r, user, nil)
+}
+
+// passkeyList handles GET of the account's passkeys.
+func (h *Handler) passkeyList(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    keys, err := h.activePasskeys(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, passkeyViews(keys))
+}
+
+func (h *Handler) passkeyRename(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req passkeyRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    req.Name = strings.TrimSpace(req.Name)
+    if !validPasskeyName(req.Name) {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "A passkey name is 1 to 64 characters")
+        return
+    }
+    found, err := h.DB.RenamePasskey(r.Context(), a.userType, a.id, r.PathValue("passkey_id"), req.Name)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if !found {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
+}
+
+// passkeyDelete takes the current password.
+func (h *Handler) passkeyDelete(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req passkeyRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if !model.CheckPassword(a.passwordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return
+    }
+    found, err := h.DB.DeletePasskey(r.Context(), a.userType, a.id, r.PathValue("passkey_id"))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if !found {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
+}
+
+// Admin passkey routes.
+func (h *Handler) AdminPasskeySetup(w http.ResponseWriter, r *http.Request)    { h.adminMFA(w, r, h.passkeySetup) }
+func (h *Handler) AdminPasskeyRegister(w http.ResponseWriter, r *http.Request) { h.adminMFA(w, r, h.passkeyRegister) }
+func (h *Handler) AdminPasskeyReauth(w http.ResponseWriter, r *http.Request)   { h.adminMFA(w, r, h.passkeyReauth) }
+func (h *Handler) AdminPasskeyRename(w http.ResponseWriter, r *http.Request)   { h.adminMFA(w, r, h.passkeyRename) }
+func (h *Handler) AdminPasskeyDelete(w http.ResponseWriter, r *http.Request)   { h.adminMFA(w, r, h.passkeyDelete) }
+
+// User passkey routes.
+func (h *Handler) UserPasskeys(w http.ResponseWriter, r *http.Request)        { h.userMFA(w, r, h.passkeyList) }
+func (h *Handler) UserPasskeySetup(w http.ResponseWriter, r *http.Request)    { h.userMFA(w, r, h.passkeySetup) }
+func (h *Handler) UserPasskeyRegister(w http.ResponseWriter, r *http.Request) { h.userMFA(w, r, h.passkeyRegister) }
+func (h *Handler) UserPasskeyReauth(w http.ResponseWriter, r *http.Request)   { h.userMFA(w, r, h.passkeyReauth) }
+func (h *Handler) UserPasskeyDelete(w http.ResponseWriter, r *http.Request)   { h.userMFA(w, r, h.passkeyDelete) }
 ```
 
 ### Feature 3 — User auth handler (`src/handler/user_auth_handler.go`)
@@ -5951,9 +6650,74 @@ to `/server/{admin_path}` and users to `/users`.
       </div>
       <button type="submit" class="btn btn-full">Use a recovery key</button>
     </form>
+    <p><a href="/server/auth/passkey">Sign in with a passkey</a></p>
   </div>
 </div>
 {{end}}
+```
+
+### Passkey sign-in — `{TEMPLATE_DIR}/auth/passkey.html` (`GET /server/auth/passkey`)
+
+WebAuthn needs JavaScript; without it the page links the password form. The script is a static
+file, so a strict `script-src 'self'` policy holds.
+
+```html
+{{template "layout" .}}
+{{define "content"}}
+<div class="auth-container">
+  <div class="auth-card">
+    <h1 class="auth-title">Sign in with a passkey</h1>
+    <input type="hidden" id="csrf_token" value="{{.CSRFToken}}">
+    <noscript><p>Passkeys need JavaScript. <a href="/server/auth/login">Sign in with a password</a>.</p></noscript>
+    <p id="passkey-error" class="error" role="alert" hidden></p>
+    <button type="button" id="passkey-signin" class="btn btn-primary btn-full">Use a passkey</button>
+  </div>
+</div>
+<script src="/static/js/passkey.js" defer></script>
+{{end}}
+```
+
+`{static dir}/js/passkey.js` (served at `/static/js/passkey.js`):
+
+```js
+'use strict';
+const button = document.getElementById('passkey-signin');
+const error = document.getElementById('passkey-error');
+
+async function post(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': document.getElementById('csrf_token').value,
+    },
+    body: body ? JSON.stringify(body) : null,
+  });
+  const answer = await res.json();
+  if (!answer.ok) {
+    throw new Error(answer.message);
+  }
+  return answer.data;
+}
+
+button.addEventListener('click', async () => {
+  button.disabled = true;
+  error.hidden = true;
+  try {
+    const challenge = await post('/server/auth/passkey/challenge');
+    const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(challenge.options);
+    const credential = await navigator.credentials.get({ publicKey });
+    const data = await post('/server/auth/passkey/verify', {
+      challenge_id: challenge.challenge_id,
+      credential: credential.toJSON(),
+    });
+    window.location.assign(data.redirect || '/users');
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+    button.disabled = false;
+  }
+});
 ```
 
 ### Password reset request — `{TEMPLATE_DIR}/auth/password_reset_request.html`
@@ -6260,6 +7024,7 @@ Register HTML-serving routes alongside the API routes. Each HTML route renders t
 | GET | `/server/auth/password/forgot` | `auth/password_reset_request.html` | none |
 | GET | `/server/auth/password/reset/{token}` | `auth/password_reset_confirm.html` (does not consume the token) | none |
 | GET | `/server/auth/2fa` | `auth/two_factor.html` | partial session |
+| GET | `/server/auth/passkey` | `auth/passkey.html` | none |
 | GET | `/server/auth/verify/{token}` | `auth/verify_email.html` (does not consume the token) | none |
 | GET | `/server/auth/invite/user/{token}` | `auth/invite_accept.html` | none |
 | GET | `/server/auth/activate/{token}` | `auth/invite_accept.html` | none |
@@ -6277,7 +7042,7 @@ Find the router file. Add these route groups in middleware order:
 Allowlist → Blocklist → RateLimit → GeoIP → CSRF → Auth → Handler
 ```
 
-Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{token},password/forgot,password/reset/{token},invite/user/{token},activate/{token},2fa,recovery/use}` and their `/api/{api_version}/server/auth/*` mirrors. `Login` and `Logout` are mounted ONCE each and serve admins and users. Mount `RequireToken(db, "{project_name}")` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `RequireAdmin` finds no session.
+Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{token},password/forgot,password/reset/{token},invite/user/{token},activate/{token},2fa,recovery/use,passkey/challenge,passkey/verify}` and their `/api/{api_version}/server/auth/*` mirrors. `Login` and `Logout` are mounted ONCE each and serve admins and users. Mount `RequireToken(db, "{project_name}")` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `RequireAdmin` finds no session.
 
 Admin routes use the admin session middleware. User routes use the user session or token middleware. Public auth routes (login, register, reset) have no auth middleware but have rate limiting. `middleware.CSRFDouble` wraps every route in Step 9's frontend group and every non-token-authenticated route in Step 8's API group (i.e. everything reachable from a browser form) — it must sit outside `RequireAdmin`/`RequireUser` so the token check still runs, but does not need to wrap `RequireToken`-protected API routes (it also lets a `/api/` request with a Bearer token and no session cookie through, for the admin API), since Bearer-token clients are not vulnerable to cross-site form submission.
 
@@ -6496,6 +7261,10 @@ func (s *stubStore) GetAdminSessionByID(ctx context.Context, id string) (*model.
 }
 
 // No two-factor by default; mfaStore overrides these.
+func (s *stubStore) ListPasskeys(context.Context, string, int64) ([]model.Passkey, error) {
+    return nil, nil
+}
+
 func (s *stubStore) GetTOTP(context.Context, string, int64) (*model.TOTPSecret, error) {
     return nil, ErrNotFound
 }
@@ -7267,6 +8036,62 @@ func TestAdminTwoFactorFlow(t *testing.T) {
     data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
     if w.Code != http.StatusOK || data["remaining_keys"] != float64(9) {
         t.Fatalf("recovery: status = %d (%q)", w.Code, w.Body.String())
+    }
+}
+```
+
+### Passkeys (`src/handler/passkey_handler_test.go`)
+
+```go
+package handler
+
+import (
+    "context"
+    "net/http"
+    "testing"
+
+    "{MODULE}/src/model"
+)
+
+type passkeyStore struct {
+    stubStore
+    challenges map[string]*model.WebAuthnChallenge
+}
+
+func (s *passkeyStore) CreateWebAuthnChallenge(_ context.Context, c *model.WebAuthnChallenge) error {
+    s.challenges[c.ID] = c
+    return nil
+}
+
+func (s *passkeyStore) ConsumeWebAuthnChallenge(_ context.Context, id, _ string, _ int64) (*model.WebAuthnChallenge, error) {
+    c, ok := s.challenges[id]
+    if !ok {
+        return nil, ErrNotFound
+    }
+    delete(s.challenges, id)
+    return c, nil
+}
+
+func TestPasskeyChallengeAndUnknownAssertion(t *testing.T) {
+    store := &passkeyStore{challenges: map[string]*model.WebAuthnChallenge{}}
+    h := &Handler{DB: store, ServerName: "myapp", BaseURL: "https://example.test"}
+
+    w := postJSON(h.PasskeyChallenge, "/server/auth/passkey/challenge", "")
+    data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
+    id, _ := data["challenge_id"].(string)
+    if w.Code != http.StatusOK || store.challenges[id] == nil {
+        t.Fatalf("challenge: status = %d (%q)", w.Code, w.Body.String())
+    }
+    w = postJSON(h.PasskeyLogin, "/server/auth/passkey/verify", `{"challenge_id":"`+id+`","credential":{}}`)
+    if w.Code != http.StatusUnauthorized || len(store.challenges) != 0 {
+        t.Fatalf("bad assertion: status = %d (%q)", w.Code, w.Body.String())
+    }
+}
+
+func TestPasskeyNeedsHostName(t *testing.T) {
+    h := &Handler{DB: &passkeyStore{}, ServerName: "myapp", BaseURL: "http://192.0.2.1:8080"}
+    if w := postJSON(h.PasskeyChallenge, "/server/auth/passkey/challenge", ""); w.Code != http.StatusBadRequest {
+        t.Fatalf("status = %d (%q)", w.Code, w.Body.String())
     }
 }
 ```
