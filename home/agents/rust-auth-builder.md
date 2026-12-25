@@ -4837,11 +4837,56 @@ pub async fn revoke_org_token(
         Err(res) => res,
     }
 }
+
+async fn rotate_for(state: &AppState, owner_type: &str, owner_id: i64, token_id: i64) -> Response {
+    let token = match owned_token(state, owner_type, owner_id, token_id).await {
+        Ok(token) => token,
+        Err(res) => return res,
+    };
+    let prefix = match token.owner_type.as_str() {
+        "admin" => TOKEN_PREFIX_ADMIN,
+        "org" => TOKEN_PREFIX_ORG,
+        _ => TOKEN_PREFIX_USER,
+    };
+    let Ok((raw, hash)) = new_token_raw(prefix) else {
+        return server_error();
+    };
+    if state.db.replace_token_value(token.id, &hash, &raw[..8], &raw[raw.len() - 4..]).await.is_err() {
+        return server_error();
+    }
+    ok(json!({"id": token.id, "name": token.name, "token": raw}))
+}
+
+// POST /api/{api_version}/users/tokens/{token_id}/rotate (and the admin twin) — a new value, shown
+// once; name, scope and expiry stay.
+pub async fn rotate_token(
+    State(state): State<Arc<AppState>>,
+    admin: Option<Extension<AdminId>>,
+    user: Option<Extension<UserId>>,
+    Path(token_id): Path<i64>,
+) -> Response {
+    let Some((owner_type, owner_id)) = owner(admin, user) else {
+        return unauthenticated();
+    };
+    rotate_for(&state, &owner_type, owner_id, token_id).await
+}
+
+// POST /api/{api_version}/orgs/{slug}/tokens/{token_id}/rotate
+pub async fn rotate_org_token(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path((slug, token_id)): Path<(String, i64)>,
+) -> Response {
+    match org_owner(&state, &slug, user_id).await {
+        Ok((owner_type, owner_id)) => rotate_for(&state, &owner_type, owner_id, token_id).await,
+        Err(res) => res,
+    }
+}
 ```
 
 ### Feature 4 — Org handler (`src/handlers/org.rs`)
 
-Routes: `GET|POST /api/{api_version}/orgs` · `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` · `GET|POST /api/{api_version}/orgs/{slug}/members` · `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) · `POST /api/{api_version}/orgs/{slug}/invites` · `GET /api/{api_version}/orgs/invites/{token}`. All are behind `require_user`.
+Routes: `GET|POST /api/{api_version}/orgs` · `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` · `GET|POST /api/{api_version}/orgs/{slug}/members` · `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) · `DELETE /api/{api_version}/orgs/{slug}/members/me` (`leave_org`; web `POST /orgs/{slug}/members/leave`) · `POST /api/{api_version}/orgs/{slug}/invites` · `POST /api/{api_version}/orgs/invite/accept/{token}` (web `GET|POST /orgs/invite/accept/{token}`; the GET needs no session and only renders the confirmation). All other routes are behind `require_user`. Token rotation: `POST .../tokens/{token_id}/rotate` beside each token route group (`rotate_token`, `rotate_org_token`).
 
 ```rust
 use crate::handlers::response::Page;
@@ -4864,8 +4909,9 @@ use crate::state::AppState;
 
 const ORG_NOT_FOUND: &str = "Organization not found";
 const ORG_INVITE_PREFIX: &str = "oiv_";
-// Org invites live for 7 days.
+// Org invites live for 7 days unless the inviter chooses otherwise, at most 30.
 const ORG_INVITE_TTL: i64 = 7 * 24 * 3600;
+const MAX_ORG_INVITE_TTL: i64 = 30 * 24 * 3600;
 
 fn not_found() -> Response {
     err(StatusCode::NOT_FOUND, "NOT_FOUND", ORG_NOT_FOUND)
@@ -5062,16 +5108,31 @@ pub async fn list_members(
 
 #[derive(Debug, Deserialize)]
 pub struct AddMemberRequest {
-    pub username: String,
+    pub user_id: i64,
+    #[serde(default)]
     pub role: String,
 }
 
-// POST /api/{api_version}/orgs/{slug}/members — owner/org-admin add an existing user.
+// Defaults the role to `member` and checks the caller may grant it: admins only `member`.
+fn grantable_role(caller: &str, role: &mut String) -> Result<(), Response> {
+    if role.is_empty() {
+        *role = "member".to_string();
+    }
+    if role != "admin" && role != "member" {
+        return Err(err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member"));
+    }
+    if role == "admin" && caller != "owner" {
+        return Err(forbidden());
+    }
+    Ok(())
+}
+
+// POST /api/{api_version}/orgs/{slug}/members — an existing active user by id.
 pub async fn add_member(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
-    Input(body): Input<AddMemberRequest>,
+    Input(mut body): Input<AddMemberRequest>,
 ) -> Response {
     let (org, role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -5081,19 +5142,48 @@ pub async fn add_member(
     if !can_manage(&role) {
         return forbidden();
     }
-    if body.role != "admin" && body.role != "member" {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member");
+    if let Err(res) = grantable_role(&role, &mut body.role) {
+        return res;
     }
-    let target = match state.db.get_user_by_username(&body.username).await {
-        Ok(Some(user)) => user,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
+    let target = match state.db.get_user(body.user_id).await {
+        Ok(Some(user)) if !user.suspended && user.purge_after.is_none() => user,
+        Ok(_) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
         Err(_) => return server_error(),
     };
+    match state.db.get_org_member(org.id, target.id).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return err(StatusCode::CONFLICT, "CONFLICT", "Already a member"),
+        Err(_) => return server_error(),
+    }
     let now = chrono::Utc::now().timestamp();
     if state.db.add_org_member(org.id, target.id, &body.role, now).await.is_err() {
         return server_error();
     }
-    created(json!({"username": target.username, "role": body.role}))
+    created(json!({"org_id": org.id, "user_id": target.id, "role": body.role, "created_at": rfc3339(now)}))
+}
+
+fn rfc3339(unix: i64) -> String {
+    chrono::DateTime::from_timestamp(unix, 0).map_or_else(String::new, |t| t.to_rfc3339())
+}
+
+// DELETE /api/{api_version}/orgs/{slug}/members/me and POST /orgs/{slug}/members/leave
+pub async fn leave_org(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path(slug): Path<String>,
+) -> Response {
+    let org = match load_org(&state, &slug, user_id).await {
+        Ok(Some((org, _))) => org,
+        Ok(None) => return not_found(),
+        Err(_) => return server_error(),
+    };
+    if org.owner_id == user_id {
+        return err(StatusCode::CONFLICT, "LAST_OWNER", "Transfer ownership before leaving");
+    }
+    match state.db.remove_org_member(org.id, user_id).await {
+        Ok(()) => ok_empty(),
+        Err(_) => server_error(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -5171,10 +5261,15 @@ pub async fn remove_member(
 #[derive(Debug, Deserialize)]
 pub struct OrgInviteRequest {
     pub email: String,
+    #[serde(default)]
     pub role: String,
+    // RFC 3339, at most 30 days ahead; empty = 7 days
+    #[serde(default)]
+    pub expires_at: String,
 }
 
-// POST /api/{api_version}/orgs/{slug}/invites — owner/org-admin only.
+// POST /api/{api_version}/orgs/{slug}/invites — the raw token exists only in the email: without
+// working mail nothing is stored.
 pub async fn create_invite(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
@@ -5189,39 +5284,37 @@ pub async fn create_invite(
     if !can_manage(&role) {
         return forbidden();
     }
-    if body.role != "admin" && body.role != "member" {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member");
+    if let Err(res) = grantable_role(&role, &mut body.role) {
+        return res;
     }
     body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = crate::models::user::validate_email(&body.email) {
         return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
     }
+    let now = chrono::Utc::now().timestamp();
+    let mut expires_at = now + ORG_INVITE_TTL;
+    if !body.expires_at.is_empty() {
+        expires_at = match chrono::DateTime::parse_from_rfc3339(&body.expires_at) {
+            Ok(at) if at.timestamp() > now && at.timestamp() <= now + MAX_ORG_INVITE_TTL => at.timestamp(),
+            _ => return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "expires_at must be within 30 days"),
+        };
+    }
+    match state.db.has_pending_org_invite(org.id, &body.email, now).await {
+        Ok(false) => {}
+        Ok(true) => return err(StatusCode::CONFLICT, "CONFLICT", "An invitation is already pending"),
+        Err(_) => return server_error(),
+    }
+    let undeliverable =
+        || err(StatusCode::SERVICE_UNAVAILABLE, "INVITE_DELIVERY_UNAVAILABLE", "Email is not available");
+    if !state.mailer.is_configured() {
+        return undeliverable();
+    }
     let (Ok((raw, token_hash)), Ok(invite_id)) = (new_token_raw(ORG_INVITE_PREFIX), new_session_id())
     else {
         return server_error();
     };
-    let now = chrono::Utc::now().timestamp();
-    let invite = OrgInvite {
-        id: invite_id,
-        org_id: org.id,
-        email: body.email.clone(),
-        role: body.role.clone(),
-        invited_by: user_id,
-        token_hash,
-        created_at: now,
-        expires_at: now + ORG_INVITE_TTL,
-        accepted: false,
-    };
-    if state.db.create_org_invite(&invite).await.is_err() {
-        return server_error();
-    }
-    let link = format!(
-        "{}/api/{}/orgs/invites/{}",
-        state.cfg.server.base_url.trim_end_matches('/'),
-        state.cfg.server.api_version,
-        raw
-    );
-    let _ = state
+    let link = format!("{}/orgs/invite/accept/{}", state.cfg.server.base_url.trim_end_matches('/'), raw);
+    let sent = state
         .mailer
         .send(
             &body.email,
@@ -5229,10 +5322,35 @@ pub async fn create_invite(
             &format!("Accept the invite: {link}"),
         )
         .await;
-    created(json!({"email": body.email, "role": body.role, "expires_at": invite.expires_at}))
+    if sent.is_err() {
+        return undeliverable();
+    }
+    let invite = OrgInvite {
+        id: invite_id.clone(),
+        org_id: org.id,
+        email: body.email.clone(),
+        role: body.role.clone(),
+        invited_by: user_id,
+        token_hash,
+        created_at: now,
+        expires_at,
+        accepted: false,
+    };
+    if state.db.create_org_invite(&invite).await.is_err() {
+        return server_error();
+    }
+    created(json!({
+        "id": invite_id,
+        "email": body.email,
+        "role": body.role,
+        "expires_at": rfc3339(expires_at),
+        "status": "pending",
+        "delivery": "sent",
+    }))
 }
 
-// GET /api/{api_version}/orgs/invites/{token} — any logged-in user accepts.
+// POST /orgs/invite/accept/{token} and POST /api/{api_version}/orgs/invite/accept/{token}. The web
+// GET only renders the confirmation.
 pub async fn accept_invite(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
@@ -5240,14 +5358,21 @@ pub async fn accept_invite(
 ) -> Response {
     let now = chrono::Utc::now().timestamp();
     let invite = match state.db.get_org_invite(&hash_token(&token)).await {
-        Ok(Some(invite)) => invite,
-        Ok(None) => {
-            return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
-        }
+        Ok(Some(invite)) if !invite.accepted && now <= invite.expires_at => invite,
+        Ok(_) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
         Err(_) => return server_error(),
     };
-    if invite.accepted || now > invite.expires_at {
-        return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
+    let user = match state.db.get_user(user_id).await {
+        Ok(Some(user)) => user,
+        _ => return server_error(),
+    };
+    if !user.email_verified || !user.email.eq_ignore_ascii_case(&invite.email) {
+        return err(StatusCode::FORBIDDEN, "INVITE_EMAIL_MISMATCH", "This invitation is for another account");
+    }
+    match state.db.get_org_member(invite.org_id, user_id).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return err(StatusCode::CONFLICT, "CONFLICT", "Already a member"),
+        Err(_) => return server_error(),
     }
     if state.db.add_org_member(invite.org_id, user_id, &invite.role, now).await.is_err() {
         return server_error();
@@ -5255,11 +5380,7 @@ pub async fn accept_invite(
     if state.db.mark_org_invite_accepted(&invite.id).await.is_err() {
         return server_error();
     }
-    ok(json!({
-        "org_id": invite.org_id,
-        "role": invite.role,
-        "message": "Invite accepted. Welcome to the organization",
-    }))
+    ok(json!({"org_id": invite.org_id, "role": invite.role, "redirect": "/orgs"}))
 }
 ```
 
@@ -5614,6 +5735,8 @@ pub trait HandlerDb: Send + Sync {
     async fn update_org_member_role(&self, org_id: i64, user_id: i64, role: &str) -> sqlx::Result<()>;
     async fn remove_org_member(&self, org_id: i64, user_id: i64) -> sqlx::Result<()>;
     async fn create_org_invite(&self, invite: &crate::models::org::OrgInvite) -> sqlx::Result<()>;
+    // An unaccepted, unexpired invite of this address.
+    async fn has_pending_org_invite(&self, org_id: i64, email: &str, now: i64) -> sqlx::Result<bool>;
     async fn get_org_invite(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::org::OrgInvite>>;
     async fn mark_org_invite_accepted(&self, id: &str) -> sqlx::Result<()>;
 

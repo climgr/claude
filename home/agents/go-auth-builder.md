@@ -2421,6 +2421,8 @@ type Store interface {
     UpdateOrgMemberRole(ctx context.Context, orgID, userID int64, role string) error
     RemoveOrgMember(ctx context.Context, orgID, userID int64) error
     CreateOrgInvite(ctx context.Context, i *model.OrgInvite) error
+    // HasPendingOrgInvite reports an unaccepted, unexpired invite of this address.
+    HasPendingOrgInvite(ctx context.Context, orgID int64, email string, now int64) (bool, error)
     GetOrgInviteByTokenHash(ctx context.Context, hash string) (*model.OrgInvite, error)
     MarkOrgInviteAccepted(ctx context.Context, id string) error
 
@@ -4797,6 +4799,29 @@ func (h *Handler) RevokeToken(w http.ResponseWriter, r *http.Request) {
     }
     writeOK(w, http.StatusOK, nil)
 }
+
+// RotateToken handles POST .../tokens/{token_id}/rotate (user, admin and org tokens): a new value,
+// shown once; name, scope and expiry stay.
+func (h *Handler) RotateToken(w http.ResponseWriter, r *http.Request) {
+    token, ok := h.ownedToken(w, r)
+    if !ok {
+        return
+    }
+    prefix := map[string]string{"admin": model.TokenPrefixAdmin, "org": model.TokenPrefixOrg}[token.OwnerType]
+    if prefix == "" {
+        prefix = model.TokenPrefixUser
+    }
+    raw, hash, err := model.NewTokenRaw(prefix)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.ReplaceTokenValue(r.Context(), token.ID, hash, raw[:8], raw[len(raw)-4:]); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"id": token.ID, "name": token.Name, "token": raw})
+}
 ```
 
 ### Feature 4 — Org handler (`src/handler/org_handler.go`)
@@ -4805,15 +4830,17 @@ Routes, all behind `RequireUser`: `GET|POST /api/{api_version}/orgs` ·
 `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` ·
 `GET|POST /api/{api_version}/orgs/{slug}/members` ·
 `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) ·
+`DELETE /api/{api_version}/orgs/{slug}/members/me` (`LeaveOrg`; web `POST /orgs/{slug}/members/leave`) ·
 `POST /api/{api_version}/orgs/{slug}/invites` ·
-`GET /api/{api_version}/orgs/invites/{token}`.
+`POST /api/{api_version}/orgs/invite/accept/{token}` (web `GET|POST /orgs/invite/accept/{token}`; the GET
+needs no session and only renders the confirmation).
+Token rotation: `POST .../tokens/{token_id}/rotate` beside each token route group (`RotateToken`).
 
 ```go
 package handler
 
 import (
     "errors"
-    "fmt"
     "net/http"
     "strconv"
     "strings"
@@ -4822,7 +4849,10 @@ import (
     "{MODULE}/src/model"
 )
 
-const orgInviteTTL = 7 * 24 * 3600
+const (
+    orgInviteTTL    = 7 * 24 * 3600
+    maxOrgInviteTTL = 30 * 24 * 3600
+)
 
 // orgContext loads the org named in the path plus the caller's membership.
 func (h *Handler) orgContext(w http.ResponseWriter, r *http.Request) (*model.Org, *model.OrgMember, bool) {
@@ -4987,12 +5017,12 @@ func (h *Handler) ListOrgMembers(w http.ResponseWriter, r *http.Request) {
 }
 
 type addMemberRequest struct {
-    Username string `json:"username"`
-    Role     string `json:"role"`
+    UserID int64  `json:"user_id"`
+    Role   string `json:"role"`
 }
 
-// AddOrgMember handles POST /api/{api_version}/orgs/{slug}/members — owner or
-// org-admin adds an existing account straight into the org.
+// AddOrgMember handles POST /api/{api_version}/orgs/{slug}/members: an existing user by id.
+// An org admin may add only `member`; an owner `member` or `admin`.
 func (h *Handler) AddOrgMember(w http.ResponseWriter, r *http.Request) {
     org, member, ok := h.orgContext(w, r)
     if !ok {
@@ -5006,25 +5036,65 @@ func (h *Handler) AddOrgMember(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
-    if req.Role != "admin" && req.Role != "member" {
-        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Role must be admin or member")
+    if !grantableRole(w, member, &req.Role) {
         return
     }
-    user, err := h.DB.GetUserByUsername(r.Context(), req.Username)
-    if err != nil || user == nil {
+    user, err := h.DB.GetUserByID(r.Context(), req.UserID)
+    if err != nil || user == nil || user.Suspended || user.PurgeAfter != nil {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
         return
     }
+    existing, err := h.DB.GetOrgMember(r.Context(), org.ID, user.ID)
+    if err != nil && !errors.Is(err, ErrNotFound) {
+        writeInternal(w)
+        return
+    }
+    if existing != nil {
+        writeErr(w, http.StatusConflict, "CONFLICT", "Already a member")
+        return
+    }
+    now := time.Now().Unix()
     if err := h.DB.AddOrgMember(r.Context(), &model.OrgMember{
-        OrgID:    org.ID,
-        UserID:   user.ID,
-        Role:     req.Role,
-        JoinedAt: time.Now().Unix(),
+        OrgID: org.ID, UserID: user.ID, Role: req.Role, JoinedAt: now,
     }); err != nil {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusCreated, map[string]any{"username": user.Username, "role": req.Role})
+    writeOK(w, http.StatusCreated, map[string]any{"org_id": org.ID, "user_id": user.ID, "role": req.Role, "created_at": rfc3339(now)})
+}
+
+// grantableRole defaults the role to `member` and checks the caller may grant it.
+func grantableRole(w http.ResponseWriter, caller *model.OrgMember, role *string) bool {
+    if *role == "" {
+        *role = "member"
+    }
+    if *role != "admin" && *role != "member" {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "Role must be admin or member")
+        return false
+    }
+    if *role == "admin" && caller.Role != "owner" {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Only an owner can grant admin")
+        return false
+    }
+    return true
+}
+
+// LeaveOrg handles DELETE /api/{api_version}/orgs/{slug}/members/me and
+// POST /orgs/{slug}/members/leave.
+func (h *Handler) LeaveOrg(w http.ResponseWriter, r *http.Request) {
+    org, member, ok := h.orgContext(w, r)
+    if !ok {
+        return
+    }
+    if member.UserID == org.OwnerID {
+        writeErr(w, http.StatusConflict, "LAST_OWNER", "Transfer ownership before leaving")
+        return
+    }
+    if err := h.DB.RemoveOrgMember(r.Context(), org.ID, member.UserID); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
 }
 
 type changeRoleRequest struct {
@@ -5110,9 +5180,12 @@ func (h *Handler) RemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 type orgInviteRequest struct {
     Email string `json:"email"`
     Role  string `json:"role"`
+    // RFC 3339, at most 30 days ahead; empty = 7 days
+    ExpiresAt string `json:"expires_at"`
 }
 
-// CreateOrgInvite handles POST /api/{api_version}/orgs/{slug}/invites.
+// CreateOrgInvite handles POST /api/{api_version}/orgs/{slug}/invites. The raw token exists only
+// in the email: without working mail nothing is stored.
 func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
     org, member, ok := h.orgContext(w, r)
     if !ok {
@@ -5131,8 +5204,30 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
         writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
         return
     }
-    if req.Role != "admin" && req.Role != "member" {
-        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Role must be admin or member")
+    if !grantableRole(w, member, &req.Role) {
+        return
+    }
+    now := time.Now().Unix()
+    expiresAt := now + orgInviteTTL
+    if req.ExpiresAt != "" {
+        at, err := time.Parse(time.RFC3339, req.ExpiresAt)
+        if err != nil || at.Unix() <= now || at.Unix() > now+maxOrgInviteTTL {
+            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "expires_at must be within 30 days")
+            return
+        }
+        expiresAt = at.Unix()
+    }
+    pending, err := h.DB.HasPendingOrgInvite(r.Context(), org.ID, req.Email, now)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if pending {
+        writeErr(w, http.StatusConflict, "CONFLICT", "An invitation is already pending")
+        return
+    }
+    if h.Mail == nil || !h.Mail.Configured() {
+        writeErr(w, http.StatusServiceUnavailable, "INVITE_DELIVERY_UNAVAILABLE", "Email is not available")
         return
     }
     raw, hash, err := model.NewTokenRaw("")
@@ -5145,7 +5240,12 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    now := time.Now().Unix()
+    link := h.BaseURL + "/orgs/invite/accept/" + raw
+    if err := h.Mail.Send(r.Context(), req.Email,
+        "You have been invited to "+org.DisplayName, "Accept the invite: "+link); err != nil {
+        writeErr(w, http.StatusServiceUnavailable, "INVITE_DELIVERY_UNAVAILABLE", "Email is not available")
+        return
+    }
     if err := h.DB.CreateOrgInvite(r.Context(), &model.OrgInvite{
         ID:        id,
         OrgID:     org.ID,
@@ -5154,43 +5254,50 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
         InvitedBy: userIDFrom(r),
         TokenHash: hash,
         CreatedAt: now,
-        ExpiresAt: now + orgInviteTTL,
+        ExpiresAt: expiresAt,
     }); err != nil {
         writeInternal(w)
         return
     }
-    link := fmt.Sprintf("%s/api/{api_version}/orgs/invites/%s", h.BaseURL, raw)
-    data := map[string]any{"email": req.Email, "role": req.Role, "expires_at": now + orgInviteTTL}
-    if h.Mail != nil && h.Mail.Configured() {
-        if err := h.Mail.Send(r.Context(), req.Email,
-            "You have been invited to "+org.DisplayName, "Accept the invite: "+link); err != nil {
-            writeInternal(w)
-            return
-        }
-    } else {
-        data["invite_url"] = link
-    }
-    writeOK(w, http.StatusCreated, data)
+    writeOK(w, http.StatusCreated, map[string]any{
+        "id": id, "email": req.Email, "role": req.Role,
+        "expires_at": rfc3339(expiresAt), "status": "pending", "delivery": "sent",
+    })
 }
 
-// AcceptOrgInvite handles GET /api/{api_version}/orgs/invites/{token} for any
-// logged-in user.
+// AcceptOrgInvite handles POST /orgs/invite/accept/{token} and
+// POST /api/{api_version}/orgs/invite/accept/{token}. The web GET only renders the confirmation.
 func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
     defer responseFloor(time.Now())
     invite, err := h.DB.GetOrgInviteByTokenHash(r.Context(), model.HashToken(pathParam(r, "token")))
-    if err != nil || invite == nil || invite.Accepted {
+    now := time.Now().Unix()
+    if err != nil || invite == nil || invite.Accepted || now > invite.ExpiresAt {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
-    if time.Now().Unix() > invite.ExpiresAt {
-        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+    user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if !user.EmailVerified || !strings.EqualFold(user.Email, invite.Email) {
+        writeErr(w, http.StatusForbidden, "INVITE_EMAIL_MISMATCH", "This invitation is for another account")
+        return
+    }
+    existing, err := h.DB.GetOrgMember(r.Context(), invite.OrgID, user.ID)
+    if err != nil && !errors.Is(err, ErrNotFound) {
+        writeInternal(w)
+        return
+    }
+    if existing != nil {
+        writeErr(w, http.StatusConflict, "CONFLICT", "Already a member")
         return
     }
     if err := h.DB.AddOrgMember(r.Context(), &model.OrgMember{
         OrgID:    invite.OrgID,
-        UserID:   userIDFrom(r),
+        UserID:   user.ID,
         Role:     invite.Role,
-        JoinedAt: time.Now().Unix(),
+        JoinedAt: now,
     }); err != nil {
         writeInternal(w)
         return
@@ -5199,11 +5306,7 @@ func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{
-        "org_id":  invite.OrgID,
-        "role":    invite.Role,
-        "message": "Invite accepted. Welcome to the organization",
-    })
+    writeOK(w, http.StatusOK, map[string]any{"org_id": invite.OrgID, "role": invite.Role, "redirect": "/orgs"})
 }
 ```
 
@@ -6358,6 +6461,34 @@ func TestAdminDisable(t *testing.T) {
     store.target.Role = model.RoleSuperadmin
     if w := postJSON(h.AdminDisable, "/x", body); w.Code != http.StatusConflict {
         t.Fatalf("primary admin: status = %d, want 409", w.Code)
+    }
+}
+
+// orgStore is one org owned by user 1; the caller holds `role`.
+type orgStore struct {
+    stubStore
+    role string
+}
+
+func (s *orgStore) GetOrgBySlug(context.Context, string) (*model.Org, error) {
+    return &model.Org{ID: 1, Slug: "acme", OwnerID: 1}, nil
+}
+func (s *orgStore) GetOrgMember(context.Context, int64, int64) (*model.OrgMember, error) {
+    return &model.OrgMember{OrgID: 1, UserID: 1, Role: s.role}, nil
+}
+
+// TestOrgRoleRules pins who may grant admin and that the owner cannot leave.
+func TestOrgRoleRules(t *testing.T) {
+    h := newTestHandler(&orgStore{role: "admin"})
+    if w := postJSON(h.CreateOrgInvite, "/x", `{"email":"a@example.org","role":"admin"}`); w.Code != http.StatusForbidden {
+        t.Fatalf("admin grant: status = %d (%q)", w.Code, w.Body.String())
+    }
+    r := httptest.NewRequest(http.MethodDelete, "/x", nil)
+    r = r.WithContext(context.WithValue(r.Context(), middleware.CtxUserID, int64(1)))
+    w := httptest.NewRecorder()
+    h.LeaveOrg(w, r)
+    if w.Code != http.StatusConflict || decodeEnvelope(t, w)["error"] != "LAST_OWNER" {
+        t.Fatalf("leave: status = %d (%q)", w.Code, w.Body.String())
     }
 }
 
