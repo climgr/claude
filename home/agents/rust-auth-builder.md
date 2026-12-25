@@ -472,9 +472,19 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     -- set TXT _verify.{domain} to this value
     verify_token    TEXT UNIQUE NOT NULL,
     ssl_enabled     INTEGER NOT NULL DEFAULT 0,
-    ssl_cert_path   TEXT,
-    ssl_key_path    TEXT,
+    -- none, pending, active, expired, error
+    ssl_status      TEXT NOT NULL DEFAULT 'none',
+    -- http-01, tls-alpn-01, dns-01
+    ssl_challenge   TEXT,
+    -- DNS provider and its encrypted lego environment variables (dns-01 only)
+    ssl_provider    TEXT,
+    ssl_credentials TEXT,
+    -- encrypted PEM
+    ssl_cert_pem    TEXT,
+    ssl_key_pem     TEXT,
+    ssl_issued_at   INTEGER,
     ssl_expires_at  INTEGER,
+    ssl_last_error  TEXT,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 );
@@ -1464,13 +1474,25 @@ pub struct CustomDomain {
     pub domain: String,
     // "user" | "org"
     pub owner_type: String,
+    #[serde(skip_serializing)]
     pub owner_id: i64,
     pub verified: bool,
     pub verify_token: String,
     pub ssl_enabled: bool,
-    pub ssl_cert_path: Option<String>,
-    pub ssl_key_path: Option<String>,
+    // "none" | "pending" | "active" | "expired" | "error"
+    pub ssl_status: String,
+    pub ssl_challenge: Option<String>,
+    pub ssl_provider: Option<String>,
+    // encrypted values are never serialized
+    #[serde(skip_serializing)]
+    pub ssl_credentials: Option<String>,
+    #[serde(skip_serializing)]
+    pub ssl_cert_pem: Option<String>,
+    #[serde(skip_serializing)]
+    pub ssl_key_pem: Option<String>,
+    pub ssl_issued_at: Option<i64>,
     pub ssl_expires_at: Option<i64>,
+    pub ssl_last_error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -6525,7 +6547,7 @@ pub async fn accept_invite(
 
 ### Feature 5 — Domain handler (`src/handlers/domain.rs`)
 
-Routes, all behind `require_user`, once under `/api/{api_version}/users/domains` and once under `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` · `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns`. The `ssl` routes of the template need the project's ACME service and are not built here.
+Routes, all behind `require_user`, once under `/api/{api_version}/users/domains` and once under `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` · `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` · `GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.rs`, below).
 
 ```rust
 use crate::handlers::response::Page;
@@ -6573,7 +6595,7 @@ async fn domain_owner(state: &AppState, params: &RawPathParams, user_id: i64) ->
 }
 
 // The {domain} of the path; another owner's domain is 404.
-async fn owned_domain(state: &AppState, params: &RawPathParams, user_id: i64) -> Result<CustomDomain, Response> {
+pub(crate) async fn owned_domain(state: &AppState, params: &RawPathParams, user_id: i64) -> Result<CustomDomain, Response> {
     let (owner_type, owner_id) = domain_owner(state, params, user_id).await?;
     let name = param(params, "domain").unwrap_or_default().to_lowercase();
     let found = state.db.get_domain(&name).await.map_err(|_| server_error())?;
@@ -6766,6 +6788,232 @@ pub async fn verify_domain(
 
 Once a domain is verified, SSL issuance is handled by the project's `rustls-acme` task (it picks up verified rows), not by this handler — the handler's job ends at flipping `verified`.
 
+#### Custom-domain SSL (`src/handlers/domain_ssl.rs`)
+
+Certificates come from the project's ACME service behind `CertIssuer`; `AppState` carries it as
+`certs: Option<Arc<dyn CertIssuer>>` and `None` answers `503 SSL_UNAVAILABLE`. Credentials,
+certificate and key are stored encrypted. Schedule `renew_domain_certs` as the
+`custom_domain_ssl_renewal` task (daily at `0 4 * * *`).
+
+```rust
+use async_trait::async_trait;
+use axum::{
+    extract::{RawPathParams, State},
+    http::StatusCode,
+    response::Response,
+    Extension,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::Arc};
+
+use crate::handlers::domain::owned_domain;
+use crate::handlers::response::{err, ok, server_error, Input};
+use crate::middlewares::auth::UserId;
+use crate::models::domain::CustomDomain;
+use crate::models::mfa::{decrypt_secret, encrypt_secret};
+use crate::state::AppState;
+
+// How long before expiry a certificate is renewed, in seconds.
+const RENEW_BEFORE: i64 = 30 * 24 * 60 * 60;
+
+pub struct IssuedCert {
+    pub cert_pem: String,
+    pub key_pem: String,
+    // the challenge that was used
+    pub challenge: String,
+    pub expires_at: i64,
+}
+
+#[async_trait]
+pub trait CertIssuer: Send + Sync {
+    // Constructs the DNS provider without touching any record.
+    fn validate_provider(&self, provider: &str, credentials: &HashMap<String, String>) -> anyhow::Result<()>;
+    // `challenge` is "auto", "http-01", "tls-alpn-01" or "dns-01"; provider and credentials are for dns-01.
+    async fn issue(
+        &self,
+        domain: &str,
+        challenge: &str,
+        provider: &str,
+        credentials: &HashMap<String, String>,
+    ) -> anyhow::Result<IssuedCert>;
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DomainSslRequest {
+    // "auto" (or empty), "http-01", "tls-alpn-01" or "dns-01"
+    pub challenge: String,
+    pub provider: String,
+    // the flat map of lego environment variables, as an object or a form string
+    pub credentials: Value,
+}
+
+fn rfc3339(at: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+fn ssl_view(d: &CustomDomain) -> Value {
+    json!({
+        "domain": d.domain,
+        "ssl_status": d.ssl_status,
+        "ssl_challenge": d.ssl_challenge,
+        "ssl_issued_at": d.ssl_issued_at.and_then(rfc3339),
+        "ssl_expires_at": d.ssl_expires_at.and_then(rfc3339),
+    })
+}
+
+fn credential_map(raw: &Value) -> Option<HashMap<String, String>> {
+    match raw {
+        Value::String(text) => serde_json::from_str(text).ok(),
+        other => serde_json::from_value(other.clone()).ok(),
+    }
+}
+
+fn stored_credentials(state: &AppState, d: &CustomDomain) -> Option<HashMap<String, String>> {
+    match &d.ssl_credentials {
+        None => Some(HashMap::new()),
+        Some(sealed) => {
+            let plain = decrypt_secret(&state.cfg.server.auth.encryption_key, sealed)?;
+            serde_json::from_str(&plain).ok()
+        }
+    }
+}
+
+// Obtains and stores a certificate; a failure is recorded on the domain.
+async fn issue_certificate(state: &AppState, issuer: &dyn CertIssuer, d: &mut CustomDomain) -> Result<(), ()> {
+    let credentials = stored_credentials(state, d).ok_or(())?;
+    let provider = d.ssl_provider.clone().unwrap_or_default();
+    let challenge = if provider.is_empty() {
+        d.ssl_challenge.clone().unwrap_or_else(|| "auto".to_string())
+    } else {
+        "dns-01".to_string()
+    };
+    let issued = match issuer.issue(&d.domain, &challenge, &provider, &credentials).await {
+        Ok(issued) => issued,
+        Err(e) => {
+            d.ssl_status = "error".to_string();
+            d.ssl_last_error = Some(e.to_string());
+            state.db.save_domain_ssl(d).await.map_err(|_| ())?;
+            return Err(());
+        }
+    };
+    let key = &state.cfg.server.auth.encryption_key;
+    d.ssl_cert_pem = Some(encrypt_secret(key, &issued.cert_pem).map_err(|_| ())?);
+    d.ssl_key_pem = Some(encrypt_secret(key, &issued.key_pem).map_err(|_| ())?);
+    d.ssl_challenge = Some(issued.challenge);
+    d.ssl_issued_at = Some(chrono::Utc::now().timestamp());
+    d.ssl_expires_at = Some(issued.expires_at);
+    d.ssl_status = "active".to_string();
+    d.ssl_enabled = true;
+    d.ssl_last_error = None;
+    state.db.save_domain_ssl(d).await.map_err(|_| ())
+}
+
+// The issuer and the verified, owned domain of a route that changes its certificate.
+async fn ssl_domain(
+    state: &AppState,
+    params: &RawPathParams,
+    user_id: i64,
+) -> Result<(Arc<dyn CertIssuer>, CustomDomain), Response> {
+    let domain = owned_domain(state, params, user_id).await?;
+    let Some(issuer) = state.certs.clone() else {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "SSL_UNAVAILABLE", "Certificate issuance is not available"));
+    };
+    if !domain.verified {
+        return Err(err(StatusCode::BAD_REQUEST, "DOMAIN_NOT_VERIFIED", "Verify the domain first"));
+    }
+    Ok((issuer, domain))
+}
+
+async fn answer_issue(state: &AppState, issuer: &dyn CertIssuer, mut domain: CustomDomain) -> Response {
+    match issue_certificate(state, issuer, &mut domain).await {
+        Ok(()) => ok(ssl_view(&domain)),
+        Err(()) => err(StatusCode::INTERNAL_SERVER_ERROR, "SSL_ISSUANCE_FAILED", "Certificate issuance failed"),
+    }
+}
+
+// GET {base}/{domain}/ssl
+pub async fn domain_ssl(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
+) -> Response {
+    match owned_domain(&state, &params, user_id).await {
+        Ok(domain) => ok(ssl_view(&domain)),
+        Err(res) => res,
+    }
+}
+
+// POST {base}/{domain}/ssl
+pub async fn configure_domain_ssl(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
+    Input(body): Input<DomainSslRequest>,
+) -> Response {
+    let (issuer, mut domain) = match ssl_domain(&state, &params, user_id).await {
+        Ok(found) => found,
+        Err(res) => return res,
+    };
+    domain.ssl_challenge = match body.challenge.as_str() {
+        "" | "auto" => None,
+        "http-01" | "tls-alpn-01" | "dns-01" => Some(body.challenge.clone()),
+        _ => return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Unknown challenge"),
+    };
+    domain.ssl_provider = None;
+    domain.ssl_credentials = None;
+    if body.challenge == "dns-01" || !body.provider.is_empty() {
+        let Some(credentials) = credential_map(&body.credentials) else {
+            return err(StatusCode::BAD_REQUEST, "SSL_CREDENTIALS_INVALID", "DNS credentials are required");
+        };
+        if body.provider.is_empty() {
+            return err(StatusCode::BAD_REQUEST, "SSL_PROVIDER_INVALID", "A DNS provider is required");
+        }
+        if issuer.validate_provider(&body.provider, &credentials).is_err() {
+            return err(StatusCode::BAD_REQUEST, "SSL_CREDENTIALS_INVALID", "DNS credentials validation failed");
+        }
+        let Ok(plain) = serde_json::to_string(&credentials) else {
+            return server_error();
+        };
+        let Ok(sealed) = encrypt_secret(&state.cfg.server.auth.encryption_key, &plain) else {
+            return server_error();
+        };
+        domain.ssl_provider = Some(body.provider);
+        domain.ssl_credentials = Some(sealed);
+        domain.ssl_challenge = Some("dns-01".to_string());
+    }
+    answer_issue(&state, issuer.as_ref(), domain).await
+}
+
+// POST {base}/{domain}/ssl/renew
+pub async fn renew_domain_ssl(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
+) -> Response {
+    match ssl_domain(&state, &params, user_id).await {
+        Ok((issuer, domain)) => answer_issue(&state, issuer.as_ref(), domain).await,
+        Err(res) => res,
+    }
+}
+
+// Renews every certificate close to expiry and returns how many failed.
+pub async fn renew_domain_certs(state: &AppState) -> sqlx::Result<usize> {
+    let Some(issuer) = state.certs.clone() else {
+        return Ok(0);
+    };
+    let before = chrono::Utc::now().timestamp() + RENEW_BEFORE;
+    let mut failed = 0;
+    for mut domain in state.db.list_domains_for_renewal(before).await? {
+        if issue_certificate(state, issuer.as_ref(), &mut domain).await.is_err() {
+            failed += 1;
+        }
+    }
+    Ok(failed)
+}
+```
+
 ### DB and mail surface these handlers require
 
 Beyond `AuthDb` (Step 6) and `RateLimitDb` (Step 7), the `db` module must expose:
@@ -6917,6 +7165,10 @@ pub trait HandlerDb: Send + Sync {
     async fn create_domain(&self, domain: &str, owner_type: &str, owner_id: i64, verify_token: &str, now: i64) -> sqlx::Result<i64>;
     async fn delete_domain(&self, id: i64) -> sqlx::Result<()>;
     async fn set_domain_verified(&self, id: i64, verified: bool, now: i64) -> sqlx::Result<()>;
+    // Writes the ssl_* columns of the domain.
+    async fn save_domain_ssl(&self, domain: &crate::models::domain::CustomDomain) -> sqlx::Result<()>;
+    // Verified, SSL-enabled domains expiring before the time.
+    async fn list_domains_for_renewal(&self, before: i64) -> sqlx::Result<Vec<crate::models::domain::CustomDomain>>;
 }
 ```
 

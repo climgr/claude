@@ -465,9 +465,19 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     -- set TXT _verify.{domain} to this value
     verify_token    TEXT UNIQUE NOT NULL,
     ssl_enabled     INTEGER NOT NULL DEFAULT 0,
-    ssl_cert_path   TEXT,
-    ssl_key_path    TEXT,
+    -- none, pending, active, expired, error
+    ssl_status      TEXT NOT NULL DEFAULT 'none',
+    -- http-01, tls-alpn-01, dns-01
+    ssl_challenge   TEXT,
+    -- DNS provider and its encrypted lego environment variables (dns-01 only)
+    ssl_provider    TEXT,
+    ssl_credentials TEXT,
+    -- encrypted PEM
+    ssl_cert_pem    TEXT,
+    ssl_key_pem     TEXT,
+    ssl_issued_at   INTEGER,
     ssl_expires_at  INTEGER,
+    ssl_last_error  TEXT,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 );
@@ -1348,19 +1358,27 @@ import (
 )
 
 type CustomDomain struct {
-    ID           int64  `db:"id"`
-    Domain       string `db:"domain"`
+    ID     int64  `db:"id" json:"id"`
+    Domain string `db:"domain" json:"domain"`
     // "user" | "org"
-    OwnerType    string `db:"owner_type"`
-    OwnerID      int64  `db:"owner_id"`
-    Verified     bool   `db:"verified"`
-    VerifyToken  string `db:"verify_token"`
-    SSLEnabled   bool   `db:"ssl_enabled"`
-    SSLCertPath  string `db:"ssl_cert_path"`
-    SSLKeyPath   string `db:"ssl_key_path"`
-    SSLExpiresAt *int64 `db:"ssl_expires_at"`
-    CreatedAt    int64  `db:"created_at"`
-    UpdatedAt    int64  `db:"updated_at"`
+    OwnerType   string `db:"owner_type" json:"owner_type"`
+    OwnerID     int64  `db:"owner_id" json:"-"`
+    Verified    bool   `db:"verified" json:"verified"`
+    VerifyToken string `db:"verify_token" json:"verify_token"`
+    SSLEnabled  bool   `db:"ssl_enabled" json:"ssl_enabled"`
+    // "none" (or empty) | "pending" | "active" | "expired" | "error"
+    SSLStatus    string `db:"ssl_status" json:"ssl_status"`
+    SSLChallenge string `db:"ssl_challenge" json:"ssl_challenge"`
+    SSLProvider  string `db:"ssl_provider" json:"ssl_provider"`
+    // encrypted values are never serialized
+    SSLCredentials string `db:"ssl_credentials" json:"-"`
+    SSLCertPEM     string `db:"ssl_cert_pem" json:"-"`
+    SSLKeyPEM      string `db:"ssl_key_pem" json:"-"`
+    SSLIssuedAt    *int64 `db:"ssl_issued_at" json:"ssl_issued_at"`
+    SSLExpiresAt   *int64 `db:"ssl_expires_at" json:"ssl_expires_at"`
+    SSLLastError   string `db:"ssl_last_error" json:"ssl_last_error"`
+    CreatedAt      int64  `db:"created_at" json:"created_at"`
+    UpdatedAt      int64  `db:"updated_at" json:"updated_at"`
 }
 
 func ValidateDomain(domain string) error {
@@ -2100,6 +2118,15 @@ var ErrConflict = errors.New("conflict")
 
 // Mailer sends transactional auth mail. Configured reports whether SMTP is set
 // up; when it is not, activation/reset links are returned to the caller instead.
+type CertIssuer interface {
+    // ValidateProvider constructs the DNS provider without touching any record.
+    ValidateProvider(provider string, credentials map[string]string) error
+    // Issue obtains a certificate. challenge is "auto", "http-01", "tls-alpn-01" or "dns-01";
+    // provider and credentials are set for dns-01 only. The answer names the challenge used.
+    Issue(ctx context.Context, domain, challenge, provider string, credentials map[string]string) (certPEM, keyPEM []byte, used string, expiresAt int64, err error)
+}
+
+// Mailer sends the auth mails.
 type Mailer interface {
     Configured() bool
     Send(ctx context.Context, to, subject, body string) error
@@ -2111,6 +2138,8 @@ type Mailer interface {
 type Handler struct {
     DB         Store
     Mail       Mailer
+    // Certs is the project's ACME service; nil answers 503 SSL_UNAVAILABLE on the ssl routes
+    Certs      CertIssuer
     Auth       config.AuthConfig
     ServerName string
     BaseURL    string
@@ -2601,6 +2630,10 @@ type Store interface {
     GetDomainByName(ctx context.Context, domain string) (*model.CustomDomain, error)
     DeleteDomain(ctx context.Context, id int64) error
     SetDomainVerified(ctx context.Context, id, at int64) error
+    // SaveDomainSSL writes the ssl_* columns of d.
+    SaveDomainSSL(ctx context.Context, d *model.CustomDomain) error
+    // ListDomainsForRenewal returns verified, SSL-enabled domains expiring before the time.
+    ListDomainsForRenewal(ctx context.Context, before int64) ([]model.CustomDomain, error)
 }
 ```
 
@@ -6396,8 +6429,8 @@ func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
 
 Routes, all behind `RequireUser`, once under `/api/{api_version}/users/domains` and once under
 `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` ·
-`GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns`.
-The `ssl` routes of the template need the project's ACME service and are not built here.
+`GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` ·
+`GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.go`, below).
 
 ```go
 package handler
@@ -6619,10 +6652,196 @@ func writeTXTMissing(w http.ResponseWriter, domain string) {
 }
 ```
 
-Certificate issuance for a freshly verified domain is the project's existing TLS
-concern — call whatever ACME/Let's Encrypt helper the project already has right
-after `SetDomainVerified`, and leave `ssl_enabled`/`ssl_cert_path`/`ssl_key_path`
-untouched when the project has none.
+#### Custom-domain SSL (`src/handler/domain_ssl.go`)
+
+Certificates come from the project's ACME service behind `CertIssuer`. Credentials, certificate
+and key are stored encrypted. Schedule `RenewDomainCerts` as the `custom_domain_ssl_renewal`
+task (daily at `0 4 * * *`).
+
+```go
+package handler
+
+import (
+    "context"
+    "encoding/json"
+    "net/http"
+    "time"
+
+    "{MODULE}/src/model"
+)
+
+// renewBefore is how long before expiry a certificate is renewed.
+const renewBefore = 30 * 24 * time.Hour
+
+type domainSSLRequest struct {
+    // "auto" (or empty), "http-01", "tls-alpn-01" or "dns-01"
+    Challenge string `json:"challenge"`
+    Provider  string `json:"provider"`
+    // the flat map of lego environment variables, as an object or a form string
+    Credentials json.RawMessage `json:"credentials"`
+}
+
+func sslView(d *model.CustomDomain) map[string]any {
+    status := d.SSLStatus
+    if status == "" {
+        status = "none"
+    }
+    view := map[string]any{"domain": d.Domain, "ssl_status": status, "ssl_challenge": d.SSLChallenge}
+    if d.SSLIssuedAt != nil {
+        view["ssl_issued_at"] = rfc3339(*d.SSLIssuedAt)
+    }
+    if d.SSLExpiresAt != nil {
+        view["ssl_expires_at"] = rfc3339(*d.SSLExpiresAt)
+    }
+    return view
+}
+
+// issueCertificate obtains and stores a certificate; a failure is recorded on the domain.
+func (h *Handler) issueCertificate(ctx context.Context, d *model.CustomDomain) error {
+    credentials := map[string]string{}
+    if d.SSLCredentials != "" {
+        plain, err := model.DecryptSecret(h.EncryptionKey, d.SSLCredentials)
+        if err != nil {
+            return err
+        }
+        if err := json.Unmarshal([]byte(plain), &credentials); err != nil {
+            return err
+        }
+    }
+    challenge := "auto"
+    if d.SSLProvider != "" {
+        challenge = "dns-01"
+    } else if d.SSLChallenge != "" {
+        challenge = d.SSLChallenge
+    }
+    cert, key, used, expires, issueErr := h.Certs.Issue(ctx, d.Domain, challenge, d.SSLProvider, credentials)
+    if issueErr != nil {
+        d.SSLStatus, d.SSLLastError = "error", issueErr.Error()
+        if err := h.DB.SaveDomainSSL(ctx, d); err != nil {
+            return err
+        }
+        return issueErr
+    }
+    sealedCert, err := model.EncryptSecret(h.EncryptionKey, string(cert))
+    if err != nil {
+        return err
+    }
+    sealedKey, err := model.EncryptSecret(h.EncryptionKey, string(key))
+    if err != nil {
+        return err
+    }
+    now := time.Now().Unix()
+    d.SSLCertPEM, d.SSLKeyPEM, d.SSLChallenge = sealedCert, sealedKey, used
+    d.SSLIssuedAt, d.SSLExpiresAt = &now, &expires
+    d.SSLStatus, d.SSLEnabled, d.SSLLastError = "active", true, ""
+    return h.DB.SaveDomainSSL(ctx, d)
+}
+
+// sslDomain loads the owned domain of a route that changes its certificate.
+func (h *Handler) sslDomain(w http.ResponseWriter, r *http.Request) (*model.CustomDomain, bool) {
+    domain, ok := h.loadOwnedDomain(w, r)
+    if !ok {
+        return nil, false
+    }
+    if h.Certs == nil {
+        writeErr(w, http.StatusServiceUnavailable, "SSL_UNAVAILABLE", "Certificate issuance is not available")
+        return nil, false
+    }
+    if !domain.Verified {
+        writeErr(w, http.StatusBadRequest, "DOMAIN_NOT_VERIFIED", "Verify the domain first")
+        return nil, false
+    }
+    return domain, true
+}
+
+func (h *Handler) answerIssue(w http.ResponseWriter, r *http.Request, domain *model.CustomDomain) {
+    if err := h.issueCertificate(r.Context(), domain); err != nil {
+        writeErr(w, http.StatusInternalServerError, "SSL_ISSUANCE_FAILED", "Certificate issuance failed")
+        return
+    }
+    writeOK(w, http.StatusOK, sslView(domain))
+}
+
+// DomainSSL handles GET {base}/{domain}/ssl.
+func (h *Handler) DomainSSL(w http.ResponseWriter, r *http.Request) {
+    if domain, ok := h.loadOwnedDomain(w, r); ok {
+        writeOK(w, http.StatusOK, sslView(domain))
+    }
+}
+
+// ConfigureDomainSSL handles POST {base}/{domain}/ssl.
+func (h *Handler) ConfigureDomainSSL(w http.ResponseWriter, r *http.Request) {
+    domain, ok := h.sslDomain(w, r)
+    if !ok {
+        return
+    }
+    var req domainSSLRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    switch req.Challenge {
+    case "", "auto":
+        domain.SSLChallenge = ""
+    case "http-01", "tls-alpn-01", "dns-01":
+        domain.SSLChallenge = req.Challenge
+    default:
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "Unknown challenge")
+        return
+    }
+    domain.SSLProvider, domain.SSLCredentials = "", ""
+    if req.Challenge == "dns-01" || req.Provider != "" {
+        credentials := map[string]string{}
+        if len(req.Credentials) == 0 || json.Unmarshal(credentialJSON(req.Credentials), &credentials) != nil {
+            writeErr(w, http.StatusBadRequest, "SSL_CREDENTIALS_INVALID", "DNS credentials are required")
+            return
+        }
+        if req.Provider == "" {
+            writeErr(w, http.StatusBadRequest, "SSL_PROVIDER_INVALID", "A DNS provider is required")
+            return
+        }
+        if err := h.Certs.ValidateProvider(req.Provider, credentials); err != nil {
+            writeErr(w, http.StatusBadRequest, "SSL_CREDENTIALS_INVALID", "DNS credentials validation failed")
+            return
+        }
+        plain, err := json.Marshal(credentials)
+        if err != nil {
+            writeInternal(w)
+            return
+        }
+        sealed, err := model.EncryptSecret(h.EncryptionKey, string(plain))
+        if err != nil {
+            writeInternal(w)
+            return
+        }
+        domain.SSLProvider, domain.SSLCredentials, domain.SSLChallenge = req.Provider, sealed, "dns-01"
+    }
+    h.answerIssue(w, r, domain)
+}
+
+// RenewDomainSSL handles POST {base}/{domain}/ssl/renew.
+func (h *Handler) RenewDomainSSL(w http.ResponseWriter, r *http.Request) {
+    if domain, ok := h.sslDomain(w, r); ok {
+        h.answerIssue(w, r, domain)
+    }
+}
+
+// RenewDomainCerts renews every certificate close to expiry and returns how many failed.
+func (h *Handler) RenewDomainCerts(ctx context.Context) (failed int, err error) {
+    if h.Certs == nil {
+        return 0, nil
+    }
+    due, err := h.DB.ListDomainsForRenewal(ctx, time.Now().Add(renewBefore).Unix())
+    if err != nil {
+        return 0, err
+    }
+    for i := range due {
+        if h.issueCertificate(ctx, &due[i]) != nil {
+            failed++
+        }
+    }
+    return failed, nil
+}
+```
 
 ---
 
@@ -8180,6 +8399,47 @@ func TestPasskeyNeedsHostName(t *testing.T) {
     h := &Handler{DB: &passkeyStore{}, ServerName: "myapp", BaseURL: "http://192.0.2.1:8080"}
     if w := postJSON(h.PasskeyChallenge, "/server/auth/passkey/challenge", ""); w.Code != http.StatusBadRequest {
         t.Fatalf("status = %d (%q)", w.Code, w.Body.String())
+    }
+}
+```
+
+### Domain SSL (`src/handler/domain_ssl_test.go`)
+
+```go
+package handler
+
+import (
+    "context"
+    "errors"
+    "testing"
+
+    "{MODULE}/src/model"
+)
+
+type failingIssuer struct{}
+
+func (failingIssuer) ValidateProvider(string, map[string]string) error { return nil }
+
+func (failingIssuer) Issue(context.Context, string, string, string, map[string]string) ([]byte, []byte, string, int64, error) {
+    return nil, nil, "", 0, errors.New("acme refused")
+}
+
+type sslStore struct {
+    stubStore
+    saved *model.CustomDomain
+}
+
+func (s *sslStore) SaveDomainSSL(_ context.Context, d *model.CustomDomain) error {
+    s.saved = d
+    return nil
+}
+
+func TestFailedIssuanceIsRecorded(t *testing.T) {
+    store := &sslStore{}
+    h := &Handler{DB: store, Certs: failingIssuer{}}
+    err := h.issueCertificate(context.Background(), &model.CustomDomain{Domain: "app.example.test"})
+    if err == nil || store.saved == nil || store.saved.SSLStatus != "error" || store.saved.SSLEnabled {
+        t.Fatalf("err = %v, saved = %+v", err, store.saved)
     }
 }
 ```
