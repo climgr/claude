@@ -51,7 +51,7 @@ The only exception: report-only files created by AI itself during the current se
 | `.continue/dev_data/`, `.continue/session.json`, `.continue/index/` | Continue personal data and indexes — gitignored, never committed |
 | `.codeium/` | Codeium auth/cache — gitignored, never committed |
 
-**`CHANGELOG.md` is allowed** at any path — root, `.github/`, or anywhere else. It is not a forbidden report-only doc; it is a release log distinct from GitHub/Gitea releases and may coexist with them.
+**`CHANGELOG.md`** is never created in a go/rust template project (use the provider releases). An existing one in another project is kept and may be updated.
 
 `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `PULL_REQUEST_TEMPLATE.md` are also allowed under `docs/` (MkDocs/static-site content pages, e.g. `docs/security.md`) in addition to `.github/` — a docs-site page with one of these names is not the GitHub community-health file it shares a name with.
 
@@ -129,7 +129,7 @@ This table covers files Claude actively manages and files with non-obvious place
 | `AGENTS.override.md` | AI tool | | Personal local Codex instructions that override shared project guidance — gitignored |
 | `README.md` | Docs | ✓ | Public documentation |
 | `LICENSE.md` | Docs | ✓ | Project license + third-party attributions — not required under `~/Projects/local/system/**` (see `local_system_zone.md`) |
-| `CHANGELOG.md` | Docs | | Release history — allowed at any path (root, `.github/`, etc.) |
+| `CHANGELOG.md` | Docs | | Only in a project that already keeps one; never created in a go/rust template project |
 | `Makefile` | Build | ✓ | Build entrypoint |
 | `release.txt` | Version | | Canonical version string |
 | `version.txt` | Version | | Alias for `release.txt` — some projects use this name |
@@ -146,6 +146,7 @@ This table covers files Claude actively manages and files with non-obvious place
 | `.aider.conf.yml` | AI tool | | Aider config — committed |
 | `.aiderignore` | AI tool | | Aider ignore rules — committed |
 | `.cursorrules` | AI tool | | Cursor rules — committed |
+| `.golangci.yml` | Tool config | | golangci-lint configuration, only when the project tunes the default linters |
 | `.editorconfig` | Tool config | | Editor formatting rules — settings must match the project's existing style |
 | `.dockerignore` | Tool config | ✓ | Docker ignore rules |
 | `Jenkinsfile` | CI/CD | ✓ | Jenkins pipeline — required on every project |

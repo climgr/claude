@@ -791,6 +791,8 @@ The stack must work at level 4 alone — all inline defaults must be sane enough
 
 ### `default.env` and `app.env` pattern
 
+**Scope: deployment stacks only (composemgr-style repos).** A go/rust template project never creates a real `.env` file and no code, compose file or script of it reads one: values are inline in the compose file as `${VAR:-default}`, and a committed `.env.example`/`.env.sample` is documentation nothing loads.
+
 Every deployable compose stack ships two sample env files:
 
 | File | Format | Purpose |
