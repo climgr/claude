@@ -5386,13 +5386,13 @@ pub async fn accept_invite(
 
 ### Feature 5 — Domain handler (`src/handlers/domain.rs`)
 
-Routes: `GET|POST /api/{api_version}/domains` · `GET|DELETE /api/{api_version}/domains/{domain}` · `POST /api/{api_version}/domains/{domain}/verify`. All are behind `require_user`.
+Routes, all behind `require_user`, once under `/api/{api_version}/users/domains` and once under `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` · `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns`. The `ssl` routes of the template need the project's ACME service and are not built here.
 
 ```rust
 use crate::handlers::response::Page;
 use crate::handlers::response::Input;
 use axum::{
-    extract::{Path, State},
+    extract::{RawPathParams, State},
     http::StatusCode,
     response::Response,
     Extension,
@@ -5406,184 +5406,185 @@ use crate::handlers::response::{created, err, ok, ok_empty, server_error};
 use crate::middlewares::auth::UserId;
 use crate::models::auth::{constant_time_eq_str, new_session_id};
 use crate::models::domain::{validate_domain, CustomDomain};
+use crate::handlers::org::{can_manage, load_org};
 use crate::state::AppState;
 
-const DOMAIN_NOT_FOUND: &str = "Domain not found";
 // DNS lookups are bounded so a slow resolver cannot pin a request open.
 const DNS_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn not_found() -> Response {
-    err(StatusCode::NOT_FOUND, "NOT_FOUND", DOMAIN_NOT_FOUND)
+    err(StatusCode::NOT_FOUND, "DOMAIN_NOT_FOUND", "Domain not found")
 }
 
-// owns checks the caller controls the domain: directly as a user, or through a
-// managing role in the owning org.
-async fn owns(state: &AppState, domain: &CustomDomain, user_id: i64) -> Result<bool, ()> {
-    if domain.owner_type == "user" {
-        return Ok(domain.owner_id == user_id);
+fn param(params: &RawPathParams, name: &str) -> Option<String> {
+    params.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+}
+
+// Who the route acts for: the org of {slug} (owner or admin only; anyone else gets 404) or the
+// signed-in user.
+async fn domain_owner(state: &AppState, params: &RawPathParams, user_id: i64) -> Result<(&'static str, i64), Response> {
+    let Some(slug) = param(params, "slug") else {
+        return Ok(("user", user_id));
+    };
+    match load_org(state, &slug.to_lowercase(), user_id).await {
+        Ok(Some((org, role))) if can_manage(&role) => Ok(("org", org.id)),
+        Ok(_) => Err(err(StatusCode::NOT_FOUND, "NOT_FOUND", "Organization not found")),
+        Err(_) => Err(server_error()),
     }
-    let member = state.db.get_org_member(domain.owner_id, user_id).await.map_err(|_| ())?;
-    Ok(matches!(member, Some(m) if m.role == "owner" || m.role == "admin"))
 }
 
-// GET /api/{api_version}/domains
+// The {domain} of the path; another owner's domain is 404.
+async fn owned_domain(state: &AppState, params: &RawPathParams, user_id: i64) -> Result<CustomDomain, Response> {
+    let (owner_type, owner_id) = domain_owner(state, params, user_id).await?;
+    let name = param(params, "domain").unwrap_or_default().to_lowercase();
+    let found = state.db.get_domain(&name).await.map_err(|_| server_error())?;
+    found
+        .filter(|d| d.owner_type == owner_type && d.owner_id == owner_id)
+        .ok_or_else(not_found)
+}
+
+// The host name of the server's own base URL.
+fn server_host(state: &AppState) -> String {
+    url::Url::parse(&state.cfg.server.base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_lowercase))
+        .unwrap_or_default()
+}
+
+// The ownership record and where to route the domain.
+fn dns_instructions(state: &AppState, domain: &str, token: &str) -> serde_json::Value {
+    let target = server_host(state);
+    let routing = if target.is_empty() {
+        json!({"instructions": "Routing cannot be shown yet."})
+    } else {
+        json!({"target": target, "instructions": format!("Add a CNAME record pointing to {target}.")})
+    };
+    json!({
+        "verification": {"type": "TXT", "name": format!("_verify.{domain}"), "value": token},
+        "routing": routing,
+    })
+}
+
+fn rfc3339(unix: i64) -> String {
+    chrono::DateTime::from_timestamp(unix, 0).map_or_else(String::new, |t| t.to_rfc3339())
+}
+
+// GET {base}
 pub async fn list_domains(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
     page: Page,
 ) -> Response {
-    let mut all = match state.db.list_domains("user", user_id).await {
-        Ok(domains) => domains,
-        Err(_) => return server_error(),
+    let (owner_type, owner_id) = match domain_owner(&state, &params, user_id).await {
+        Ok(owner) => owner,
+        Err(res) => return res,
     };
-    let orgs = match state.db.list_orgs_for_user(user_id).await {
-        Ok(orgs) => orgs,
-        Err(_) => return server_error(),
-    };
-    for org in orgs {
-        match state.db.list_domains("org", org.id).await {
-            Ok(mut domains) => all.append(&mut domains),
-            Err(_) => return server_error(),
-        }
+    match state.db.list_domains(owner_type, owner_id).await {
+        Ok(domains) => page.respond(&domains),
+        Err(_) => server_error(),
     }
-    page.respond(&all)
 }
 
 #[derive(Debug, Deserialize)]
 pub struct AddDomainRequest {
     pub domain: String,
-    pub owner_type: String,
-    pub owner_id: i64,
 }
 
-// POST /api/{api_version}/domains
+// POST {base}
 pub async fn add_domain(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
     Input(body): Input<AddDomainRequest>,
 ) -> Response {
-    let domain = match validate_domain(&body.domain) {
-        Ok(domain) => domain,
-        Err(e) => return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string()),
+    let (owner_type, owner_id) = match domain_owner(&state, &params, user_id).await {
+        Ok(owner) => owner,
+        Err(res) => return res,
     };
-    if body.owner_type != "user" && body.owner_type != "org" {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Owner must be user or org");
-    }
-    // Reuse the ownership rule by testing against a provisional record.
-    let provisional = CustomDomain {
-        id: 0,
-        domain: domain.clone(),
-        owner_type: body.owner_type.clone(),
-        owner_id: body.owner_id,
-        verified: false,
-        verify_token: String::new(),
-        ssl_enabled: false,
-        ssl_cert_path: None,
-        ssl_key_path: None,
-        ssl_expires_at: None,
-        created_at: 0,
-        updated_at: 0,
+    let Ok(domain) = validate_domain(&body.domain) else {
+        return err(StatusCode::BAD_REQUEST, "DOMAIN_INVALID", "Invalid domain format");
     };
-    match owns(&state, &provisional, user_id).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return err(
-                StatusCode::FORBIDDEN,
-                "FORBIDDEN",
-                "You do not have permission to do that",
-            )
-        }
-        Err(_) => return server_error(),
+    let host = server_host(&state);
+    if !host.is_empty() && (domain == host || domain.ends_with(&format!(".{host}"))) {
+        return err(StatusCode::BAD_REQUEST, "DOMAIN_RESERVED", "That domain is reserved");
     }
     match state.db.get_domain(&domain).await {
         Ok(None) => {}
-        Ok(Some(_)) => {
-            return err(StatusCode::CONFLICT, "CONFLICT", "That domain is already registered")
-        }
+        Ok(Some(_)) => return err(StatusCode::CONFLICT, "DOMAIN_EXISTS", "Domain already registered"),
         Err(_) => return server_error(),
     }
     let Ok(verify_token) = new_session_id() else {
         return server_error();
     };
     let now = chrono::Utc::now().timestamp();
-    let id = match state
-        .db
-        .create_domain(&domain, &body.owner_type, body.owner_id, &verify_token, now)
-        .await
-    {
-        Ok(id) => id,
-        Err(_) => return server_error(),
+    let Ok(id) = state.db.create_domain(&domain, owner_type, owner_id, &verify_token, now).await else {
+        return server_error();
     };
     created(json!({
         "id": id,
         "domain": domain,
-        "verify_record": format!("_verify.{domain}"),
-        "verify_token": verify_token,
+        "status": "pending",
+        "verification_status": "pending",
+        "verification_token": verify_token,
+        "dns_instructions": dns_instructions(&state, &domain, &verify_token),
     }))
 }
 
-// GET /api/{api_version}/domains/{domain}
+// GET {base}/{domain}
 pub async fn get_domain(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
-    Path(domain): Path<String>,
+    params: RawPathParams,
 ) -> Response {
-    let record = match state.db.get_domain(&domain.to_lowercase()).await {
-        Ok(Some(record)) => record,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let record = match owned_domain(&state, &params, user_id).await {
+        Ok(record) => record,
+        Err(res) => return res,
     };
-    match owns(&state, &record, user_id).await {
-        // Non-owners get the same answer as an unknown domain.
-        Ok(true) => {}
-        Ok(false) => return not_found(),
-        Err(_) => return server_error(),
-    }
     match serde_json::to_value(&record) {
         Ok(value) => ok(value),
         Err(_) => server_error(),
     }
 }
 
-// DELETE /api/{api_version}/domains/{domain}
+// GET {base}/{domain}/dns
+pub async fn domain_dns(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
+) -> Response {
+    match owned_domain(&state, &params, user_id).await {
+        Ok(record) => ok(dns_instructions(&state, &record.domain, &record.verify_token)),
+        Err(res) => res,
+    }
+}
+
+// DELETE {base}/{domain}
 pub async fn delete_domain(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
-    Path(domain): Path<String>,
+    params: RawPathParams,
 ) -> Response {
-    let record = match state.db.get_domain(&domain.to_lowercase()).await {
-        Ok(Some(record)) => record,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let record = match owned_domain(&state, &params, user_id).await {
+        Ok(record) => record,
+        Err(res) => return res,
     };
-    match owns(&state, &record, user_id).await {
-        Ok(true) => {}
-        Ok(false) => return not_found(),
-        Err(_) => return server_error(),
-    }
     if state.db.delete_domain(record.id).await.is_err() {
         return server_error();
     }
     ok_empty()
 }
 
-// POST /api/{api_version}/domains/{domain}/verify
+// POST {base}/{domain}/verify
 pub async fn verify_domain(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
-    Path(domain): Path<String>,
+    params: RawPathParams,
 ) -> Response {
-    let record = match state.db.get_domain(&domain.to_lowercase()).await {
-        Ok(Some(record)) => record,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let record = match owned_domain(&state, &params, user_id).await {
+        Ok(record) => record,
+        Err(res) => return res,
     };
-    match owns(&state, &record, user_id).await {
-        Ok(true) => {}
-        Ok(false) => return not_found(),
-        Err(_) => return server_error(),
-    }
-
     let resolver = match TokioAsyncResolver::tokio_from_system_conf() {
         Ok(resolver) => resolver,
         Err(_) => TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default()),
@@ -5604,15 +5605,23 @@ pub async fn verify_domain(
     if !matched {
         return err(
             StatusCode::BAD_REQUEST,
-            "DOMAIN_VERIFY_FAILED",
-            "DNS verification failed. Check the TXT record and try again",
+            "TXT_RECORD_MISSING",
+            &format!(
+                "TXT record _verify.{} not found or does not match the verification token. DNS propagation can take up to 48 hours.",
+                record.domain
+            ),
         );
     }
     let now = chrono::Utc::now().timestamp();
     if state.db.set_domain_verified(record.id, true, now).await.is_err() {
         return server_error();
     }
-    ok(json!({"domain": record.domain, "verified": true, "message": "Domain verified"}))
+    ok(json!({
+        "domain": record.domain,
+        "verification_status": "verified",
+        "verified_at": rfc3339(now),
+        "status": "active",
+    }))
 }
 ```
 
@@ -6227,7 +6236,7 @@ Register HTML-serving routes alongside the API routes. Each HTML route renders t
 | GET | `/server/auth/invite/user/{token}` | `auth/invite_accept.html` | none |
 | GET | `/users` | `auth/profile.html` | require_user |
 | GET | `/orgs/new` | `auth/org_new.html` | require_user |
-| GET | `/domains/add` | `auth/domain_add.html` | require_user |
+| GET | `/users/domains/add` | `auth/domain_add.html` | require_user |
 
 ---
 

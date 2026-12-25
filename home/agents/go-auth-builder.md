@@ -5312,9 +5312,10 @@ func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
 
 ### Feature 5 — Domain handler (`src/handler/domain_handler.go`)
 
-Routes, all behind `RequireUser`: `GET|POST /api/{api_version}/domains` ·
-`GET|DELETE /api/{api_version}/domains/{domain}` ·
-`POST /api/{api_version}/domains/{domain}/verify`.
+Routes, all behind `RequireUser`, once under `/api/{api_version}/users/domains` and once under
+`/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` ·
+`GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns`.
+The `ssl` routes of the template need the project's ACME service and are not built here.
 
 ```go
 package handler
@@ -5324,7 +5325,7 @@ import (
     "errors"
     "net"
     "net/http"
-    "strconv"
+    "net/url"
     "strings"
     "time"
 
@@ -5334,47 +5335,27 @@ import (
 
 const dnsVerifyTimeout = 10 * time.Second
 
-// authorizeOwner reports whether the caller may act for (ownerType, ownerID):
-// their own user row, or an org they own or administer.
-func (h *Handler) authorizeOwner(r *http.Request, ownerType string, ownerID int64) (bool, error) {
-    userID := userIDFrom(r)
-    switch ownerType {
-    case "user":
-        return ownerID == userID, nil
-    case "org":
-        member, err := h.DB.GetOrgMember(r.Context(), ownerID, userID)
-        if err != nil && !errors.Is(err, ErrNotFound) {
-            return false, err
-        }
-        return canManageOrg(member), nil
-    default:
-        return false, nil
+// domainOwner resolves who the route acts for: the org of {slug} (owner or admin only; anyone
+// else gets 404) or the signed-in user.
+func (h *Handler) domainOwner(w http.ResponseWriter, r *http.Request) (ownerType string, ownerID int64, ok bool) {
+    if pathParam(r, "slug") == "" {
+        return "user", userIDFrom(r), true
     }
+    org, member, found := h.orgContext(w, r)
+    if !found {
+        return "", 0, false
+    }
+    if !canManageOrg(member) {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Organization not found")
+        return "", 0, false
+    }
+    return "org", org.ID, true
 }
 
-// ListDomains handles GET /api/{api_version}/domains. Defaults to the caller's
-// own domains; ?owner_type=org&owner_id=N lists an org's domains.
+// ListDomains handles GET {base}.
 func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
-    ownerType := r.URL.Query().Get("owner_type")
-    ownerID := userIDFrom(r)
-    if ownerType == "" {
-        ownerType = "user"
-    }
-    if ownerType == "org" {
-        parsed, err := strconv.ParseInt(r.URL.Query().Get("owner_id"), 10, 64)
-        if err != nil {
-            writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "owner_id must be an integer")
-            return
-        }
-        ownerID = parsed
-    }
-    allowed, err := h.authorizeOwner(r, ownerType, ownerID)
-    if err != nil {
-        writeInternal(w)
-        return
-    }
-    if !allowed {
-        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Insufficient permissions")
+    ownerType, ownerID, ok := h.domainOwner(w, r)
+    if !ok {
         return
     }
     domains, err := h.DB.ListDomains(r.Context(), ownerType, ownerID)
@@ -5386,33 +5367,50 @@ func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
 }
 
 type addDomainRequest struct {
-    Domain    string `json:"domain"`
-    OwnerType string `json:"owner_type"`
-    OwnerID   int64  `json:"owner_id"`
+    Domain string `json:"domain"`
 }
 
-// AddDomain handles POST /api/{api_version}/domains.
+// serverHost is the host name of the server's own base URL.
+func (h *Handler) serverHost() string {
+    u, err := url.Parse(h.BaseURL)
+    if err != nil {
+        return ""
+    }
+    return strings.ToLower(u.Hostname())
+}
+
+// dnsInstructions lists the ownership record and where to route the domain.
+func (h *Handler) dnsInstructions(d *model.CustomDomain) map[string]any {
+    routing := map[string]any{"instructions": "Routing cannot be shown yet."}
+    if target := h.serverHost(); target != "" {
+        routing = map[string]any{
+            "target":       target,
+            "instructions": "Add a CNAME record pointing to " + target + ".",
+        }
+    }
+    return map[string]any{
+        "verification": map[string]any{"type": "TXT", "name": "_verify." + d.Domain, "value": d.VerifyToken},
+        "routing":      routing,
+    }
+}
+
+// AddDomain handles POST {base}.
 func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
+    ownerType, ownerID, ok := h.domainOwner(w, r)
+    if !ok {
+        return
+    }
     var req addDomainRequest
     if !decodeJSON(w, r, &req) {
         return
     }
     domain := strings.ToLower(strings.TrimSpace(req.Domain))
     if err := model.ValidateDomain(domain); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusBadRequest, "DOMAIN_INVALID", "Invalid domain format")
         return
     }
-    if req.OwnerType == "" {
-        req.OwnerType = "user"
-        req.OwnerID = userIDFrom(r)
-    }
-    allowed, err := h.authorizeOwner(r, req.OwnerType, req.OwnerID)
-    if err != nil {
-        writeInternal(w)
-        return
-    }
-    if !allowed {
-        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Insufficient permissions")
+    if host := h.serverHost(); host != "" && (domain == host || strings.HasSuffix(domain, "."+host)) {
+        writeErr(w, http.StatusBadRequest, "DOMAIN_RESERVED", "That domain is reserved")
         return
     }
     existing, err := h.DB.GetDomainByName(r.Context(), domain)
@@ -5421,7 +5419,7 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
         return
     }
     if existing != nil {
-        writeErr(w, http.StatusConflict, "CONFLICT", "That domain is already registered")
+        writeErr(w, http.StatusConflict, "DOMAIN_EXISTS", "Domain already registered")
         return
     }
     verifyToken, err := model.NewSessionID()
@@ -5430,46 +5428,51 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
         return
     }
     now := time.Now().Unix()
-    id, err := h.DB.CreateDomain(r.Context(), &model.CustomDomain{
+    record := &model.CustomDomain{
         Domain:      domain,
-        OwnerType:   req.OwnerType,
-        OwnerID:     req.OwnerID,
+        OwnerType:   ownerType,
+        OwnerID:     ownerID,
         VerifyToken: verifyToken,
         CreatedAt:   now,
         UpdatedAt:   now,
-    })
+    }
+    id, err := h.DB.CreateDomain(r.Context(), record)
     if err != nil {
         writeInternal(w)
         return
     }
     writeOK(w, http.StatusCreated, map[string]any{
-        "id":          id,
-        "domain":      domain,
-        "verify_host": "_verify." + domain,
-        "verify_txt":  verifyToken,
+        "id":                  id,
+        "domain":              domain,
+        "status":              "pending",
+        "verification_status": "pending",
+        "verification_token":  verifyToken,
+        "dns_instructions":    h.dnsInstructions(record),
     })
 }
 
-// loadOwnedDomain fetches the path domain and checks the caller may act on it.
+// loadOwnedDomain fetches the path domain; another owner's domain is 404.
 func (h *Handler) loadOwnedDomain(w http.ResponseWriter, r *http.Request) (*model.CustomDomain, bool) {
+    ownerType, ownerID, ok := h.domainOwner(w, r)
+    if !ok {
+        return nil, false
+    }
     domain, err := h.DB.GetDomainByName(r.Context(), strings.ToLower(pathParam(r, "domain")))
-    if err != nil || domain == nil {
-        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Domain not found")
-        return nil, false
-    }
-    allowed, err := h.authorizeOwner(r, domain.OwnerType, domain.OwnerID)
-    if err != nil {
-        writeInternal(w)
-        return nil, false
-    }
-    if !allowed {
-        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Domain not found")
+    if err != nil || domain == nil || domain.OwnerType != ownerType || domain.OwnerID != ownerID {
+        writeErr(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", "Domain not found")
         return nil, false
     }
     return domain, true
 }
 
-// GetDomain handles GET /api/{api_version}/domains/{domain}.
+// DomainDNS handles GET {base}/{domain}/dns.
+func (h *Handler) DomainDNS(w http.ResponseWriter, r *http.Request) {
+    if domain, ok := h.loadOwnedDomain(w, r); ok {
+        writeOK(w, http.StatusOK, h.dnsInstructions(domain))
+    }
+}
+
+// GetDomain handles GET {base}/{domain}.
 func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
     domain, ok := h.loadOwnedDomain(w, r)
     if !ok {
@@ -5478,7 +5481,7 @@ func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
     writeOK(w, http.StatusOK, domain)
 }
 
-// DeleteDomain handles DELETE /api/{api_version}/domains/{domain}.
+// DeleteDomain handles DELETE {base}/{domain}.
 func (h *Handler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
     domain, ok := h.loadOwnedDomain(w, r)
     if !ok {
@@ -5491,7 +5494,7 @@ func (h *Handler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
     writeOK(w, http.StatusOK, nil)
 }
 
-// VerifyDomain handles POST /api/{api_version}/domains/{domain}/verify: it looks
+// VerifyDomain handles POST {base}/{domain}/verify: it looks
 // up TXT _verify.{domain} with a 10s timeout and matches the stored token.
 func (h *Handler) VerifyDomain(w http.ResponseWriter, r *http.Request) {
     domain, ok := h.loadOwnedDomain(w, r)
@@ -5504,8 +5507,7 @@ func (h *Handler) VerifyDomain(w http.ResponseWriter, r *http.Request) {
     var resolver net.Resolver
     records, err := resolver.LookupTXT(ctx, "_verify."+domain.Domain)
     if err != nil {
-        writeErr(w, http.StatusBadRequest, "DOMAIN_VERIFY_FAILED",
-            "DNS verification failed. Check the TXT record and try again")
+        writeTXTMissing(w, domain.Domain)
         return
     }
     matched := false
@@ -5516,15 +5518,22 @@ func (h *Handler) VerifyDomain(w http.ResponseWriter, r *http.Request) {
         }
     }
     if !matched {
-        writeErr(w, http.StatusBadRequest, "DOMAIN_VERIFY_FAILED",
-            "DNS verification failed. Check the TXT record and try again")
+        writeTXTMissing(w, domain.Domain)
         return
     }
-    if err := h.DB.SetDomainVerified(r.Context(), domain.ID, time.Now().Unix()); err != nil {
+    now := time.Now().Unix()
+    if err := h.DB.SetDomainVerified(r.Context(), domain.ID, now); err != nil {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{"domain": domain.Domain, "verified": true})
+    writeOK(w, http.StatusOK, map[string]any{
+        "domain": domain.Domain, "verification_status": "verified", "verified_at": rfc3339(now), "status": "active",
+    })
+}
+
+func writeTXTMissing(w http.ResponseWriter, domain string) {
+    writeErr(w, http.StatusBadRequest, "TXT_RECORD_MISSING",
+        "TXT record _verify."+domain+" not found or does not match the verification token. DNS propagation can take up to 48 hours.")
 }
 ```
 
@@ -5957,7 +5966,7 @@ Register HTML-serving routes alongside the API routes. Each HTML route renders t
 | GET | `/server/auth/activate/{token}` | `auth/invite_accept.html` | none |
 | GET | `/users` | `auth/profile.html` | RequireUser |
 | GET | `/orgs/new` | `auth/org_new.html` | RequireUser |
-| GET | `/domains/add` | `auth/domain_add.html` | RequireUser |
+| GET | `/users/domains/add` | `auth/domain_add.html` | RequireUser |
 
 ---
 
@@ -6491,6 +6500,26 @@ func TestOrgRoleRules(t *testing.T) {
         t.Fatalf("leave: status = %d (%q)", w.Code, w.Body.String())
     }
 }
+
+// TestAddDomainContract pins the path owner, the reserved host and the DNS instructions.
+func TestAddDomainContract(t *testing.T) {
+    h := newTestHandler(&domainStore{})
+    if w := postJSON(h.AddDomain, "/api/v1/users/domains", `{"domain":"a.example.test"}`); decodeEnvelope(t, w)["error"] != "DOMAIN_RESERVED" {
+        t.Fatalf("reserved: %q", w.Body.String())
+    }
+    w := postJSON(h.AddDomain, "/api/v1/users/domains", `{"domain":"api.mycompany.org"}`)
+    data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
+    if w.Code != http.StatusCreated || data["verification_status"] != "pending" || data["dns_instructions"] == nil {
+        t.Fatalf("add: status = %d (%q)", w.Code, w.Body.String())
+    }
+}
+
+type domainStore struct{ stubStore }
+
+func (s *domainStore) GetDomainByName(context.Context, string) (*model.CustomDomain, error) {
+    return nil, ErrNotFound
+}
+func (s *domainStore) CreateDomain(context.Context, *model.CustomDomain) (int64, error) { return 1, nil }
 
 // loginTokenStore records the token an API login creates.
 type loginTokenStore struct {
