@@ -132,11 +132,6 @@ CREATE TABLE IF NOT EXISTS admins (
     email           TEXT UNIQUE NOT NULL,
     -- argon2id encoded string
     password_hash   TEXT NOT NULL,
-    -- NULL = TOTP not enrolled
-    totp_secret     TEXT,
-    totp_enabled    INTEGER NOT NULL DEFAULT 0,
-    -- JSON array of SHA-256 hashes of the 10 recovery keys (SERVER.md PART 34)
-    recovery_codes  TEXT NOT NULL DEFAULT '[]',
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
     last_login      INTEGER,
@@ -155,6 +150,56 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_id ON admin_sessions(admin_id);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires  ON admin_sessions(expires_at);
+
+-- Two-factor state lives outside admins/users; user_type is 'admin' or 'user'
+CREATE TABLE IF NOT EXISTS totp_secrets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    -- enc:v1: value under security.encryption_key
+    secret      TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'pending_setup' CHECK (state IN ('pending_setup','pending_ack','active')),
+    -- NULL once active; expired pending rows are deleted by token_cleanup
+    pending_expires_at INTEGER,
+    created_at  INTEGER NOT NULL,
+    last_used   INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_totp_user ON totp_secrets(user_type, user_id);
+
+-- One set of 10 per account; only hashes are stored
+CREATE TABLE IF NOT EXISTS recovery_keys (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    set_id      TEXT NOT NULL,
+    key_hash    TEXT NOT NULL UNIQUE,
+    state       TEXT NOT NULL DEFAULT 'pending_ack' CHECK (state IN ('pending_ack','active')),
+    used_at     INTEGER,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_keys_user ON recovery_keys(user_type, user_id, set_id);
+
+CREATE TABLE IF NOT EXISTS recovery_acknowledgements (
+    id_hash         TEXT PRIMARY KEY,
+    user_type       TEXT NOT NULL,
+    user_id         INTEGER NOT NULL,
+    credential_kind TEXT NOT NULL CHECK (credential_kind IN ('totp','passkey')),
+    credential_id   TEXT NOT NULL,
+    set_id          TEXT NOT NULL,
+    set_digest      TEXT NOT NULL,
+    expires_at      INTEGER NOT NULL,
+    used_at         INTEGER
+);
+
+-- Mid-login credential between a correct password and the second factor
+CREATE TABLE IF NOT EXISTS partial_sessions (
+    token_hash  TEXT PRIMARY KEY,
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expires_at);
 ```
 
 ### Tables for Feature 2 (API tokens)
@@ -361,7 +406,6 @@ import (
     "crypto/subtle"
     "encoding/base64"
     "encoding/hex"
-    "encoding/json"
     "fmt"
     "math/big"
     "strconv"
@@ -486,51 +530,25 @@ func HashToken(raw string) string {
     return hex.EncodeToString(sum[:])
 }
 
-// NewRecoveryKeys returns 10 recovery keys formatted `{8 hex}-{4 hex}` (SERVER.md PART 34)
-// plus the JSON array of their SHA-256 hashes to store. Keys are lowercased before hashing
-// so they validate case-insensitively; the raw keys are shown once and never stored.
-func NewRecoveryKeys() (keys []string, hashesJSON string, err error) {
-    hashes := make([]string, 0, 10)
+// NewRecoveryKeys returns 10 recovery keys formatted `{8 hex}-{4 hex}` plus their hashes to
+// store; the raw keys are shown once.
+func NewRecoveryKeys() (keys, hashes []string, err error) {
     for i := 0; i < 10; i++ {
         b := make([]byte, 6)
         if _, err := rand.Read(b); err != nil {
-            return nil, "", fmt.Errorf("new recovery key: %w", err)
+            return nil, nil, fmt.Errorf("new recovery key: %w", err)
         }
         h := hex.EncodeToString(b)
         key := h[:8] + "-" + h[8:]
         keys = append(keys, key)
-        hashes = append(hashes, HashToken(key))
+        hashes = append(hashes, HashRecoveryKey(key))
     }
-    out, err := json.Marshal(hashes)
-    if err != nil {
-        return nil, "", fmt.Errorf("new recovery key: %w", err)
-    }
-    return keys, string(out), nil
+    return keys, hashes, nil
 }
 
-// ConsumeRecoveryKey checks key against the stored JSON hash array in constant time. On a
-// match it returns the array without that hash (single use) and true.
-func ConsumeRecoveryKey(hashesJSON, key string) (remainingJSON string, ok bool) {
-    var hashes []string
-    if err := json.Unmarshal([]byte(hashesJSON), &hashes); err != nil {
-        return hashesJSON, false
-    }
-    want := HashToken(strings.ToLower(strings.TrimSpace(key)))
-    idx := -1
-    for i, h := range hashes {
-        if subtle.ConstantTimeCompare([]byte(h), []byte(want)) == 1 {
-            idx = i
-        }
-    }
-    if idx < 0 {
-        return hashesJSON, false
-    }
-    hashes = append(hashes[:idx], hashes[idx+1:]...)
-    out, err := json.Marshal(hashes)
-    if err != nil {
-        return hashesJSON, false
-    }
-    return string(out), true
+// HashRecoveryKey hashes a key case-insensitively.
+func HashRecoveryKey(key string) string {
+    return HashToken(strings.ToLower(strings.TrimSpace(key)))
 }
 
 // ConstantTimeEq compares two hex strings in constant time.
@@ -545,7 +563,7 @@ func ConstantTimeEq(a, b string) bool {
 
 // NewTOTPSecret generates a new RFC 6238 TOTP secret for accountName (the
 // admin/user's username or email) and returns the base32 secret to store in
-// admins.totp_secret/users.totp_secret plus the otpauth:// URI for the QR
+// totp_secrets (encrypted) plus the otpauth:// URI for the QR
 // code shown during enrollment.
 func NewTOTPSecret(issuer, accountName string) (secret, otpauthURI string, err error) {
     key, err := totp.Generate(totp.GenerateOpts{
@@ -571,6 +589,115 @@ func ValidateTOTP(secret, code string) bool {
         return false
     }
     return valid
+}
+```
+
+### `src/model/mfa.go` — two-factor records and at-rest encryption
+
+```go
+package model
+
+import (
+    "crypto/aes"
+    "crypto/cipher"
+    "crypto/rand"
+    "encoding/base64"
+    "errors"
+    "sort"
+    "strings"
+)
+
+// Account types of the two-factor tables.
+const (
+    UserTypeAdmin = "admin"
+    UserTypeUser  = "user"
+)
+
+// States of a TOTP credential.
+const (
+    TOTPPendingSetup = "pending_setup"
+    TOTPPendingAck   = "pending_ack"
+    TOTPActive       = "active"
+)
+
+// CredentialTOTP is the credential_kind of a TOTP acknowledgement.
+const CredentialTOTP = "totp"
+
+// TOTPSecret maps `totp_secrets`; Secret is the enc:v1: value.
+type TOTPSecret struct {
+    ID               int64  `db:"id"`
+    UserType         string `db:"user_type"`
+    UserID           int64  `db:"user_id"`
+    Secret           string `db:"secret"`
+    State            string `db:"state"`
+    PendingExpiresAt *int64 `db:"pending_expires_at"`
+}
+
+// RecoveryAck maps `recovery_acknowledgements`.
+type RecoveryAck struct {
+    IDHash         string
+    UserType       string
+    UserID         int64
+    CredentialKind string
+    CredentialID   string
+    SetID          string
+    SetDigest      string
+    ExpiresAt      int64
+}
+
+// SetDigest identifies the exact key set an acknowledgement was issued for.
+func SetDigest(hashes []string) string {
+    sorted := append([]string(nil), hashes...)
+    sort.Strings(sorted)
+    return HashToken(strings.Join(sorted, "\n"))
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
+    if len(key) != 32 {
+        return nil, errors.New("encryption key must be 32 bytes")
+    }
+    block, err := aes.NewCipher(key)
+    if err != nil {
+        return nil, err
+    }
+    return cipher.NewGCM(block)
+}
+
+// EncryptSecret returns `enc:v1:{base64 of nonce + AES-256-GCM ciphertext}`.
+func EncryptSecret(key []byte, plain string) (string, error) {
+    gcm, err := newGCM(key)
+    if err != nil {
+        return "", err
+    }
+    nonce := make([]byte, gcm.NonceSize())
+    if _, err := rand.Read(nonce); err != nil {
+        return "", err
+    }
+    return "enc:v1:" + base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, []byte(plain), nil)), nil
+}
+
+// DecryptSecret reverses EncryptSecret.
+func DecryptSecret(key []byte, value string) (string, error) {
+    encoded, ok := strings.CutPrefix(value, "enc:v1:")
+    if !ok {
+        return "", errors.New("unknown encrypted value")
+    }
+    raw, err := base64.StdEncoding.DecodeString(encoded)
+    if err != nil {
+        return "", err
+    }
+    gcm, err := newGCM(key)
+    if err != nil {
+        return "", err
+    }
+    if len(raw) < gcm.NonceSize() {
+        return "", errors.New("encrypted value too short")
+    }
+    plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+    if err != nil {
+        return "", err
+    }
+    return string(plain), nil
 }
 ```
 
@@ -730,10 +857,6 @@ type Admin struct {
     Username     string `db:"username"`
     Email        string `db:"email"`
     PasswordHash string `db:"password_hash"`
-    TOTPSecret   string `db:"totp_secret"`
-    TOTPEnabled  bool   `db:"totp_enabled"`
-    // JSON array of SHA-256 hex hashes of unused recovery keys
-    RecoveryCodes string `db:"recovery_codes"`
     CreatedAt    int64  `db:"created_at"`
     UpdatedAt    int64  `db:"updated_at"`
     LastLogin    *int64 `db:"last_login"`
@@ -1808,6 +1931,8 @@ type Handler struct {
     ServerName string
     BaseURL    string
     AdminPath  string
+    // security.encryption_key, 32 bytes; encrypts TOTP secrets
+    EncryptionKey []byte
     // Per-identifier login budget, on top of the per-IP RateLimit middleware.
     LoginIDs middleware.Window
 }
@@ -1990,11 +2115,31 @@ type Store interface {
     DeleteAdminSession(ctx context.Context, id string) error
     UpdateAdminLogin(ctx context.Context, adminID, at int64, ip string) error
     UpdateAdminPassword(ctx context.Context, adminID int64, hash string) error
-    SetAdminTOTPSecret(ctx context.Context, adminID int64, secret string) error
-    // EnableAdminTOTP sets totp_enabled = 1 and stores the recovery-key hash array (JSON).
-    EnableAdminTOTP(ctx context.Context, adminID int64, recoveryCodesJSON string) error
-    // SetAdminRecoveryCodes replaces the stored recovery-key hash array (after one is used).
-    SetAdminRecoveryCodes(ctx context.Context, adminID int64, recoveryCodesJSON string) error
+
+    // Two-factor (totp_secrets, recovery_keys, recovery_acknowledgements, partial_sessions)
+    // GetTOTP returns ErrNotFound when the account has no TOTP row.
+    GetTOTP(ctx context.Context, userType string, userID int64) (*model.TOTPSecret, error)
+    // SetPendingTOTP replaces the account's row with a pending_setup one.
+    SetPendingTOTP(ctx context.Context, userType string, userID int64, encSecret string, expiresAt int64) error
+    // SetTOTPPendingAck moves the row to pending_ack.
+    SetTOTPPendingAck(ctx context.Context, id, expiresAt int64) error
+    // DeleteTOTP removes the account's TOTP row and recovery keys.
+    DeleteTOTP(ctx context.Context, userType string, userID int64) error
+    // SetPendingRecoveryKeys drops any earlier pending set and inserts this one as pending_ack.
+    SetPendingRecoveryKeys(ctx context.Context, userType string, userID int64, setID string, hashes []string, at int64) error
+    CreateRecoveryAck(ctx context.Context, a *model.RecoveryAck) error
+    // ActivateRecoveryAck, in ONE transaction: consume the unexpired, unused row of this account,
+    // check SetDigest over the stored pending set, activate the credential and the set, delete the
+    // previous set. False when any step does not match.
+    ActivateRecoveryAck(ctx context.Context, userType string, userID int64, idHash string, now int64) (bool, error)
+    // UseRecoveryKey marks one unused key of the ACTIVE set used (atomically) and returns the unused count.
+    UseRecoveryKey(ctx context.Context, userType string, userID int64, keyHash string, now int64) (remaining int, ok bool, err error)
+    CountRecoveryKeys(ctx context.Context, userType string, userID int64) (int, error)
+    CreatePartialSession(ctx context.Context, tokenHash, userType string, userID, expiresAt int64) error
+    // GetPartialSession returns ErrNotFound for an unknown, expired or consumed token.
+    GetPartialSession(ctx context.Context, tokenHash string, now int64) (userType string, userID int64, err error)
+    // ConsumePartialSession is the single-use UPDATE; false when no row was affected.
+    ConsumePartialSession(ctx context.Context, tokenHash string, now int64) (bool, error)
 
     // Feature 2 — API tokens
     ListTokens(ctx context.Context, ownerType string, ownerID int64) ([]model.Token, error)
@@ -2066,10 +2211,7 @@ request to `/server/auth/login`. The admin self-service routes are exactly the S
 "Admin - Profile" routes, `{base}` = `/server/{admin_path}/{admin_username}/profile` for the
 browser (HTML forms) and `/api/{api_version}/server/{admin_path}/{admin_username}/profile`
 for the JSON mirror: `POST {base}/password` (`auth.password_change`, 3 / 3600s) ·
-`GET {base}/security` (MFA status: TOTP enabled, recovery keys remaining) ·
-`POST {base}/security/totp/setup` (requires the current password; returns the secret and
-otpauth QR payload) · `POST {base}/security/totp/enable` (verifies the 6-digit code,
-enables TOTP, returns the 10 recovery keys ONCE; `auth.totp_verify`, 10 / 300s).
+the two-factor routes of `mfa_handler.go` (below) ·
 There is no admin session-info route, no `/auth/*` admin route and no admin TOTP-disable
 route: the template defines none. `{admin_username}` MUST equal the signed-in admin's
 username (`adminSelf` below), otherwise 404. Passkeys (`.../security/passkey/*`) are not
@@ -2094,7 +2236,6 @@ import (
     "crypto/rand"
     "crypto/subtle"
     "encoding/hex"
-    "encoding/json"
     "errors"
     "net/http"
     "strings"
@@ -2143,11 +2284,6 @@ type loginRequest struct {
     Login    string `json:"login"`
     Username string `json:"username"`
     Password string `json:"password"`
-    // Only read for admin accounts with two-factor enabled.
-    TOTPCode string `json:"totp_code"`
-    // Single-use recovery key, accepted instead of TOTPCode (one-step stand-in for the
-    // template's /server/auth/recovery/use partial-session flow).
-    RecoveryKey string `json:"recovery_key"`
 }
 
 // Login handles POST /server/auth/login and POST /api/{api_version}/server/auth/login —
@@ -2204,7 +2340,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
     switch {
     case admin != nil && admin.PasswordHash != "" && adminOK:
-        h.loginAdmin(w, r, admin, req.TOTPCode, req.RecoveryKey)
+        h.loginAdmin(w, r, admin)
     case user != nil && user.PasswordHash != "" && userOK:
         h.loginUser(w, r, user)
     default:
@@ -2213,31 +2349,16 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     }
 }
 
-// loginAdmin finishes a login whose password matched an admin account.
-func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *model.Admin, totpCode, recoveryKey string) {
-    if admin.TOTPEnabled {
-        if totpCode == "" && recoveryKey == "" {
-            writeErr(w, http.StatusUnauthorized, "2FA_REQUIRED", "Two-factor authentication code required")
-            return
-        }
-        if totpCode != "" {
-            if !model.ValidateTOTP(admin.TOTPSecret, totpCode) {
-                writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
-                return
-            }
-        } else {
-            remaining, ok := model.ConsumeRecoveryKey(admin.RecoveryCodes, recoveryKey)
-            if !ok {
-                writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid recovery key")
-                return
-            }
-            if err := h.DB.SetAdminRecoveryCodes(r.Context(), admin.ID, remaining); err != nil {
-                writeInternal(w)
-                return
-            }
-        }
+// loginAdmin handles a password that matched an admin account.
+func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *model.Admin) {
+    if h.requireSecondFactor(w, r, model.UserTypeAdmin, admin.ID) {
+        return
     }
+    h.finishAdminLogin(w, r, admin, nil)
+}
 
+// finishAdminLogin issues the admin session (web) or login token (API); extra is merged into the body.
+func (h *Handler) finishAdminLogin(w http.ResponseWriter, r *http.Request, admin *model.Admin, extra map[string]any) {
     if isAPIRequest(r) {
         token, err := h.issueLoginToken(r, "admin", model.TokenPrefixAdmin, admin.ID)
         if err != nil {
@@ -2248,7 +2369,7 @@ func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *mode
             writeInternal(w)
             return
         }
-        writeOK(w, http.StatusOK, map[string]any{"account_type": "admin", "username": admin.Username, "token": token})
+        writeOK(w, http.StatusOK, withExtra(map[string]any{"account_type": "admin", "username": admin.Username, "token": token}, extra))
         return
     }
 
@@ -2278,21 +2399,29 @@ func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *mode
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{
+    writeOK(w, http.StatusOK, withExtra(map[string]any{
         "account_type": "admin",
         "admin_id":     admin.ID,
         "username":     admin.Username,
         "redirect":     "/server/" + h.AdminPath,
-    })
+    }, extra))
 }
 
-// loginUser finishes a login whose password matched a user account.
+// loginUser handles a password that matched a user account.
 func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.User) {
     // A suspended account answers exactly like a wrong password.
     if user.Suspended {
         writeInvalidCredentials(w)
         return
     }
+    if h.requireSecondFactor(w, r, model.UserTypeUser, user.ID) {
+        return
+    }
+    h.finishUserLogin(w, r, user, nil)
+}
+
+// finishUserLogin issues the user session (web) or login token (API); extra is merged into the body.
+func (h *Handler) finishUserLogin(w http.ResponseWriter, r *http.Request, user *model.User, extra map[string]any) {
     token := ""
     if isAPIRequest(r) {
         var err error
@@ -2309,15 +2438,15 @@ func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.
         return
     }
     if token != "" {
-        writeOK(w, http.StatusOK, map[string]any{"account_type": "user", "username": user.Username, "token": token})
+        writeOK(w, http.StatusOK, withExtra(map[string]any{"account_type": "user", "username": user.Username, "token": token}, extra))
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{
+    writeOK(w, http.StatusOK, withExtra(map[string]any{
         "account_type": "user",
         "user_id":      user.ID,
         "username":     user.Username,
         "redirect":     safeRedirect(r.URL.Query().Get("redirect"), "/users"),
-    })
+    }, extra))
 }
 
 // safeRedirect accepts only a same-site absolute path ("/x", never "//host" or "/\\host").
@@ -2440,12 +2569,17 @@ func maskedToken(t *model.Token) map[string]any {
 }
 
 // reauthAdmin re-checks the password and, when two-factor is on, a TOTP code.
-func (h *Handler) reauthAdmin(w http.ResponseWriter, admin *model.Admin, req profileTokenRequest) bool {
+func (h *Handler) reauthAdmin(w http.ResponseWriter, r *http.Request, admin *model.Admin, req profileTokenRequest) bool {
     if !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
         writeInvalidCredentials(w)
         return false
     }
-    if admin.TOTPEnabled && !model.ValidateTOTP(admin.TOTPSecret, req.TOTPCode) {
+    totp, err := h.activeTOTP(r.Context(), model.UserTypeAdmin, admin.ID)
+    if err != nil {
+        writeInternal(w)
+        return false
+    }
+    if totp != nil && !h.checkTOTP(totp, req.TOTPCode) {
         writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
         return false
     }
@@ -2478,7 +2612,7 @@ func (h *Handler) AdminProfileTokenRotate(w http.ResponseWriter, r *http.Request
         return
     }
     var req profileTokenRequest
-    if !decodeJSON(w, r, &req) || !h.reauthAdmin(w, admin, req) {
+    if !decodeJSON(w, r, &req) || !h.reauthAdmin(w, r, admin, req) {
         return
     }
     existing, err := h.profileToken(r.Context(), admin.ID)
@@ -2529,7 +2663,7 @@ func (h *Handler) AdminProfileTokenAdopt(w http.ResponseWriter, r *http.Request)
         return
     }
     var req profileTokenRequest
-    if !decodeJSON(w, r, &req) || !h.reauthAdmin(w, admin, req) {
+    if !decodeJSON(w, r, &req) || !h.reauthAdmin(w, r, admin, req) {
         return
     }
     tokens, err := h.DB.ListTokens(r.Context(), "admin", admin.ID)
@@ -2567,81 +2701,470 @@ func (h *Handler) AdminProfileTokenAdopt(w http.ResponseWriter, r *http.Request)
     writeOK(w, http.StatusOK, maskedToken(chosen))
 }
 
-// AdminSecurity handles GET .../profile/security: the admin's MFA status.
-func (h *Handler) AdminSecurity(w http.ResponseWriter, r *http.Request) {
-    admin, ok := h.adminSelf(w, r)
-    if !ok {
-        return
-    }
-    var codes []string
-    _ = json.Unmarshal([]byte(admin.RecoveryCodes), &codes)
-    writeOK(w, http.StatusOK, map[string]any{
-        "totp_enabled":            admin.TOTPEnabled,
-        "recovery_keys_remaining": len(codes),
-    })
+```
+
+### Two-factor handler (`src/handler/mfa_handler.go`)
+
+Admins and users share one implementation; state lives in the four two-factor tables.
+
+| Route (web and `/api/{api_version}` mirror) | Handler | Guard |
+|---|---|---|
+| `POST /server/auth/2fa` | `TwoFactor` | partial session, `auth.totp_verify` 10/300s |
+| `POST /server/auth/recovery/use` | `RecoveryUse` | partial session, `auth.totp_verify` |
+| `GET {base}/security` | `AdminSecurity` | RequireAdmin |
+| `POST {base}/security/totp/setup` · `verify` · `disable` · `recovery-keys` | `AdminTOTPSetup` · `AdminTOTPVerify` · `AdminTOTPDisable` · `AdminRecoveryRegenerate` | RequireAdmin, `auth.totp_verify` |
+| `POST {base}/security/recovery-keys/ack` | `AdminRecoveryAck` | RequireAdmin |
+| `GET /users/security/2fa` | `UserSecurity` | RequireUser |
+| `POST /users/security/2fa/start` · `verify` · `disable` | `UserTOTPSetup` · `UserTOTPVerify` · `UserTOTPDisable` | RequireUser, `auth.totp_verify` |
+| `POST /users/security/recovery/regenerate` · `recovery-keys/ack` | `UserRecoveryRegenerate` · `UserRecoveryAck` | RequireUser |
+
+`{base}` = `/server/{admin_path}/{admin_username}/profile`. A login with active TOTP answers
+`requires_2fa` and `partial_token` (web: also the `partial_session` cookie, path
+`/server/auth`); the session or token is issued only by `TwoFactor` or `RecoveryUse`.
+Enrollment is setup → verify → acknowledge; nothing is enforced until the acknowledgement.
+
+```go
+package handler
+
+import (
+    "context"
+    "errors"
+    "net/http"
+    "strconv"
+    "time"
+
+    "{MODULE}/src/middleware"
+    "{MODULE}/src/model"
+)
+
+const (
+    // pendingMFATTL is how long a pending enrollment and its acknowledgement live, in seconds.
+    pendingMFATTL            = 15 * 60
+    defaultPartialSessionTTL = 5 * 60
+    partialCookie            = "partial_session"
+)
+
+// mfaAccount is the signed-in account the security routes act on.
+type mfaAccount struct {
+    userType     string
+    id           int64
+    name         string
+    passwordHash string
 }
 
-type totpSetupRequest struct {
-    Password string `json:"password"`
+type mfaRequest struct {
+    CurrentPassword   string `json:"current_password"`
+    Code              string `json:"code"`
+    TOTPCode          string `json:"totp_code"`
+    RecoveryKey       string `json:"recovery_key"`
+    AcknowledgementID string `json:"acknowledgement_id"`
+    Acknowledged      bool   `json:"acknowledged"`
+    PartialToken      string `json:"partial_token"`
 }
 
-// AdminTOTPSetup handles POST .../profile/security/totp/setup. It requires the current
-// password, stores the new secret (totp_enabled stays 0 until enable succeeds) and returns
-// the secret plus the otpauth URI for the QR code.
-func (h *Handler) AdminTOTPSetup(w http.ResponseWriter, r *http.Request) {
-    admin, ok := h.adminSelf(w, r)
-    if !ok {
-        return
+func withExtra(body, extra map[string]any) map[string]any {
+    for k, v := range extra {
+        body[k] = v
     }
-    var req totpSetupRequest
-    if !decodeJSON(w, r, &req) {
-        return
+    return body
+}
+
+// activeTOTP returns the enforced credential, or nil when the account has none.
+func (h *Handler) activeTOTP(ctx context.Context, userType string, id int64) (*model.TOTPSecret, error) {
+    t, err := h.DB.GetTOTP(ctx, userType, id)
+    if errors.Is(err, ErrNotFound) {
+        return nil, nil
     }
-    if !model.CheckPassword(admin.PasswordHash, req.Password) {
-        writeInvalidCredentials(w)
-        return
+    if err != nil || t == nil || t.State != model.TOTPActive {
+        return nil, err
     }
-    secret, uri, err := model.NewTOTPSecret(h.ServerName, admin.Username)
+    return t, nil
+}
+
+func (h *Handler) checkTOTP(t *model.TOTPSecret, code string) bool {
+    secret, err := model.DecryptSecret(h.EncryptionKey, t.Secret)
+    return err == nil && model.ValidateTOTP(secret, code)
+}
+
+// requireSecondFactor answers a password login of an account with active TOTP with a partial
+// session and reports that the request is handled.
+func (h *Handler) requireSecondFactor(w http.ResponseWriter, r *http.Request, userType string, id int64) bool {
+    t, err := h.activeTOTP(r.Context(), userType, id)
+    if err != nil {
+        writeInternal(w)
+        return true
+    }
+    if t == nil {
+        return false
+    }
+    raw, err := model.NewSessionID()
+    if err != nil {
+        writeInternal(w)
+        return true
+    }
+    ttl := orDefault(h.Auth.PartialSessionTTL, defaultPartialSessionTTL)
+    if err := h.DB.CreatePartialSession(r.Context(), model.HashToken(raw), userType, id, time.Now().Unix()+int64(ttl)); err != nil {
+        writeInternal(w)
+        return true
+    }
+    if !isAPIRequest(r) {
+        setSessionCookie(w, partialCookie, raw, "/server/auth", ttl)
+    }
+    writeOK(w, http.StatusOK, map[string]any{"requires_2fa": true, "partial_token": raw})
+    return true
+}
+
+// partial resolves the mid-login record from the body field or the cookie.
+func (h *Handler) partial(w http.ResponseWriter, r *http.Request, req mfaRequest) (hash, userType string, id int64, ok bool) {
+    raw := req.PartialToken
+    if c, err := r.Cookie(partialCookie); raw == "" && err == nil {
+        raw = c.Value
+    }
+    hash = model.HashToken(raw)
+    userType, id, err := h.DB.GetPartialSession(r.Context(), hash, time.Now().Unix())
+    if raw == "" || errors.Is(err, ErrNotFound) {
+        writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
+        return "", "", 0, false
+    }
+    if err != nil {
+        writeInternal(w)
+        return "", "", 0, false
+    }
+    return hash, userType, id, true
+}
+
+// completeLogin consumes the partial session and signs in the account type it resolved.
+func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, hash, userType string, id int64, extra map[string]any) {
+    consumed, err := h.DB.ConsumePartialSession(r.Context(), hash, time.Now().Unix())
     if err != nil {
         writeInternal(w)
         return
     }
-    if err := h.DB.SetAdminTOTPSecret(r.Context(), admin.ID, secret); err != nil {
+    if !consumed {
+        writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
+        return
+    }
+    if !isAPIRequest(r) {
+        clearSessionCookie(w, partialCookie, "/server/auth")
+    }
+    if userType == model.UserTypeAdmin {
+        admin, err := h.DB.GetAdminByID(r.Context(), id)
+        if err != nil {
+            writeInternal(w)
+            return
+        }
+        h.finishAdminLogin(w, r, admin, extra)
+        return
+    }
+    user, err := h.DB.GetUserByID(r.Context(), id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if user.Suspended {
+        writeInvalidCredentials(w)
+        return
+    }
+    h.finishUserLogin(w, r, user, extra)
+}
+
+func rejectSecondFactor(w http.ResponseWriter, r *http.Request) {
+    middleware.RecordAuthFailure(clientIP(r), "")
+    writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid 2FA code")
+}
+
+// TwoFactor handles POST /server/auth/2fa and its API mirror.
+func (h *Handler) TwoFactor(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
+    var req mfaRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    hash, userType, id, ok := h.partial(w, r, req)
+    if !ok {
+        return
+    }
+    t, err := h.activeTOTP(r.Context(), userType, id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if t == nil || !h.checkTOTP(t, req.Code) {
+        rejectSecondFactor(w, r)
+        return
+    }
+    h.completeLogin(w, r, hash, userType, id, nil)
+}
+
+// RecoveryUse handles POST /server/auth/recovery/use and its API mirror.
+func (h *Handler) RecoveryUse(w http.ResponseWriter, r *http.Request) {
+    defer responseFloor(time.Now())
+    var req mfaRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    hash, userType, id, ok := h.partial(w, r, req)
+    if !ok {
+        return
+    }
+    remaining, ok, err := h.DB.UseRecoveryKey(r.Context(), userType, id, model.HashRecoveryKey(req.RecoveryKey), time.Now().Unix())
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if !ok {
+        rejectSecondFactor(w, r)
+        return
+    }
+    h.completeLogin(w, r, hash, userType, id, map[string]any{"remaining_keys": remaining})
+}
+
+func (h *Handler) adminAccount(w http.ResponseWriter, r *http.Request) (mfaAccount, bool) {
+    admin, ok := h.adminSelf(w, r)
+    if !ok {
+        return mfaAccount{}, false
+    }
+    return mfaAccount{model.UserTypeAdmin, admin.ID, admin.Username, admin.PasswordHash}, true
+}
+
+func (h *Handler) userAccount(w http.ResponseWriter, r *http.Request) (mfaAccount, bool) {
+    user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
+    if err != nil {
+        writeInternal(w)
+        return mfaAccount{}, false
+    }
+    return mfaAccount{model.UserTypeUser, user.ID, user.Username, user.PasswordHash}, true
+}
+
+// mfaStatus answers the account's two-factor state.
+func (h *Handler) mfaStatus(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    t, err := h.activeTOTP(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    remaining, err := h.DB.CountRecoveryKeys(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"totp_enabled": t != nil, "recovery_keys_remaining": remaining})
+}
+
+func (h *Handler) totpSetup(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req mfaRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if !model.CheckPassword(a.passwordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return
+    }
+    active, err := h.activeTOTP(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if active != nil {
+        writeErr(w, http.StatusConflict, "CONFLICT", "Two-factor authentication is already enabled")
+        return
+    }
+    secret, uri, err := model.NewTOTPSecret(h.ServerName, a.name)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    sealed, err := model.EncryptSecret(h.EncryptionKey, secret)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.SetPendingTOTP(r.Context(), a.userType, a.id, sealed, time.Now().Unix()+pendingMFATTL); err != nil {
         writeInternal(w)
         return
     }
     writeOK(w, http.StatusOK, map[string]any{"secret": secret, "otpauth_uri": uri})
 }
 
-type totpCodeRequest struct {
-    Code string `json:"code"`
-}
-
-// AdminTOTPEnable handles POST .../profile/security/totp/enable. It verifies the 6-digit
-// code, enables TOTP and returns the 10 recovery keys exactly once (only hashes are stored).
-func (h *Handler) AdminTOTPEnable(w http.ResponseWriter, r *http.Request) {
-    admin, ok := h.adminSelf(w, r)
-    if !ok {
-        return
-    }
-    var req totpCodeRequest
-    if !decodeJSON(w, r, &req) {
-        return
-    }
-    if admin.TOTPSecret == "" || !model.ValidateTOTP(admin.TOTPSecret, req.Code) {
-        writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
-        return
-    }
-    keys, hashesJSON, err := model.NewRecoveryKeys()
+// issueRecoveryKeys stores a pending set bound to one TOTP credential and answers the keys once.
+func (h *Handler) issueRecoveryKeys(w http.ResponseWriter, r *http.Request, a mfaAccount, totpID int64) {
+    keys, hashes, err := model.NewRecoveryKeys()
     if err != nil {
         writeInternal(w)
         return
     }
-    if err := h.DB.EnableAdminTOTP(r.Context(), admin.ID, hashesJSON); err != nil {
+    setID, err := model.NewSessionID()
+    if err != nil {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusOK, map[string]any{"recovery_keys": keys})
+    ackID, err := model.NewSessionID()
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    now := time.Now().Unix()
+    if err := h.DB.SetPendingRecoveryKeys(r.Context(), a.userType, a.id, setID, hashes, now); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.CreateRecoveryAck(r.Context(), &model.RecoveryAck{
+        IDHash:         model.HashToken(ackID),
+        UserType:       a.userType,
+        UserID:         a.id,
+        CredentialKind: model.CredentialTOTP,
+        CredentialID:   strconv.FormatInt(totpID, 10),
+        SetID:          setID,
+        SetDigest:      model.SetDigest(hashes),
+        ExpiresAt:      now + pendingMFATTL,
+    }); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"recovery_keys": keys, "acknowledgement_id": ackID})
+}
+
+func (h *Handler) totpVerify(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req mfaRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    t, err := h.DB.GetTOTP(r.Context(), a.userType, a.id)
+    if err != nil && !errors.Is(err, ErrNotFound) {
+        writeInternal(w)
+        return
+    }
+    now := time.Now().Unix()
+    pending := err == nil && t.State != model.TOTPActive && t.PendingExpiresAt != nil && *t.PendingExpiresAt >= now
+    if !pending || !h.checkTOTP(t, req.Code) {
+        writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid 2FA code")
+        return
+    }
+    if err := h.DB.SetTOTPPendingAck(r.Context(), t.ID, now+pendingMFATTL); err != nil {
+        writeInternal(w)
+        return
+    }
+    h.issueRecoveryKeys(w, r, a, t.ID)
+}
+
+func (h *Handler) recoveryAck(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req mfaRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    activated := false
+    if req.Acknowledged && req.AcknowledgementID != "" {
+        var err error
+        activated, err = h.DB.ActivateRecoveryAck(r.Context(), a.userType, a.id, model.HashToken(req.AcknowledgementID), time.Now().Unix())
+        if err != nil {
+            writeInternal(w)
+            return
+        }
+    }
+    if !activated {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That acknowledgement is not valid")
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
+}
+
+// totpDisable takes the password and exactly one of a TOTP code or a recovery key.
+func (h *Handler) totpDisable(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req mfaRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if (req.TOTPCode == "") == (req.RecoveryKey == "") {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Send exactly one of totp_code or recovery_key")
+        return
+    }
+    if !model.CheckPassword(a.passwordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return
+    }
+    t, err := h.activeTOTP(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if t == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    valid := false
+    if req.TOTPCode != "" {
+        valid = h.checkTOTP(t, req.TOTPCode)
+    } else if _, valid, err = h.DB.UseRecoveryKey(r.Context(), a.userType, a.id, model.HashRecoveryKey(req.RecoveryKey), time.Now().Unix()); err != nil {
+        writeInternal(w)
+        return
+    }
+    if !valid {
+        rejectSecondFactor(w, r)
+        return
+    }
+    if err := h.DB.DeleteTOTP(r.Context(), a.userType, a.id); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
+}
+
+// recoveryRegenerate issues a new pending set; the old one works until the acknowledgement.
+func (h *Handler) recoveryRegenerate(w http.ResponseWriter, r *http.Request, a mfaAccount) {
+    var req mfaRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if !model.CheckPassword(a.passwordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return
+    }
+    t, err := h.activeTOTP(r.Context(), a.userType, a.id)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if t == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    if !h.checkTOTP(t, req.TOTPCode) {
+        rejectSecondFactor(w, r)
+        return
+    }
+    h.issueRecoveryKeys(w, r, a, t.ID)
+}
+
+func (h *Handler) adminMFA(w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request, mfaAccount)) {
+    if a, ok := h.adminAccount(w, r); ok {
+        fn(w, r, a)
+    }
+}
+
+func (h *Handler) userMFA(w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request, mfaAccount)) {
+    if a, ok := h.userAccount(w, r); ok {
+        fn(w, r, a)
+    }
+}
+
+// Admin security routes.
+func (h *Handler) AdminSecurity(w http.ResponseWriter, r *http.Request)     { h.adminMFA(w, r, h.mfaStatus) }
+func (h *Handler) AdminTOTPSetup(w http.ResponseWriter, r *http.Request)    { h.adminMFA(w, r, h.totpSetup) }
+func (h *Handler) AdminTOTPVerify(w http.ResponseWriter, r *http.Request)   { h.adminMFA(w, r, h.totpVerify) }
+func (h *Handler) AdminRecoveryAck(w http.ResponseWriter, r *http.Request)  { h.adminMFA(w, r, h.recoveryAck) }
+func (h *Handler) AdminTOTPDisable(w http.ResponseWriter, r *http.Request)  { h.adminMFA(w, r, h.totpDisable) }
+func (h *Handler) AdminRecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
+    h.adminMFA(w, r, h.recoveryRegenerate)
+}
+
+// User security routes.
+func (h *Handler) UserSecurity(w http.ResponseWriter, r *http.Request)     { h.userMFA(w, r, h.mfaStatus) }
+func (h *Handler) UserTOTPSetup(w http.ResponseWriter, r *http.Request)    { h.userMFA(w, r, h.totpSetup) }
+func (h *Handler) UserTOTPVerify(w http.ResponseWriter, r *http.Request)   { h.userMFA(w, r, h.totpVerify) }
+func (h *Handler) UserRecoveryAck(w http.ResponseWriter, r *http.Request)  { h.userMFA(w, r, h.recoveryAck) }
+func (h *Handler) UserTOTPDisable(w http.ResponseWriter, r *http.Request)  { h.userMFA(w, r, h.totpDisable) }
+func (h *Handler) UserRecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
+    h.userMFA(w, r, h.recoveryRegenerate)
 }
 ```
 
@@ -4175,16 +4698,39 @@ to `/server/{admin_path}` and users to `/users`.
         <input id="password" type="password" name="password"
                autocomplete="current-password" required>
       </div>
-      {{if .TOTPRequired}}
-      <div class="field">
-        <label for="totp_code">Authenticator code</label>
-        <input id="totp_code" type="text" name="totp_code" inputmode="numeric"
-               pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="000000">
-      </div>
-      {{end}}
       <button type="submit" class="btn btn-primary btn-full">Sign in</button>
     </form>
     {{if .RegistrationOpen}}<p class="auth-footer">No account? <a href="/server/auth/register">Create one</a></p>{{end}}
+  </div>
+</div>
+{{end}}
+```
+
+### Second factor — `{TEMPLATE_DIR}/auth/two_factor.html` (`GET /server/auth/2fa`)
+
+```html
+{{template "layout" .}}
+{{define "content"}}
+<div class="auth-container">
+  <div class="auth-card">
+    <h1 class="auth-title">Two-factor authentication</h1>
+    <form method="post" action="/server/auth/2fa">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <div class="field">
+        <label for="code">Authenticator code</label>
+        <input id="code" type="text" name="code" inputmode="numeric" pattern="[0-9]{6}"
+               autocomplete="one-time-code" required autofocus>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">Verify</button>
+    </form>
+    <form method="post" action="/server/auth/recovery/use">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <div class="field">
+        <label for="recovery_key">Recovery key</label>
+        <input id="recovery_key" type="text" name="recovery_key" autocomplete="off" required>
+      </div>
+      <button type="submit" class="btn btn-full">Use a recovery key</button>
+    </form>
   </div>
 </div>
 {{end}}
@@ -4499,6 +5045,7 @@ Config keys follow the template layout (durations are written like `30d`, `24h`;
 | `session.admin.max_age` | admin session lifetime | `30d` |
 | `session.admin.idle_timeout` | admin idle timeout | `24h` |
 | `security.mfa.enabled` | admin MFA required | `false` |
+| `user.auth.partial_session_ttl` | mid-login partial session (1m-15m) | `5m` |
 | `user.registration.mode` | registration mode (`open`, `private`) | `open` |
 | `user.registration.require_email_verification` | email verification | `true` |
 | `user.registration.invite_expiration` | invite link lifetime (1h, 6h, 24h, 48h, 7d) | `7d` |
@@ -4515,6 +5062,8 @@ type AuthConfig struct {
     Admin   AdminAuthConfig
     Users   UsersAuthConfig
     Tokens  TokensAuthConfig
+    // default: 300 (5m); seconds, 60-900: user.auth.partial_session_ttl
+    PartialSessionTTL int
 }
 
 type AdminAuthConfig struct {
@@ -4697,7 +5246,10 @@ func (s *stubStore) GetAdminSessionByID(ctx context.Context, id string) (*model.
     return s.adminSessByID(ctx, id)
 }
 
-func (s *stubStore) SetAdminRecoveryCodes(context.Context, int64, string) error { return nil }
+// No two-factor by default; mfaStore overrides these.
+func (s *stubStore) GetTOTP(context.Context, string, int64) (*model.TOTPSecret, error) {
+    return nil, ErrNotFound
+}
 
 func (s *stubStore) UpdateAdminLogin(ctx context.Context, adminID, at int64, ip string) error {
     if s.updateAdminLog == nil {
@@ -4749,6 +5301,7 @@ func newTestHandler(store Store) *Handler {
         ServerName: "{project_name}",
         BaseURL:    "https://example.test",
         AdminPath:  "{admin_path}",
+        EncryptionKey: []byte("0123456789abcdef0123456789abcdef"),
     }
     h.Auth.Admin.SessionTimeout = defaultAdminSessionTimeout
     h.Auth.Users.SessionTimeout = defaultUserSessionTimeout
@@ -4813,6 +5366,9 @@ import (
     "net/http/httptest"
     "strings"
     "testing"
+    "time"
+
+    "github.com/pquerna/otp/totp"
 
     "{MODULE}/src/middleware"
     "{MODULE}/src/model"
@@ -5161,74 +5717,149 @@ func TestAdminSelfRoutes(t *testing.T) {
     })
 }
 
-// TestAdminRecoveryKey covers a single-use recovery key standing in for the TOTP code.
-func TestAdminRecoveryKey(t *testing.T) {
-    const password = "correct-horse-battery-staple"
-    secret, _, err := model.NewTOTPSecret("{project_name}", "root")
-    if err != nil {
-        t.Fatalf("NewTOTPSecret: %v", err)
-    }
-    keys, hashesJSON, err := model.NewRecoveryKeys()
-    if err != nil {
-        t.Fatalf("NewRecoveryKeys: %v", err)
-    }
-    admin := &model.Admin{
-        ID: 1, Username: "root", PasswordHash: mustHash(t, password),
-        TOTPSecret: secret, TOTPEnabled: true, RecoveryCodes: hashesJSON,
-    }
-    h := newTestHandler(&stubStore{
-        adminByUsername: func(context.Context, string) (*model.Admin, error) { return admin, nil },
-    })
-
-    w := postJSON(h.Login, "/server/auth/login",
-        `{"identifier":"root","password":"`+password+`","recovery_key":"`+strings.ToUpper(keys[0])+`"}`)
-    if w.Code != http.StatusOK {
-        t.Fatalf("status = %d, want 200 (body %q)", w.Code, w.Body.String())
-    }
-    if _, ok := model.ConsumeRecoveryKey(hashesJSON, "ffffffff-ffff"); ok {
-        t.Fatal("an unknown recovery key must not match")
-    }
+// mfaStore keeps one account's two-factor state in memory.
+type mfaStore struct {
+    stubStore
+    totp     *model.TOTPSecret
+    pending  []string
+    active   map[string]bool
+    ack      *model.RecoveryAck
+    partials map[string]int64
 }
 
-// TestAdminTOTPRequired covers the second authentication factor.
-func TestAdminTOTPRequired(t *testing.T) {
+func (s *mfaStore) GetTOTP(context.Context, string, int64) (*model.TOTPSecret, error) {
+    if s.totp == nil {
+        return nil, ErrNotFound
+    }
+    return s.totp, nil
+}
+
+func (s *mfaStore) SetPendingTOTP(_ context.Context, userType string, userID int64, enc string, exp int64) error {
+    s.totp = &model.TOTPSecret{ID: 1, UserType: userType, UserID: userID, Secret: enc, State: model.TOTPPendingSetup, PendingExpiresAt: &exp}
+    return nil
+}
+
+func (s *mfaStore) SetTOTPPendingAck(context.Context, int64, int64) error {
+    s.totp.State = model.TOTPPendingAck
+    return nil
+}
+
+func (s *mfaStore) SetPendingRecoveryKeys(_ context.Context, _ string, _ int64, _ string, hashes []string, _ int64) error {
+    s.pending = hashes
+    return nil
+}
+
+func (s *mfaStore) CreateRecoveryAck(_ context.Context, a *model.RecoveryAck) error {
+    s.ack = a
+    return nil
+}
+
+func (s *mfaStore) ActivateRecoveryAck(_ context.Context, _ string, _ int64, idHash string, _ int64) (bool, error) {
+    if s.ack == nil || s.ack.IDHash != idHash || s.ack.SetDigest != model.SetDigest(s.pending) {
+        return false, nil
+    }
+    s.totp.State, s.ack = model.TOTPActive, nil
+    s.active = map[string]bool{}
+    for _, h := range s.pending {
+        s.active[h] = true
+    }
+    return true, nil
+}
+
+func (s *mfaStore) UseRecoveryKey(_ context.Context, _ string, _ int64, hash string, _ int64) (int, bool, error) {
+    if !s.active[hash] {
+        return len(s.active), false, nil
+    }
+    delete(s.active, hash)
+    return len(s.active), true, nil
+}
+
+func (s *mfaStore) CreatePartialSession(_ context.Context, hash, _ string, userID, _ int64) error {
+    if s.partials == nil {
+        s.partials = map[string]int64{}
+    }
+    s.partials[hash] = userID
+    return nil
+}
+
+func (s *mfaStore) GetPartialSession(_ context.Context, hash string, _ int64) (string, int64, error) {
+    id, ok := s.partials[hash]
+    if !ok {
+        return "", 0, ErrNotFound
+    }
+    return model.UserTypeAdmin, id, nil
+}
+
+func (s *mfaStore) ConsumePartialSession(_ context.Context, hash string, _ int64) (bool, error) {
+    _, ok := s.partials[hash]
+    delete(s.partials, hash)
+    return ok, nil
+}
+
+// TestAdminTwoFactorFlow covers enrollment, the two-step login and a recovery key.
+func TestAdminTwoFactorFlow(t *testing.T) {
     const password = "correct-horse-battery-staple"
-    secret, _, err := model.NewTOTPSecret("{project_name}", "root")
-    if err != nil {
-        t.Fatalf("NewTOTPSecret: %v", err)
-    }
-    admin := &model.Admin{
-        ID: 1, Username: "root", PasswordHash: mustHash(t, password),
-        TOTPSecret: secret, TOTPEnabled: true,
-    }
-    h := newTestHandler(&stubStore{
+    admin := &model.Admin{ID: 1, Username: "root", PasswordHash: mustHash(t, password)}
+    store := &mfaStore{stubStore: stubStore{
         adminByUsername: func(context.Context, string) (*model.Admin, error) { return admin, nil },
-    })
+        adminByID:       func(context.Context, int64) (*model.Admin, error) { return admin, nil },
+    }}
+    h := newTestHandler(store)
+    mux := http.NewServeMux()
+    mux.HandleFunc("POST /p/{admin_username}/setup", h.AdminTOTPSetup)
+    mux.HandleFunc("POST /p/{admin_username}/verify", h.AdminTOTPVerify)
+    mux.HandleFunc("POST /p/{admin_username}/ack", h.AdminRecoveryAck)
+    signedIn := func(path, body string) map[string]any {
+        r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+        r = r.WithContext(context.WithValue(r.Context(), middleware.CtxAdminID, int64(1)))
+        w := httptest.NewRecorder()
+        mux.ServeHTTP(w, r)
+        if w.Code != http.StatusOK {
+            t.Fatalf("%s: status = %d (%q)", path, w.Code, w.Body.String())
+        }
+        data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
+        return data
+    }
 
-    t.Run("missing code", func(t *testing.T) {
-        w := postJSON(h.Login, "/server/auth/login",
-            `{"username":"root","password":"`+password+`"}`)
-        if w.Code != http.StatusUnauthorized {
-            t.Fatalf("status = %d, want 401", w.Code)
-        }
-        if env := decodeEnvelope(t, w); env["error"] != "2FA_REQUIRED" {
-            t.Fatalf("error = %v, want 2FA_REQUIRED", env["error"])
-        }
-    })
+    setup := signedIn("/p/root/setup", `{"current_password":"`+password+`"}`)
+    code, err := totp.GenerateCode(setup["secret"].(string), time.Now())
+    if err != nil {
+        t.Fatalf("GenerateCode: %v", err)
+    }
+    verified := signedIn("/p/root/verify", `{"code":"`+code+`"}`)
+    if store.totp.State != model.TOTPPendingAck {
+        t.Fatal("TOTP must stay pending until the keys are acknowledged")
+    }
+    signedIn("/p/root/ack", `{"acknowledgement_id":"`+verified["acknowledgement_id"].(string)+`","acknowledged":true}`)
 
-    t.Run("wrong code", func(t *testing.T) {
-        w := postJSON(h.Login, "/server/auth/login",
-            `{"username":"root","password":"`+password+`","totp_code":"000000"}`)
-        if w.Code != http.StatusUnauthorized {
-            t.Fatalf("status = %d, want 401", w.Code)
+    login := func() string {
+        w := postJSON(h.Login, "/server/auth/login", `{"username":"root","password":"`+password+`"}`)
+        data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
+        if data["requires_2fa"] != true || cookieNamed(w, "admin_session") != nil {
+            t.Fatalf("login must stop at the second factor: %q", w.Body.String())
         }
-        if env := decodeEnvelope(t, w); env["error"] != "2FA_INVALID" {
-            t.Fatalf("error = %v, want 2FA_INVALID", env["error"])
-        }
-        if cookieNamed(w, "admin_session") != nil {
-            t.Fatal("a session cookie was issued without a valid TOTP code")
-        }
-    })
+        return data["partial_token"].(string)
+    }
+
+    token := login()
+    if w := postJSON(h.TwoFactor, "/server/auth/2fa", `{"partial_token":"`+token+`","code":"000000"}`); w.Code != http.StatusUnauthorized {
+        t.Fatalf("wrong code: status = %d", w.Code)
+    }
+    code, _ = totp.GenerateCode(setup["secret"].(string), time.Now())
+    w := postJSON(h.TwoFactor, "/server/auth/2fa", `{"partial_token":"`+token+`","code":"`+code+`"}`)
+    if w.Code != http.StatusOK || cookieNamed(w, "admin_session") == nil {
+        t.Fatalf("right code: status = %d (%q)", w.Code, w.Body.String())
+    }
+    if w := postJSON(h.TwoFactor, "/server/auth/2fa", `{"partial_token":"`+token+`","code":"`+code+`"}`); w.Code != http.StatusUnauthorized {
+        t.Fatal("a partial session is single use")
+    }
+
+    key := verified["recovery_keys"].([]any)[0].(string)
+    w = postJSON(h.RecoveryUse, "/server/auth/recovery/use", `{"partial_token":"`+login()+`","recovery_key":"`+strings.ToUpper(key)+`"}`)
+    data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
+    if w.Code != http.StatusOK || data["remaining_keys"] != float64(9) {
+        t.Fatalf("recovery: status = %d (%q)", w.Code, w.Body.String())
+    }
 }
 ```
 
