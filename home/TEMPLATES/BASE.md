@@ -141,9 +141,9 @@ Update these when their subject changes:
 
 | Rule | Description |
 |------|-------------|
-| **MIT License** | All project code is MIT licensed unless IDEA.md explicitly states an additional compatible license policy |
+| **Source MIT, binaries GPL** | Source code is MIT; every built binary is GPL-3.0-or-later (`distribution_license` in IDEA.md when different) |
 | **3rd party attribution** | All third-party licenses are listed in `LICENSE.md` |
-| **GPL-family code dependencies denied by default** | Denied by default for an MIT app; they need the documented license review and an IDEA.md exception path. LGPL use may leave the application code under MIT when all LGPL conditions are met; GPL/AGPL integration may require broader copyleft obligations. Separate manuals, datasets and assets under their own licenses are allowed when redistribution is permitted and every condition is met (record source, version, license, notices and modifications) |
+| **Dependency licenses** | MIT, BSD, Apache-2.0, ISC, MPL-2.0, Zlib, LGPL, GPL-2.0-or-later, GPL-3.0 allowed with attribution; AGPL only when IDEA.md names it; GPL-2.0-only, source-available and unknown denied. Separate manuals, datasets and assets may keep their own licenses when every condition is met |
 | **Free & open source** | No paid tiers, enterprise gating, or artificial feature segmentation |
 | **No activation gates** | No license keys, phone-home unlocks, or paywalled code paths |
 
@@ -542,9 +542,9 @@ Must contain at minimum:
 
 Must contain:
 
-- Full text of the project license (MIT by default)
-- Attribution for all third-party dependencies with their licenses
-- Any GPL/AGPL/LGPL exceptions documented per PART 0
+- `# 1. Source Code` — MIT license text
+- `# 2. Built Binaries` — GPL-3.0-or-later statement, source location and GPL-3.0 text
+- `# 3. Attributions` — every third-party dependency with its license, and any AGPL exception
 
 ## In-Code Documentation
 
@@ -564,7 +564,7 @@ Must contain:
 - [ ] `AGENTS.md` exists at project root as an exact copy of `CLAUDE.md` (real file, not a symlink)
 - [ ] `.claude/memory/` directory exists (with an empty `MEMORY.md` index if no entries yet) and is committed, not gitignored
 - [ ] `README.md` created
-- [ ] `LICENSE.md` created (MIT + dependency attribution)
+- [ ] `LICENSE.md` created (MIT source, GPL-3.0-or-later binaries, attributions)
 - [ ] `.gitignore` created
 - [ ] `release.txt` is empty, missing, or holds the local-build version (optional; CI never reads it)
 - [ ] `docker/Dockerfile` created and builds successfully

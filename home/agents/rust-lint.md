@@ -45,7 +45,7 @@ Flag any missing field or wrong value.
 
 - `edition` must be `"2024"` or a newer stable edition. Flag older editions.
 - `Cargo.lock` must be committed (binary crate). Flag `.gitignore` entries that exclude `Cargo.lock`.
-- `license` must be `"MIT"` unless IDEA.md explicitly documents an exception. Flag GPL/AGPL/LGPL without an IDEA.md exception note.
+- `license` must be `"MIT"` unless IDEA.md explicitly documents an exception. This is the source license; binaries are GPL-3.0-or-later.
 
 ### Binary naming
 
@@ -71,7 +71,7 @@ Flag any missing field or wrong value.
 ### Dependencies — forbidden patterns
 
 - `*-sys` crates with dynamic linkage — flag any `*-sys` dependency that is not statically linked or vendored.
-- GPL/AGPL/LGPL licensed dependencies — flag unless IDEA.md documents an explicit exception.
+- Denied dependency licenses (GPL-2.0-only, SSPL, BUSL, unknown, …), and AGPL not named in IDEA.md — flag (`~/.claude/memory/project_files.md § Licensing Policy`). LGPL, GPL-2.0-or-later and GPL-3.0 are allowed with attribution.
 - `dlopen` or `libloading` — flag unless IDEA.md defines a hardened plugin contract.
 - OpenSSL (`openssl` crate, `openssl-sys`) — flag; use `rustls` instead (`rustls-tls` feature on `reqwest`, etc.).
 - Any dependency that fetches data from a CDN or network on first run — flag; assets must be embedded at build time.

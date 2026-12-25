@@ -444,6 +444,7 @@ Multi-line description of what the package does.
 Rules:
 - **`Release: 1%{?dist}`** — always; `%{?dist}` expands via `.rpmmacros`
 - **`License:`** — SPDX identifiers (`Apache-2.0`, `MIT`, `GPLv2`, `GPLv2+`) — never informal names
+- A package of this user's own built binaries is `GPL-3.0-or-later` (`distribution_license`); a script-only package is `WTFPL`
 - **No `Group:` tag** — deprecated since RHEL 7; omit entirely
 - **No `%clean` section** — deprecated; omit entirely
 - **No `%defattr`** — deprecated; use `%attr` per-file in `%files` if needed

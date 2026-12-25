@@ -20,7 +20,27 @@ The only exception: report-only files created by AI itself during the current se
 ## File Naming Rules
 
 - Documentation is **always** `README.md` in the root — no other casing or name; project-level files (the root and `.github/`) are `UPPERCASE.md`, while the pages under `docs/` and the files of `.claude/` are lowercase `.md` with words joined by `-` (`docs/index.md`, `docs/brand-assets.md`, never `docs/Index.md` or `docs/brand_assets.md`)
-- License is **always** `LICENSE.md` — project license first, third-party attributions at the bottom
+- License is **always** `LICENSE.md` — source license, binary license, then attributions (see Licensing Policy)
+
+## Licensing Policy
+
+The one definition for this user's projects; a project spec's own "Licensing Policy" wins.
+
+| Part of `LICENSE.md` | Covers | License |
+|----------------------|--------|---------|
+| `# 1. Source Code` | The repository's own files | MIT (standalone script projects: WTFPL) |
+| `# 2. Built Binaries` | Every binary (APK/AAB included) and every image, package and installer holding one | GPL-3.0-or-later; AGPL-3.0-or-later with an AGPL dependency |
+| `# 3. Attributions` | Third-party code, data, fonts, icons | Each its own |
+
+- `# 2` holds the GPL-3.0 text and names the release tag as the source; the source of every released binary is public at that tag; an AGPL build links its source in the running application
+- A project with no built binaries (scripts, specs) has no `# 2` part
+- `distribution_license` (IDEA.md project variable) is the binary's license, unset = `GPL-3.0-or-later`; image labels, package metadata and release notes name it; source manifests and file headers keep `MIT`
+- **Dependencies allowed, with attribution:** MIT, BSD-2/3-Clause, Apache-2.0 (also `WITH LLVM-exception`), ISC, MPL-2.0, Zlib, BSL-1.0, Unicode-DFS-2016, Unicode-3.0, CC0-1.0, Unlicense, LGPL-2.1/3.0, GPL-2.0-or-later, GPL-3.0 (LGPL/GPL also need the license text and a source link)
+- **Only when IDEA.md names it:** AGPL-3.0
+- **Denied:** GPL-2.0-only, AGPL-1.0, SSPL-1.0, BUSL, Commons-Clause, Elastic-2.0, Confluent-Community, OpenSSL (old text), BSD-4-Clause, unknown or unclassified; a proprietary SDK cannot be part of a GPL APK
+- A dual license is accepted when one alternative is allowed
+- Reviewed exceptions: Go `.github/license-exceptions.txt` (and `license-overrides.txt` for unclassifiable modules); Rust `deny.toml`. The `licenses.yml` workflow is recommended, not required
+- README badge: `license-MIT%20source%20%7C%20GPL--3.0%20binaries`; README License section: `Source: MIT. Binaries: GPL-3.0-or-later. See [LICENSE.md](LICENSE.md)`
 
 ## Forbidden Files
 
@@ -227,7 +247,8 @@ This table covers files Claude actively manages and files with non-obvious place
 
 ## 📄 License
 
-{license name} — see [LICENSE.md](LICENSE.md)
+Source: MIT. Binaries: GPL-3.0-or-later. See [LICENSE.md](LICENSE.md)
+(scripts: WTFPL — see [LICENSE.md](LICENSE.md))
 ```
 
 **Section rules:**

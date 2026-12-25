@@ -150,7 +150,7 @@ ARG VERSION=devel
 ARG BUILD_DATE
 ARG BUILD_EPOCH
 ARG COMMIT_ID
-ARG LICENSE=MIT
+ARG LICENSE=GPL-3.0-or-later
 ```
 
 **No `LABEL` blocks in the Dockerfile.** Metadata is applied as OCI annotations at build time — see [OCI Annotations](#oci-annotations) below. `LABEL` applies only to the individual per-platform image layer; multiarch manifest indexes do not inherit labels, so they appear missing on multiarch pulls. Annotations are the correct mechanism for multiarch image metadata.
@@ -163,9 +163,9 @@ All image metadata uses OCI annotations applied via `--annotation` flags on `doc
 
 Split into static (names, URLs) and dynamic (version, date, revision) — pass both sets to every `docker buildx build` invocation:
 
-**Static annotations** (substituted from build-time variables — never hardcoded; `maintainer` is `{maintainer_name}` (default `{project_org}`) and omits the ` <{maintainer_email}>` part when no email is set):
+**Static annotations** (substituted from build-time variables — never hardcoded; `{maintainer_label}` is `{maintainer_name} <{maintainer_email}>`, or the name alone when no email is set (name defaults to `{project_org}`); `LICENSE` is `distribution_license`, the binary license):
 ```
---annotation "maintainer={maintainer_name} <{maintainer_email}>"
+--annotation "maintainer={maintainer_label}"
 --annotation "org.opencontainers.image.vendor={project_org}"
 --annotation "org.opencontainers.image.authors={project_org}"
 --annotation "org.opencontainers.image.title={project_name}"
@@ -195,7 +195,7 @@ Split into static (names, URLs) and dynamic (version, date, revision) — pass b
   with:
     images: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}
     annotations: |
-      maintainer={maintainer_name} <{maintainer_email}>
+      maintainer={maintainer_label}
       org.opencontainers.image.vendor=${{ github.repository_owner }}
       org.opencontainers.image.authors=${{ github.repository_owner }}
       org.opencontainers.image.title=${{ github.event.repository.name }}

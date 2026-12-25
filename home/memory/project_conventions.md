@@ -108,6 +108,8 @@ Placeholders in AI.md (e.g., `{project_name}`, `{PROJECT_ORG}`) are **reference 
 | `{internal_name}` / `{INTERNAL_NAME}` | **Stable** at first-time setup | Yes — config/data/cache dirs, systemd units |
 | `{internal_org}` / `{INTERNAL_ORG}` | **Stable** at first-time setup | Yes — Bundle IDs, package IDs |
 | `{maintainer_name}` / `{maintainer_email}` | Optional, from IDEA.md `## Project variables` | No — `{maintainer_name}` defaults to `{project_org}`; `{maintainer_email}` unset means every use omits the email part, nothing is invented |
+| `{maintainer_label}` | Derived: `{maintainer_name} <{maintainer_email}>`, or the name alone | No |
+| `{distribution_license}` | From IDEA.md; unset = `GPL-3.0-or-later` | No |
 | `{plist_name}` | Derived, not stored: `io.github.{internal_org}.{internal_name}` | Yes |
 
 **internal_name and internal_org are set once (initial value = project_name/project_org) and stay stable across ordinary renames. They reset only on an explicit user-directed org/repo rename (update IDEA.md, grep every consumer, migrate on-disk paths and units) or at a fork's first setup (reset to the fork's own `{project_name}`/`{project_org}`); a reset of a shipped project must migrate on-disk identifiers.**

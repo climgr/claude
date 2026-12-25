@@ -142,7 +142,7 @@ Full rules (temp-dir confirmation exception, hard-denied destructive commands, g
 
 ## Security & Project Defaults
 - Security-by-design rules and memory safety: `~/.claude/memory/security_conventions.md`
-- License: MIT · Single self-contained binary · First-run works with zero config
+- License: source MIT, built binaries GPL-3.0-or-later, scripts WTFPL · Single self-contained binary · First-run works with zero config
 - No feature gating · Telemetry opt-in only · Web UIs mobile-responsive from day one
 - Security in code: parameterized queries, constant-time comparison, CSRF/XSS/SSRF/IDOR/path-traversal guards
 

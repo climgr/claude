@@ -445,7 +445,7 @@ Suppress color, emojis and cursor changes when `NO_COLOR` is set or `--color=no`
 
 - **Vendored or patched crates live in `src/vendor/`** (a `[patch.crates-io]` path), never a root `vendor/`
 - **No `*-sys` dynamic linkage** — vendored C deps must be statically linked; no `.so`/`.dylib`/`.dll` at runtime
-- **GPL-family code dependencies denied by default** — they need the documented license review and an explicit `{project_dir}/IDEA.md` exception; LGPL may stay compatible with MIT when all LGPL conditions are met, GPL/AGPL integration may require broader copyleft obligations
+- **Dependency licenses follow `~/.claude/memory/project_files.md § Licensing Policy`** — `cargo deny check licenses` allows exactly that list; `license = "MIT"` in Cargo.toml is the source license, binaries are GPL-3.0-or-later
 - **`CDLA-Permissive-2.0` only for `webpki-roots`** (certificate data `reqwest` embeds), as a per-crate exception in `deny.toml` (`exceptions`) and `about.toml`, never a blanket allow; `LICENSE.md` lists the crate and carries the full agreement text
 - **No `dlopen` or runtime extension loading** — unless `{project_dir}/IDEA.md` defines a hardened plugin contract
 - **No CDN/network fetch on first run** — all assets embedded at build time; binary works air-gapped

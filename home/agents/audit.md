@@ -78,7 +78,7 @@ Run **Pass 5 (Spec and Rules Compliance) first**, immediately after Pre-Flight โ
 
 ### Dependencies
 - Obvious CVEs in pinned versions (check known ranges; flag for `cargo audit` / `npm audit` / `pip-audit` if tooling exists)
-- GPL/LGPL/AGPL dependencies without a documented exception in `{project_dir}/IDEA.md`
+- Dependency licenses the Licensing Policy denies, or an AGPL one `{project_dir}/IDEA.md` does not name (`~/.claude/memory/project_files.md ยง Licensing Policy`)
 
 ### CI/CD
 - Secrets exposed to fork pull request workflows
@@ -167,7 +167,7 @@ Run **Pass 5 (Spec and Rules Compliance) first**, immediately after Pre-Flight โ
 
 ### Project-level docs
 - `{project_dir}/README.md` exists and reflects current features, CLI flags, and install steps
-- `{project_dir}/LICENSE.md` exists with correct license text; third-party attributions at the bottom
+- `{project_dir}/LICENSE.md` exists with its parts per the Licensing Policy: MIT source (scripts: WTFPL), GPL-3.0-or-later binaries, attributions last
 - `{project_dir}/IDEA.md` exists (for projects using the template system) and has all three required sections
 - No forbidden docs present: `CHANGELOG.md`, `AUDIT.md`, `COMPLIANCE.md`, `SUMMARY.md`, `NOTES.md`, `REPORT.md`, `ANALYSIS.md` โ€” flag any found; do NOT delete without user confirmation
 
