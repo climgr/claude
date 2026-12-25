@@ -640,6 +640,49 @@ var (
     privilegedSet = toSet(privilegedNames)
 )
 
+// usernameBlocklist is the extra list for regular usernames only (impersonation, role and brand words).
+var usernameBlocklist = strings.Fields(strings.Join([]string{
+    "admin administrator root system sysadmin superuser master owner operator manager moderator mod staff support helpdesk help service daemon",
+    "server host node cluster api www web mail email smtp ftp ssh dns proxy gateway router firewall localhost local internal external public private network database db cache redis mysql postgres mongodb elastic nginx apache docker healthz metrics swagger",
+    "app application bot robot crawler spider scraper webhook callback cron scheduler worker queue job task process microservice lambda function",
+    "auth authentication login logout signin signout signup register password passwd token oauth sso saml ldap kerberos security secure ssl tls certificate cert key secret credential session",
+    "guest anonymous anon user users member members subscriber editor author contributor reviewer auditor analyst developer dev devops engineer architect designer tester qa billing finance legal hr sales marketing ceo cto cfo coo founder cofounder",
+    "account accounts profile profiles settings config configuration dashboard panel console portal home index main default null nil undefined void true false test testing debug demo example sample temp temporary tmp backup archive log logs audit report reports analytics stats status about contact privacy terms docs",
+    "rest graphql grpc websocket ws wss http https endpoint endpoints route routes path url uri hook hooks event events stream autodiscover",
+    "blog news article articles post posts page pages feed rss atom sitemap robots favicon static assets images image img media upload uploads download downloads file files document documents",
+    "message messages chat notification notifications alert alerts inbox outbox sent draft drafts spam abuse flag block mute ban",
+    "shop store cart checkout order orders invoice invoices payment payments subscription subscriptions plan plans pricing refund coupon discount",
+    "follow follower followers following friend friends like likes share shares comment comments reply mention mentions tag tags group groups team teams community communities forum forums channel channels",
+    "official verified trusted partner affiliate sponsor brand trademark copyright policy policies tos eula gdpr dmca",
+    "fuck shit ass bitch bastard damn cunt dick penis vagina sex porn xxx nude naked nsfw kill murder death die suicide hate nazi hitler racist racism terrorist terrorism isis alqaeda",
+    "0 1 123 1234 12345 000 111 666 911 420 69",
+    "info noreply no-reply donotreply mailer postmaster webmaster hostmaster junk trash {project_name} {project_org}",
+}, " "))
+
+// criticalTerms also block any username that contains them.
+var criticalTerms = []string{"admin", "root", "system", "mod", "official", "verified"}
+
+// ExtraBlockedUsernames holds user.username_blocklist_extra; set it at startup. It extends the list and never replaces it.
+var ExtraBlockedUsernames []string
+
+// IsBlockedUsername reports whether name is on the username blocklist. Server admin names are exempt.
+func IsBlockedUsername(name string) bool {
+    n := NormalizeName(name)
+    for _, t := range criticalTerms {
+        if strings.Contains(n, t) {
+            return true
+        }
+    }
+    for _, list := range [][]string{usernameBlocklist, ExtraBlockedUsernames} {
+        for _, w := range list {
+            if n == NormalizeName(w) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
 // IsReservedName reports whether name is reserved: it equals a listed name, begins with
 // "." or "_", ends with a file extension, or is a privileged name followed by digits.
 func IsReservedName(name string) bool {
@@ -673,16 +716,11 @@ func IsReservedName(name string) bool {
 package model
 
 import (
-    "errors"
-    "net/mail"
-    "regexp"
     "strings"
     "time"
 
     "golang.org/x/text/unicode/norm"
 )
-
-var adminUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,32}$`)
 
 type Admin struct {
     ID           int64  `db:"id"`
@@ -725,18 +763,10 @@ func ValidateAdminUsername(u string, adminRootPaths []string) error {
             return ErrReservedName
         }
     }
-    if !adminUsernameRe.MatchString(u) {
-        return errors.New("username must be 3-32 characters: letters, digits, _ or -")
-    }
-    return nil
+    return checkNameShape(n)
 }
 
-func ValidateAdminEmail(e string) error {
-    if _, err := mail.ParseAddress(e); err != nil {
-        return errors.New("invalid email address")
-    }
-    return nil
-}
+func ValidateAdminEmail(e string) error { return ValidateEmail(e) }
 ```
 
 ### `src/model/token_model.go`
@@ -807,13 +837,36 @@ package model
 
 import (
     "errors"
-    "net/mail"
     "regexp"
     "strings"
     "time"
+
+    "golang.org/x/text/unicode/norm"
 )
 
-var userUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,32}$`)
+// userNameRe is lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+var userNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// The domain must carry a TLD; the local part is limited to the characters below.
+var (
+    emailLocalRe  = regexp.MustCompile(`^[a-z0-9.+_-]+$`)
+    emailDomainRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*[a-z0-9]\.[a-z]{2,}$`)
+)
+
+// NormalizeName trims, applies NFKC, lowercases and removes one leading "@". Names are stored and compared in this form.
+func NormalizeName(n string) string {
+    return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(norm.NFKC.String(n))), "@")
+}
+
+// NormalizeEmail trims and lowercases. Emails are stored and compared in this form.
+func NormalizeEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
+
+func checkNameShape(n string) error {
+    if len(n) < 2 || len(n) > 39 || !userNameRe.MatchString(n) || strings.Contains(n, "--") {
+        return errors.New("username must be 2-39 characters: a-z, 0-9 and single hyphens, not at the start or end")
+    }
+    return nil
+}
 
 type User struct {
     ID               int64  `db:"id"`
@@ -870,22 +923,32 @@ func (i *UserInvite) Expired() bool { return time.Now().Unix() > i.ExpiresAt }
 func (i *UserInvite) Exhausted() bool { return i.MaxUses != 0 && i.UsedCount >= i.MaxUses }
 func (i *UserInvite) Valid() bool { return !i.Expired() && !i.Exhausted() }
 
+// ValidateUsername checks a regular username: reserved names first, then the username blocklist, then the shape.
+// A blocked name is reported exactly like a reserved one.
 func ValidateUsername(u string) error {
-    if IsReservedName(u) {
+    n := NormalizeName(u)
+    if IsReservedName(n) || IsBlockedUsername(n) {
         return ErrReservedName
     }
-    if !userUsernameRe.MatchString(u) {
-        return errors.New("username must be 3-32 characters: letters, digits, _ or -")
-    }
-    if strings.HasPrefix(u, "-") || strings.HasSuffix(u, "-") {
-        return errors.New("username cannot start or end with a hyphen")
-    }
-    return nil
+    return checkNameShape(n)
 }
 
+// ValidateEmail applies the template's address rules to the normalized form.
 func ValidateEmail(e string) error {
-    if _, err := mail.ParseAddress(e); err != nil {
-        return errors.New("invalid email address")
+    e = NormalizeEmail(e)
+    invalid := errors.New("invalid email address")
+    if len(e) > 254 {
+        return invalid
+    }
+    local, domain, ok := strings.Cut(e, "@")
+    if !ok || local == "" || len(local) > 64 || domain == "" || len(domain) > 255 {
+        return invalid
+    }
+    if strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
+        return invalid
+    }
+    if !emailLocalRe.MatchString(local) || !emailDomainRe.MatchString(domain) {
+        return invalid
     }
     return nil
 }
@@ -1797,6 +1860,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     if ident == "" {
         ident = req.Username
     }
+    // Usernames and emails are case-insensitive; GetUserByLogin also takes an all-digit value as the user ID.
+    ident = strings.ToLower(strings.TrimSpace(ident))
     if ident == "" || req.Password == "" {
         writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "Login and password are required")
         return
@@ -2203,10 +2268,12 @@ func (h *Handler) UserRegister(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
+    req.Username = model.NormalizeName(req.Username)
     if err := model.ValidateUsername(req.Username); err != nil {
         writeUsernameInvalid(w, err)
         return
     }
+    req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
         writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
         return
@@ -2305,6 +2372,7 @@ func (h *Handler) AdminInviteUser(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
+    req.Username = model.NormalizeName(req.Username)
     if err := model.ValidateUsername(req.Username); err != nil {
         writeUsernameInvalid(w, err)
         return
@@ -2349,10 +2417,12 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
+    req.Username = model.NormalizeName(req.Username)
     if err := model.ValidateUsername(req.Username); err != nil {
         writeUsernameInvalid(w, err)
         return
     }
+    req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
         writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
         return
@@ -2447,6 +2517,7 @@ func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
             return
         }
     } else {
+        req.Email = model.NormalizeEmail(req.Email)
         if err := model.ValidateEmail(req.Email); err != nil {
             writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
             return
@@ -2556,6 +2627,7 @@ func (h *Handler) UserPasswordResetRequest(w http.ResponseWriter, r *http.Reques
     if !decodeJSON(w, r, &req) {
         return
     }
+    req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
         writeOK(w, http.StatusOK, map[string]any{"message": generic})
         return
@@ -3200,6 +3272,7 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
+    req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
         writeErr(w, http.StatusBadRequest, "EMAIL_INVALID", err.Error())
         return
@@ -3528,8 +3601,8 @@ At startup the handler package replaces `middleware.CSRFErrorPage` with a functi
       <div class="field">
         <label for="username">Username</label>
         <input id="username" type="text" name="username" value="{{.Username}}"
-               pattern="[a-zA-Z0-9_\-]{3,32}" autocomplete="username" required autofocus>
-        <span class="field-hint">3-32 characters: letters, digits, _ or -</span>
+               pattern="[a-z0-9]([a-z0-9\-]{0,37}[a-z0-9])" autocomplete="username" required autofocus>
+        <span class="field-hint">2-39 characters: a-z, 0-9 and single hyphens</span>
       </div>
       <div class="field">
         <label for="email">Email</label>
@@ -3992,7 +4065,7 @@ Find the project's i18n translation files (`find src -name "*.json" -path "*/i18
   "rate_limited":                 "Too many attempts. Try again in {minutes} minutes",
   "password_too_short":           "Password must be at least 8 characters",
   "password_whitespace":          "Password cannot start or end with whitespace",
-  "username_invalid":             "Username must be 3-32 characters: letters, digits, _ or -",
+  "username_invalid":             "Username must be 2-39 characters: a-z, 0-9 and single hyphens",
   "email_invalid":                "Please enter a valid email address",
   "email_taken":                  "An account with that email already exists",
   "username_taken":               "That username is already taken",
@@ -5180,6 +5253,26 @@ func TestNameValidatorsRejectReservedBeforeFormat(t *testing.T) {
     }
     if err := ValidateUsername("alice"); err != nil {
         t.Fatalf("ValidateUsername(alice) = %v, want nil", err)
+    }
+}
+
+// TestUsernameAndEmailRules covers the name shape, the blocklist and the address rules.
+func TestUsernameAndEmailRules(t *testing.T) {
+    for _, bad := range []string{"a", "-ab", "ab-", "a--b", "a_b", "support", "my-admin-x"} {
+        if err := ValidateUsername(bad); err == nil {
+            t.Fatalf("ValidateUsername(%q) = nil, want error", bad)
+        }
+    }
+    if err := ValidateUsername("Jo-99"); err != nil {
+        t.Fatalf("ValidateUsername(Jo-99) = %v, want nil", err)
+    }
+    for _, bad := range []string{"a@localhost", ".a@example.com", "a..b@example.com", "nope"} {
+        if err := ValidateEmail(bad); err == nil {
+            t.Fatalf("ValidateEmail(%q) = nil, want error", bad)
+        }
+    }
+    if err := ValidateEmail("User.Name+tag@Example.COM"); err != nil {
+        t.Fatalf("ValidateEmail = %v, want nil", err)
     }
 }
 
