@@ -279,7 +279,6 @@ CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_expires ON webauthn_challenge
 
 ### Tables for Feature 2 (API tokens)
 
-```sql
 Unified `tokens` table (SERVER.md PART 11): one table for admin, user, org and agent
 tokens (an agent token is an `adm_`, `usr_` or `org_` token with scope `agent`; this builder never creates one, it only rejects them on non-agent routes). In a remote DB the cluster name is `usr_tokens`. Timestamps stay unix
 INTEGER like every other table in this file. Revoking a token deletes its row —
@@ -8500,7 +8499,13 @@ use axum::{
     Router,
 };
 use serde_json::Value;
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    },
+};
 use tower::ServiceExt;
 
 use {project_name}::config::Config;
@@ -8537,6 +8542,7 @@ pub async fn test_state() -> Arc<AppState> {
     // The Bearer challenge realm is the project name.
     cfg.server.name = "{project_name}".to_string();
     cfg.server.base_url = "https://test.local".to_string();
+    cfg.server.auth.users.registration.mode = "open".to_string();
     Arc::new(AppState::for_tests(cfg, db))
 }
 
@@ -8591,11 +8597,18 @@ pub fn get_request(path: &str, cookie: Option<&str>) -> Request<Body> {
     builder.body(Body::empty()).expect("build request")
 }
 
+// Each test runs on its own thread and gets its own client address, so the process-wide
+// failed-authentication budget of one test never reaches another.
+static NEXT_PEER: AtomicU8 = AtomicU8::new(1);
+thread_local! {
+    static PEER: u8 = NEXT_PEER.fetch_add(1, Ordering::Relaxed);
+}
+
 // call runs one request through the router. ConnectInfo is injected directly
 // because oneshot bypasses into_make_service_with_connect_info.
 pub async fn call(app: &Router, mut req: Request<Body>) -> TestResponse {
     req.extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, PEER.with(|p| *p)], 40000))));
     let res = app.clone().oneshot(req).await.expect("router call");
     let status = res.status();
     let headers = res.headers().clone();
@@ -8724,16 +8737,17 @@ async fn admin_login_is_identical_for_unknown_user_and_wrong_password() {
 #[tokio::test]
 async fn admin_login_rate_limits_after_five_attempts() {
     let state = test_state().await;
-    seed_admin(&state, "root", "correct-horse").await;
+    seed_admin(&state, "throttled", "correct-horse").await;
     let app = test_router(state);
 
-    // The limiter allows 5 per 900s; the sixth call is refused.
+    // The limiter allows 5 per 900s; the sixth call is refused. The per-identifier budget is
+    // process-wide, so this test signs in as a name no other test uses.
     for _ in 0..5 {
         let res = call(
             &app,
             json_post(
                 "/server/auth/login",
-                json!({"username": "root", "password": "wrong-password"}),
+                json!({"username": "throttled", "password": "wrong-password"}),
                 None,
             ),
         )
@@ -8744,7 +8758,7 @@ async fn admin_login_rate_limits_after_five_attempts() {
         &app,
         json_post(
             "/server/auth/login",
-            json!({"username": "root", "password": "correct-horse"}),
+            json!({"username": "throttled", "password": "correct-horse"}),
             None,
         ),
     )
@@ -8854,6 +8868,12 @@ async fn token_route_rejects_agent_scope_and_prefix_mismatch() {
     assert_eq!(b.status, StatusCode::UNAUTHORIZED);
 }
 
+// Token names are unique per owner, so every request asks for its own.
+fn unique_name() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    format!("ci-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 // token_post builds POST /api/v1/users/tokens with an optional Authorization value or one extra header.
 fn token_post(authorization: Option<String>, extra: Option<(&str, String)>) -> Request<Body> {
     let mut builder = Request::builder()
@@ -8867,7 +8887,7 @@ fn token_post(authorization: Option<String>, extra: Option<(&str, String)>) -> R
         builder = builder.header(name, value);
     }
     builder
-        .body(Body::from(json!({"name": "ci", "scope": "read"}).to_string()))
+        .body(Body::from(json!({"name": unique_name(), "scope": "read"}).to_string()))
         .expect("build request")
 }
 
@@ -9178,7 +9198,7 @@ async fn user_login_rate_limits_after_five_attempts() {
             &app,
             json_post(
                 "/server/auth/login",
-                json!({"login": "nobody@test.local", "password": "wrong-password"}),
+                json!({"login": "throttled@test.local", "password": "wrong-password"}),
                 None,
             ),
         )
@@ -9189,7 +9209,7 @@ async fn user_login_rate_limits_after_five_attempts() {
         &app,
         json_post(
             "/server/auth/login",
-            json!({"login": "nobody@test.local", "password": "wrong-password"}),
+            json!({"login": "throttled@test.local", "password": "wrong-password"}),
             None,
         ),
     )
