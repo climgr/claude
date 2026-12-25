@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612151629-git
+##@Version           :  202612242016-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, August 30, 2026 23:00 EDT
 # @@File             :  comment-placement-guard.sh
 # @@Description      :  PreToolUse Write+Edit hook: blocks comment syntax in .json files and inline trailing comments in common source files, a previously prose-only rule.
-# @@Changelog        :  static/vendor/** (the templates' required home for third-party web assets: static/vendor/{name}/ and static/vendor/VENDOR.md) is no longer blocked as a vendor/ directory and is exempt from the comment and TODO style guards; only a language-dependency vendor/ stays forbidden. Earlier: Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error.
+# @@Changelog        :  Vendored code in src/vendor/ is exempt like static/vendor/. Earlier: static/vendor/** (the templates' required home for third-party web assets: static/vendor/{name}/ and static/vendor/VENDOR.md) is no longer blocked as a vendor/ directory and is exempt from the comment and TODO style guards; only a language-dependency vendor/ stays forbidden. Earlier: Decode the stdin payload file as UTF-8 with replacement and fail open on any parse exception (not only JSONDecodeError) — a non-UTF-8 byte previously raised UnicodeDecodeError and surfaced as a hook error.
 # @@TODO             :  None
 # @@Other            :  String-aware JSON check; narrow extension-list inline check; exempts `# noqa`/`# type: ignore`/`// nolint` and CI SHA-pin annotations.
 # @@Resource         :  CLAUDE.md - Code & Files, comment_conventions.md
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202612151629-git"
+VERSION="202612242016-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 set -euo pipefail
 
@@ -98,7 +98,7 @@ if basename == "COMMIT_MESS":
 
 # Third-party web assets live in static/vendor/{name}/ (the templates' Third-party
 # code rule): they are never edited to fit our comment style.
-if re.search(r"(^|/)static/vendor/", file_path.replace(os.sep, "/")):
+if re.search(r"(^|/)(static|src)/vendor/", file_path.replace(os.sep, "/")):
     sys.exit(0)
 
 _, ext = os.path.splitext(basename)

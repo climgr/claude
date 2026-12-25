@@ -442,6 +442,7 @@ Suppress color, emojis and cursor changes when `NO_COLOR` is set or `--color=no`
 
 ## Dependency Rules
 
+- **Vendored or patched crates live in `src/vendor/`** (a `[patch.crates-io]` path), never a root `vendor/`
 - **No `*-sys` dynamic linkage** — vendored C deps must be statically linked; no `.so`/`.dylib`/`.dll` at runtime
 - **GPL-family code dependencies denied by default** — they need the documented license review and an explicit `{project_dir}/IDEA.md` exception; LGPL may stay compatible with MIT when all LGPL conditions are met, GPL/AGPL integration may require broader copyleft obligations
 - **`CDLA-Permissive-2.0` only for `webpki-roots`** (certificate data `reqwest` embeds), as a per-crate exception in `deny.toml` (`exceptions`) and `about.toml`, never a blanket allow; `LICENSE.md` lists the crate and carries the full agreement text

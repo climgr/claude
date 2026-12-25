@@ -120,7 +120,9 @@ __expect no-forbidden-files.sh Write '{"file_path":"/boot/x","content":"x\n"}' b
 __expect no-forbidden-files.sh Write '{"file_path":"/usr/lib64/x.so","content":"x\n"}' blocked "Write blocked: /usr/lib64/x.so"
 __expect no-forbidden-files.sh Write '{"file_path":"/usr/local/bin/tool","content":"x\n"}' passed "Write allowed: /usr/local/bin/tool"
 __expect no-forbidden-files.sh Write '{"file_path":"/work/src/server/static/vendor/lib/a.js","content":"x\n"}' passed "Write allowed: static/vendor asset"
-__expect no-forbidden-files.sh Write '{"file_path":"/work/src/vendor/lib/a.go","content":"x\n"}' blocked "Write blocked: src/vendor"
+__expect no-forbidden-files.sh Write '{"file_path":"/work/src/vendor/lib/a.rs","content":"x\n"}' passed "Write allowed: src/vendor"
+__expect no-forbidden-files.sh Write '{"file_path":"/work/vendor/lib/a.go","content":"x\n"}' blocked "Write blocked: root vendor"
+__expect no-todo-comments.sh Write '{"file_path":"/work/src/vendor/lib/a.rs","content":"// TODO: upstream\n"}' passed "Vendored TODO allowed: src/vendor"
 
 # limit-build-cache: host cache mounts are blocked, project temp mounts are not.
 # The payload commands must reach the hook unexpanded.
