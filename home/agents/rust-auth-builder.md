@@ -379,6 +379,8 @@ const ARGON_KEY_LEN: usize = 32;
 pub enum AuthError {
     #[error("hash password: {0}")]
     Hash(#[from] argon2::password_hash::Error),
+    #[error("argon2 parameters: {0}")]
+    Params(String),
     #[error("generate random bytes: {0}")]
     Rand(String),
 }
@@ -386,7 +388,8 @@ pub enum AuthError {
 // hash_password hashes p with argon2id. Returns a self-describing PHC string.
 pub fn hash_password(p: &str) -> Result<String, AuthError> {
     let salt = SaltString::generate(&mut OsRng);
-    let params = Params::new(ARGON_MEMORY_KB, ARGON_TIME_COST, ARGON_PARALLELISM, Some(ARGON_KEY_LEN))?;
+    let params = Params::new(ARGON_MEMORY_KB, ARGON_TIME_COST, ARGON_PARALLELISM, Some(ARGON_KEY_LEN))
+        .map_err(|e| AuthError::Params(e.to_string()))?;
     let argon2 = Argon2::new(argon2::Algorithm::Argon2id, Version::V0x13, params);
     Ok(argon2.hash_password(p.as_bytes(), &salt)?.to_string())
 }
@@ -1873,18 +1876,14 @@ pub async fn login(
     };
 
     // Always spend the argon2id cost twice — the dummy keeps latency identical when no account matched.
-    let admin_stored = admin
-        .as_ref()
-        .map(|a| a.password_hash.as_str())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(dummy_password_hash);
-    let user_stored = user
-        .as_ref()
-        .map(|u| u.password_hash.as_str())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(dummy_password_hash);
-    let admin_ok = check_password(admin_stored, &body.password);
-    let user_ok = check_password(user_stored, &body.password);
+    let admin_ok = check_password(
+        admin.as_ref().map(|a| a.password_hash.as_str()).filter(|h| !h.is_empty()).unwrap_or_else(|| dummy_password_hash()),
+        &body.password,
+    );
+    let user_ok = check_password(
+        user.as_ref().map(|u| u.password_hash.as_str()).filter(|h| !h.is_empty()).unwrap_or_else(|| dummy_password_hash()),
+        &body.password,
+    );
 
     if let Some(admin) = admin {
         if admin_ok && !admin.password_hash.is_empty() {
@@ -4209,7 +4208,7 @@ Extend the project's config struct (`src/config/mod.rs`) and YAML, using `serde:
 ```rust
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AuthConfig {
     // server.admin (server.yml)
     pub admin: AdminAuthConfig,
@@ -4219,7 +4218,7 @@ pub struct AuthConfig {
     pub tokens: TokensAuthConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AdminAuthConfig {
     // default: 86400 (24h)
     pub session_timeout: i64,
@@ -4231,7 +4230,7 @@ pub struct AdminAuthConfig {
     pub max_sessions: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UsersAuthConfig {
     pub registration: RegistrationConfig,
     // default: true
@@ -4246,7 +4245,7 @@ pub struct UsersAuthConfig {
     pub invite_expiry: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RegistrationConfig {
     // "open" (anyone can self-register, default) or "private" (admin invite/create only —
     // /server/auth/register returns 404). There is no "disabled" mode: to stop growth under
@@ -4255,7 +4254,7 @@ pub struct RegistrationConfig {
     pub mode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TokensAuthConfig {
     // default: 0 (never); seconds
     pub default_expiry: i64,
