@@ -466,7 +466,7 @@ jobs:
 | **Pull requests and merges** | A pull request runs `ci.yml` only (build, test, lint, coverage, secret scan, workflow policy) — it never publishes an image or a release, and a fork PR receives no secrets. Merging into `main` is a push to that branch, so it triggers `ci.yml`, `devel.yml` (the rolling `devel` release) and `docker.yml` (the `{commit_id}` image and the `:devel` image). A beta is a pushed `YYYYMMDDHHMMSS-beta` tag and a stable release is a pushed `v*` tag; neither is ever a merge. A PR and its target branch have different refs, so their concurrency groups never cancel each other |
 | **Markdown-only changes never build** | The branch triggers of `ci.yml`, `devel.yml`, `docker.yml` and `docker-aio.yml` carry `paths-ignore` for `**.md`, `docs/**` and `.claude/**`, so a spec, TODO or README commit starts no run; tag pushes, `workflow_dispatch` and the schedule are never filtered, and a commit that also changes code still builds. GitLab CI and Jenkins have no negated path filter, so on a project hosted there the message of a markdown-only commit ends with `[skip ci]` (GitLab honors it natively, Jenkins through the SCM Skip plugin). A GitHub, Gitea or Forgejo project never adds it: `paths-ignore` already skips the code workflows, and on GitHub it would also suppress the `docs.yml` documentation gate. This skips provider workflows only: local test and lint gates remain mandatory for every `gitcommit all`; `gitcommit spec` (Markdown spec files only) is not gated |
 | **Workflow permissions** | Default to read-only / least privilege; grant write only to the specific release/publish job that needs it |
-| **Use build image — never install tools inline** | Workflows pull `{project_org}/{project_name}:build` for all build/test/lint/scan steps. Never `apk add`, `apt-get`, `go install`, `cargo install`, or any inline tool install in a workflow step. All tooling lives in `docker/Dockerfile.build`, rebuilt monthly |
+| **Use build image — never install tools inline** | Go, Rust and Android workflows use the maintained `casjaysdev` image directly (no `ensure-build-image` job); other languages pull `{project_org}/{project_name}:build` for all build/test/lint/scan steps. Never `apk add`, `apt-get`, `go install`, `cargo install`, or any inline tool install in a workflow step. All tooling lives in `docker/Dockerfile.build`, rebuilt monthly |
 | **Workflow portability — no hardcoded values** | Org name, project name, registry, official site: never hardcoded; `OFFICIAL_SITE` is optional in CI — `site.txt` wins, else the `OFFICIAL_SITE` repository secret, else empty (unset means unset, never an invented or `example.com` value), and it is passed into the build as an ldflag/build arg. Use provider-supplied variables so the workflow works after a fork without edits. GitHub: `github.repository_owner` / `github.event.repository.name`. GitLab: `$CI_REGISTRY_IMAGE` / `$CI_PROJECT_NAMESPACE` / `$CI_PROJECT_NAME`. Jenkins: parse from `${env.GIT_URL}` |
 | **Manual trigger on every workflow** | Every workflow must be runnable on demand, in addition to its normal trigger(s), so it can be re-run without a dummy commit. GitHub/Gitea/Forgejo: add `workflow_dispatch:` to every `on:` block (`ci.yml`, `release.yml` — with a tag input, `build-toolchain.yml` — already required). GitLab: pipelines are always manually runnable from the UI; add a `when: manual` rule only for a stage that should NOT run automatically. Jenkins: declarative pipelines are always manually triggerable ("Build with Parameters") — no extra config needed |
 
@@ -519,6 +519,8 @@ GitHub Actions runs all jobs in parallel by default. Use `needs:` to enforce ord
 
 ### `ci.yml` job order
 
+Shown for projects with a `:build` image; Go, Rust and Android drop the `ensure-build-image` node and the `needs:` on it.
+
 ```
 secret-scan           (host runner; no needs; always runs)
 ensure-build-image
@@ -543,7 +545,7 @@ ensure-build-image ──→ build ──→ release (needs: build)
 - `release` `needs: build` — never publish without a successful build + test
 - `build` job uses read-only permissions; `release` job has elevated permissions scoped to it only
 - `release.yml` always re-runs its own build inline — never relies on artifacts from a prior workflow run
-- `release.yml` owns its own `ensure-build-image` job — it does not depend on `ci.yml`
+- Where the project has a `:build` image, `release.yml` owns its own `ensure-build-image` job — it does not depend on `ci.yml`
 
 ### Docker image ordering
 
