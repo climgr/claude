@@ -135,7 +135,7 @@ RUST_DOCKER := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck 
 | `build` | Debug binaries (symbols kept, no optimization) for all platforms inside Docker in ONE container (one `sh -c` loop, never a container per platform); outputs to `$PROJECT_TMP_DIR/rust/bin/` (outside the checkout) |
 | `release` | Production binaries for all platforms (stripped, optimized), source archive and checksums into `$PROJECT_TMP_DIR/rust/release/` (outside the checkout); builds with the version the rule resolves (`VERSION` env, then `release.txt`, then the devel commit id) and never tags or publishes: the stable SemVer tag (optional leading `v` or `V`), the beta and devel releases and all publishing are CI/CD's job |
 | `docker` | Builds the local-platform image locally (no push: CI/CD publishes) |
-| `test` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo audit`, `cargo deny`, `shellcheck` and `shfmt -d -i 2 -ci` on `tests/*.sh`, then `cargo test --no-fail-fast` inside Docker, then the binary checks (start, `--help`, `--version`, CLI) |
+| `test` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo audit`, `cargo deny check advisories`, `shellcheck` and `shfmt -d -i 2 -ci` on `tests/*.sh`, then `cargo test --no-fail-fast` and `cargo llvm-cov --summary-only --fail-under-lines 60` inside Docker, then the binary checks (start, `--help`, `--version`, CLI) |
 | `clean` | Removes `$PROJECT_TMP_DIR/rust/bin/` and `$PROJECT_TMP_DIR/rust/release/` only |
 | `help` | Lists the targets; the default goal; builds nothing |
 
@@ -211,7 +211,7 @@ macOS and FreeBSD cross-compilation from Linux is generally not supported — do
 ```makefile
 test:
 	$(RUST_DOCKER) bash -c \
-	    '$(TRIM_CARGO_TARGET); cargo fmt --check && cargo clippy -- -D warnings && cargo audit && cargo test --no-fail-fast'
+	    '$(TRIM_CARGO_TARGET); cargo fmt --check && cargo clippy -- -D warnings && cargo audit && cargo deny check advisories && cargo test --no-fail-fast && cargo llvm-cov --summary-only --fail-under-lines 60'
 ```
 
 Always inside Docker. Never `cargo test` directly on host.
@@ -229,10 +229,11 @@ opt-level     = "z"
 lto           = true
 codegen-units = 1
 strip         = true
+# "unwind" for servers, "abort" for CLI/TUI/GUI applications
 panic         = "abort"
 ```
 
-Always optimize for size (`opt-level = "z"`), always strip, always LTO — for release builds only. Dev/debug builds use Cargo defaults (no stripping, debug symbols preserved).
+A server (HTTP, hybrid, API) MUST set `panic = "unwind"` so `catch_unwind` isolates per-request and per-task panics; an application without a server uses `"abort"`. Always optimize for size (`opt-level = "z"`), always strip, always LTO — for release builds only. Dev/debug builds use Cargo defaults (no stripping, debug symbols preserved).
 
 ## Cargo.toml — Package Fields
 
@@ -331,7 +332,7 @@ Every Rust TUI/CLI binary must honor the `NO_COLOR` environment variable ([no-co
 // Color resolution order (highest precedence first):
 // 1. --color=no  or  --color=yes
 // 2. NO_COLOR env var present (any value) → disable color and emojis
-// 3. --color=auto → check atty::is(Stream::Stdout)
+// 3. --color=auto → check std::io::stdout().is_terminal()
 fn resolve_color(flag: &str) -> bool {
     match flag {
         "yes" => true,
@@ -341,7 +342,7 @@ fn resolve_color(flag: &str) -> bool {
             if std::env::var_os("NO_COLOR").is_some() {
                 return false;
             }
-            atty::is(atty::Stream::Stdout)
+            std::io::IsTerminal::is_terminal(&std::io::stdout())
         }
     }
 }

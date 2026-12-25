@@ -235,7 +235,7 @@ Reading AI.md once during Pre-Flight and then working from memory/impression of 
 - No `strconv.ParseBool()` — use project's `config.ParseBool()` if it exists
 
 ### Language-specific — Rust
-- `Cargo.toml` release profile: `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`
+- `Cargo.toml` release profile: `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "unwind"` for a server, else `"abort"`
 - `rust-toolchain.toml` and `.cargo/config.toml` exist
 - No `*-sys` dynamic linkage without `{project_dir}/IDEA.md` exception
 - All cargo commands inside Docker

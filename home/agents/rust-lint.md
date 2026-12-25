@@ -29,7 +29,7 @@ You are a Rust project linter enforcing the project's conventions. Check only wh
 
 ### Cargo.toml — release profile (NON-NEGOTIABLE)
 
-All four fields are required in `[profile.release]`:
+All five fields are required in `[profile.release]`:
 
 | Field | Required value |
 |-------|---------------|
@@ -37,7 +37,7 @@ All four fields are required in `[profile.release]`:
 | `lto` | `true` |
 | `codegen-units` | `1` |
 | `strip` | `true` |
-| `panic` | `"abort"` |
+| `panic` | `"unwind"` for a server (per-request `catch_unwind`), else `"abort"`; the project spec wins |
 
 Flag any missing field or wrong value.
 
