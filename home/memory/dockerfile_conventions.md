@@ -121,7 +121,9 @@ FROM casjaysdev/go:latest AS builder
 ARG TARGETARCH
 ARG VERSION=devel
 ARG BUILD_DATE
-ARG VCS_REF
+ARG BUILD_EPOCH
+ARG COMMIT_ID
+ARG OFFICIAL_SITE
 
 WORKDIR /build
 
@@ -130,11 +132,12 @@ RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
-    -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${VCS_REF}' -X 'main.BuildDate=${BUILD_DATE}'" \
+    -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
     -o /app ./src
 ```
 
 - Always pass `TARGETARCH` for multi-arch builds
+- `BuildDate` is derived from `BuildEpoch` in `init()`, never an ldflag; `COMMIT_ID` is the only name for the commit hash (never `VCS_REF`)
 - `CGO_ENABLED=0` always (no exceptions — see NEVER rules)
 - Rolling `casjaysdev/go:latest` tag (never pinned for dev tooling)
 
@@ -145,7 +148,8 @@ FROM alpine:latest
 
 ARG VERSION=devel
 ARG BUILD_DATE
-ARG VCS_REF
+ARG BUILD_EPOCH
+ARG COMMIT_ID
 ARG LICENSE=MIT
 ```
 
@@ -180,7 +184,7 @@ Split into static (names, URLs) and dynamic (version, date, revision) — pass b
 --annotation "org.opencontainers.image.created=${BUILD_DATE}"
 --annotation "org.opencontainers.image.version=${VERSION}"
 --annotation "org.opencontainers.image.schema-version=${VERSION}"
---annotation "org.opencontainers.image.revision=${VCS_REF}"
+--annotation "org.opencontainers.image.revision=${COMMIT_ID}"
 ```
 
 ### In GitHub Actions — use `docker/metadata-action` annotations output
