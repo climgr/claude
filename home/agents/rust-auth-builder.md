@@ -138,11 +138,6 @@ CREATE TABLE IF NOT EXISTS admins (
     email           TEXT UNIQUE NOT NULL,
     -- argon2id encoded string
     password_hash   TEXT NOT NULL,
-    -- NULL = TOTP not enrolled
-    totp_secret     TEXT,
-    totp_enabled    INTEGER NOT NULL DEFAULT 0,
-    -- JSON array of SHA-256 hashes of the 10 recovery keys (SERVER.md PART 34)
-    recovery_codes  TEXT NOT NULL DEFAULT '[]',
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
     last_login      INTEGER,
@@ -161,6 +156,56 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_id ON admin_sessions(admin_id);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires  ON admin_sessions(expires_at);
+
+-- Two-factor state lives outside admins/users; user_type is 'admin' or 'user'
+CREATE TABLE IF NOT EXISTS totp_secrets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    -- enc:v1: value under security.encryption_key
+    secret      TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'pending_setup' CHECK (state IN ('pending_setup','pending_ack','active')),
+    -- NULL once active; expired pending rows are deleted by token_cleanup
+    pending_expires_at INTEGER,
+    created_at  INTEGER NOT NULL,
+    last_used   INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_totp_user ON totp_secrets(user_type, user_id);
+
+-- One set of 10 per account; only hashes are stored
+CREATE TABLE IF NOT EXISTS recovery_keys (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    set_id      TEXT NOT NULL,
+    key_hash    TEXT NOT NULL UNIQUE,
+    state       TEXT NOT NULL DEFAULT 'pending_ack' CHECK (state IN ('pending_ack','active')),
+    used_at     INTEGER,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_keys_user ON recovery_keys(user_type, user_id, set_id);
+
+CREATE TABLE IF NOT EXISTS recovery_acknowledgements (
+    id_hash         TEXT PRIMARY KEY,
+    user_type       TEXT NOT NULL,
+    user_id         INTEGER NOT NULL,
+    credential_kind TEXT NOT NULL CHECK (credential_kind IN ('totp','passkey')),
+    credential_id   TEXT NOT NULL,
+    set_id          TEXT NOT NULL,
+    set_digest      TEXT NOT NULL,
+    expires_at      INTEGER NOT NULL,
+    used_at         INTEGER
+);
+
+-- Mid-login credential between a correct password and the second factor
+CREATE TABLE IF NOT EXISTS partial_sessions (
+    token_hash  TEXT PRIMARY KEY,
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expires_at);
 ```
 
 ### Tables for Feature 2 (API tokens)
@@ -483,7 +528,7 @@ pub fn constant_time_eq_str(a: &str, b: &str) -> bool {
 
 // new_totp_secret generates a new RFC 6238 TOTP secret for account_name (the
 // admin/user's username or email) and returns the base32 secret to store in
-// admins.totp_secret/users.totp_secret plus the otpauth:// URI for the QR
+// totp_secrets (encrypted) plus the otpauth:// URI for the QR
 // code shown during enrollment.
 pub fn new_totp_secret(issuer: &str, account_name: &str) -> Result<(String, String), AuthError> {
     let mut raw = [0u8; 20];
@@ -502,10 +547,9 @@ pub fn new_totp_secret(issuer: &str, account_name: &str) -> Result<(String, Stri
     Ok((secret.to_string(), totp.get_url()))
 }
 
-// new_recovery_keys returns 10 recovery keys formatted `{8 hex}-{4 hex}` (SERVER.md PART 34)
-// plus the JSON array of their SHA-256 hashes to store. Keys are lowercased before hashing so
-// they validate case-insensitively; the raw keys are shown once and never stored.
-pub fn new_recovery_keys() -> Result<(Vec<String>, String), AuthError> {
+// new_recovery_keys returns 10 recovery keys formatted `{8 hex}-{4 hex}` plus their hashes
+// to store; the raw keys are shown once.
+pub fn new_recovery_keys() -> Result<(Vec<String>, Vec<String>), AuthError> {
     let mut keys = Vec::with_capacity(10);
     let mut hashes = Vec::with_capacity(10);
     for _ in 0..10 {
@@ -513,26 +557,15 @@ pub fn new_recovery_keys() -> Result<(Vec<String>, String), AuthError> {
         OsRng.try_fill_bytes(&mut b).map_err(|e| AuthError::Rand(e.to_string()))?;
         let h = hex::encode(b);
         let key = format!("{}-{}", &h[..8], &h[8..]);
-        hashes.push(hash_token(&key));
+        hashes.push(hash_recovery_key(&key));
         keys.push(key);
     }
-    let json = serde_json::to_string(&hashes).map_err(|e| AuthError::Rand(e.to_string()))?;
-    Ok((keys, json))
+    Ok((keys, hashes))
 }
 
-// consume_recovery_key checks key against the stored JSON hash array in constant time. On a
-// match it returns the array without that hash (single use).
-pub fn consume_recovery_key(hashes_json: &str, key: &str) -> Option<String> {
-    let mut hashes: Vec<String> = serde_json::from_str(hashes_json).ok()?;
-    let want = hash_token(key.trim().to_lowercase().as_str());
-    let mut idx = None;
-    for (i, h) in hashes.iter().enumerate() {
-        if h.as_bytes().ct_eq(want.as_bytes()).into() {
-            idx = Some(i);
-        }
-    }
-    hashes.remove(idx?);
-    serde_json::to_string(&hashes).ok()
+// hash_recovery_key hashes a key case-insensitively.
+pub fn hash_recovery_key(key: &str) -> String {
+    hash_token(&key.trim().to_lowercase())
 }
 
 // validate_totp checks code against secret using the standard 30-second step
@@ -549,19 +582,98 @@ pub fn validate_totp(secret: &str, code: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{consume_recovery_key, new_recovery_keys};
+    use super::{hash_recovery_key, new_recovery_keys};
 
     #[test]
-    fn recovery_keys_are_single_use_and_case_insensitive() {
-        let (keys, json) = new_recovery_keys().expect("keys");
+    fn recovery_keys_hash_case_insensitively() {
+        let (keys, hashes) = new_recovery_keys().expect("keys");
         assert_eq!(keys.len(), 10);
         assert!(keys[0].len() == 13 && keys[0].as_bytes()[8] == b'-');
-
-        let remaining = consume_recovery_key(&json, &keys[0].to_uppercase()).expect("first use");
-        assert!(consume_recovery_key(&remaining, &keys[0]).is_none());
-        assert!(consume_recovery_key(&remaining, &keys[1]).is_some());
-        assert!(consume_recovery_key(&json, "ffffffff-ffff").is_none());
+        assert_eq!(hash_recovery_key(&keys[0].to_uppercase()), hashes[0]);
     }
+}
+```
+
+### `src/models/mfa.rs` — two-factor records and at-rest encryption
+
+`Cargo.toml` needs `aes-gcm = "0.10"` and `base64 = "0.22"`.
+
+```rust
+use aes_gcm::{
+    aead::{Aead, AeadCore, KeyInit, OsRng},
+    Aes256Gcm, Nonce,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+
+use crate::models::auth::{hash_token, AuthError};
+
+// Account types of the two-factor tables.
+pub const USER_TYPE_ADMIN: &str = "admin";
+pub const USER_TYPE_USER: &str = "user";
+
+// States of a TOTP credential.
+pub const TOTP_PENDING_SETUP: &str = "pending_setup";
+pub const TOTP_PENDING_ACK: &str = "pending_ack";
+pub const TOTP_ACTIVE: &str = "active";
+
+// credential_kind of a TOTP acknowledgement.
+pub const CREDENTIAL_TOTP: &str = "totp";
+
+// Maps `totp_secrets`; secret is the enc:v1: value.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TotpSecret {
+    pub id: i64,
+    pub user_type: String,
+    pub user_id: i64,
+    pub secret: String,
+    pub state: String,
+    pub pending_expires_at: Option<i64>,
+}
+
+// Maps `recovery_acknowledgements`.
+#[derive(Debug, Clone)]
+pub struct RecoveryAck {
+    pub id_hash: String,
+    pub user_type: String,
+    pub user_id: i64,
+    pub credential_kind: String,
+    pub credential_id: String,
+    pub set_id: String,
+    pub set_digest: String,
+    pub expires_at: i64,
+}
+
+// Identifies the exact key set an acknowledgement was issued for.
+pub fn set_digest(hashes: &[String]) -> String {
+    let mut sorted = hashes.to_vec();
+    sorted.sort();
+    hash_token(&sorted.join("\n"))
+}
+
+fn cipher(key: &[u8]) -> Result<Aes256Gcm, AuthError> {
+    Aes256Gcm::new_from_slice(key).map_err(|_| AuthError::Rand("encryption key must be 32 bytes".into()))
+}
+
+// Returns `enc:v1:{base64 of nonce + AES-256-GCM ciphertext}`.
+pub fn encrypt_secret(key: &[u8], plain: &str) -> Result<String, AuthError> {
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let sealed = cipher(key)?
+        .encrypt(&nonce, plain.as_bytes())
+        .map_err(|_| AuthError::Rand("encrypt".into()))?;
+    let mut raw = nonce.to_vec();
+    raw.extend(sealed);
+    Ok(format!("enc:v1:{}", STANDARD.encode(raw)))
+}
+
+// Reverses encrypt_secret; None for anything it did not produce.
+pub fn decrypt_secret(key: &[u8], value: &str) -> Option<String> {
+    let raw = STANDARD.decode(value.strip_prefix("enc:v1:")?).ok()?;
+    if raw.len() < 12 {
+        return None;
+    }
+    let (nonce, sealed) = raw.split_at(12);
+    let plain = cipher(key).ok()?.decrypt(Nonce::from_slice(nonce), sealed).ok()?;
+    String::from_utf8(plain).ok()
 }
 ```
 
@@ -747,12 +859,6 @@ pub struct Admin {
     pub email: String,
     #[serde(skip_serializing)]
     pub password_hash: String,
-    #[serde(skip_serializing)]
-    pub totp_secret: Option<String>,
-    pub totp_enabled: bool,
-    // JSON array of SHA-256 hex hashes of unused recovery keys
-    #[serde(skip_serializing)]
-    pub recovery_codes: String,
     pub created_at: i64,
     pub updated_at: i64,
     pub last_login: Option<i64>,
@@ -2086,11 +2192,11 @@ pub fn user_agent(headers: &HeaderMap) -> String {
 
 ### Feature 1 — Admin auth handler (`src/handlers/admin_auth.rs`)
 
-Routes: `GET|POST /server/auth/login` (rate limit key `server.auth.login`, 5/900s) and `GET|POST /server/auth/logout` are SHARED by admins and users (the `login` and `logout` handlers below serve both); API mirrors are `POST /api/{api_version}/server/auth/login` and `POST /api/{api_version}/server/auth/logout`. There is NO separate admin login route and no `admin_login.html`: `GET /server/{admin_path}` redirects an unauthenticated request to `/server/auth/login`. The admin self-service routes are exactly the SERVER.md "Admin - Profile" routes, `{base}` = `/server/{admin_path}/{admin_username}/profile` for the browser (HTML forms) and `/api/{api_version}/server/{admin_path}/{admin_username}/profile` for the JSON mirror: `POST {base}/password` (`auth.password_change`, 3/3600s) · `GET {base}/security` (MFA status: TOTP enabled, recovery keys remaining) · `POST {base}/security/totp/setup` (requires the current password; returns the secret and otpauth QR payload) · `POST {base}/security/totp/enable` (verifies the 6-digit code, enables TOTP, returns the 10 recovery keys ONCE; `auth.totp_verify`, 10/300s). There is no admin session-info route, no `/auth/*` admin route and no admin TOTP-disable route: the template defines none. `{admin_username}` MUST equal the signed-in admin's username (`admin_self`), otherwise 404. Passkeys (`.../security/passkey/*`) are not built by this builder.
+Routes: `GET|POST /server/auth/login` (rate limit key `server.auth.login`, 5/900s) and `GET|POST /server/auth/logout` are SHARED by admins and users (the `login` and `logout` handlers below serve both); API mirrors are `POST /api/{api_version}/server/auth/login` and `POST /api/{api_version}/server/auth/logout`. There is NO separate admin login route and no `admin_login.html`: `GET /server/{admin_path}` redirects an unauthenticated request to `/server/auth/login`. The admin self-service routes are exactly the SERVER.md "Admin - Profile" routes, `{base}` = `/server/{admin_path}/{admin_username}/profile` for the browser (HTML forms) and `/api/{api_version}/server/{admin_path}/{admin_username}/profile` for the JSON mirror: `POST {base}/password` (`auth.password_change`, 3/3600s) · the two-factor routes of `mfa.rs` (below). There is no admin session-info route, no `/auth/*` admin route and no admin TOTP-disable route: the template defines none. `{admin_username}` MUST equal the signed-in admin's username (`admin_self`), otherwise 404. Passkeys (`.../security/passkey/*`) are not built by this builder.
 
 Profile token routes, all under `require_admin`: `GET|POST {base}/profile/token` (`profile_token`, `rotate_profile_token`) and `POST {base}/profile/token/existing` (`adopt_profile_token`); the two POSTs reauthenticate and take `auth.password_change`.
 
-Rate limits applied at the router: `server.auth.login` (5/900s) on `login`, `auth.password_change` (3/3600s) on `change_password`, `auth.totp_verify` (10/300s) on `enable_totp`.
+Rate limits applied at the router: `server.auth.login` (5/900s) on `login`, `auth.password_change` (3/3600s) on `change_password`.
 
 ```rust
 use axum::{
@@ -2113,9 +2219,10 @@ use crate::handlers::user_auth::start_user_session;
 use crate::middlewares::auth::AdminId;
 use crate::models::admin::{Admin, AdminSession};
 use crate::models::auth::{
-    check_password, consume_recovery_key, constant_time_eq, dummy_password_hash, hash_token, hash_password, new_recovery_keys,
-    new_session_id, new_token_raw, new_totp_secret, validate_totp,
+    check_password, constant_time_eq, dummy_password_hash, hash_password, hash_token, new_session_id, new_token_raw,
 };
+use crate::handlers::mfa::{active_totp, check_totp, require_second_factor};
+use crate::models::mfa::{USER_TYPE_ADMIN, USER_TYPE_USER};
 use crate::models::token::{Token, TOKEN_PREFIX_ADMIN, TOKEN_PREFIX_USER, TOKEN_SCOPE_GLOBAL};
 use crate::models::user::{validate_password, User};
 use crate::state::AppState;
@@ -2144,20 +2251,13 @@ pub struct LoginRequest {
     pub username: String,
     #[serde(default)]
     pub password: String,
-    // Only read for admin accounts with two-factor enabled.
-    #[serde(default)]
-    pub totp_code: String,
-    // Single-use recovery key, accepted instead of totp_code (one-step stand-in for the
-    // template's /server/auth/recovery/use partial-session flow).
-    #[serde(default)]
-    pub recovery_key: String,
 }
 
 // Lifetime in seconds of the token an API login returns.
 const LOGIN_TOKEN_TTL: i64 = 24 * 60 * 60;
 
 // The API mirrors set no cookie; their login returns a Bearer token instead.
-fn is_api_request(path: &str) -> bool {
+pub(crate) fn is_api_request(path: &str) -> bool {
     path.starts_with("/api/")
 }
 
@@ -2246,13 +2346,19 @@ pub async fn login(
 
     if let Some(admin) = admin {
         if admin_ok && !admin.password_hash.is_empty() {
-            return login_admin(&state, &headers, peer, api, admin, &body.totp_code, &body.recovery_key).await;
+            if let Some(res) = require_second_factor(&state, api, USER_TYPE_ADMIN, admin.id).await {
+                return res;
+            }
+            return finish_admin_login(&state, &headers, peer, api, admin, None).await;
         }
     }
     if let Some(user) = user {
         // Not-yet-activated and suspended accounts get the same answer as a bad password.
         if user_ok && !user.password_hash.is_empty() && !user.suspended {
-            return login_user(&state, &headers, peer, api, user, safe_redirect(query.get("redirect"), "/users")).await;
+            if let Some(res) = require_second_factor(&state, api, USER_TYPE_USER, user.id).await {
+                return res;
+            }
+            return finish_user_login(&state, &headers, peer, api, user, safe_redirect(query.get("redirect"), "/users"), None).await;
         }
     }
     // A failed password login counts against the same per-IP budget.
@@ -2260,41 +2366,23 @@ pub async fn login(
     err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS)
 }
 
-// login_admin finishes a login whose password matched an admin account.
-async fn login_admin(
+// Adds the recovery-key count to a login body reached through a recovery key.
+fn login_body(mut body: serde_json::Value, remaining: Option<i64>) -> Response {
+    if let (Some(n), Some(map)) = (remaining, body.as_object_mut()) {
+        map.insert("remaining_keys".to_string(), json!(n));
+    }
+    ok(body)
+}
+
+// finish_admin_login issues the admin session (web) or login token (API).
+pub(crate) async fn finish_admin_login(
     state: &AppState,
     headers: &HeaderMap,
     peer: SocketAddr,
     api: bool,
     admin: Admin,
-    totp_code: &str,
-    recovery_key: &str,
+    remaining: Option<i64>,
 ) -> Response {
-    if admin.totp_enabled {
-        let Some(secret) = admin.totp_secret.as_deref() else {
-            return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
-        };
-        if totp_code.is_empty() && recovery_key.is_empty() {
-            return err(
-                StatusCode::UNAUTHORIZED,
-                "2FA_REQUIRED",
-                "Two-factor authentication code required",
-            );
-        }
-        if !totp_code.is_empty() {
-            if !validate_totp(secret, totp_code) {
-                return err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code");
-            }
-        } else {
-            let Some(remaining) = consume_recovery_key(&admin.recovery_codes, recovery_key) else {
-                return err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid recovery key");
-            };
-            if state.db.set_admin_recovery_codes(admin.id, &remaining).await.is_err() {
-                return server_error();
-            }
-        }
-    }
-
     if api {
         let Some(token) = issue_login_token(state, "admin", TOKEN_PREFIX_ADMIN, admin.id).await else {
             return server_error();
@@ -2302,7 +2390,7 @@ async fn login_admin(
         let now = chrono::Utc::now().timestamp();
         // Audit columns only — a failure here must not deny an otherwise valid login.
         let _ = state.db.update_admin_last_login(admin.id, now, &request_ip(headers, peer)).await;
-        return ok(json!({ "account_type": "admin", "username": admin.username, "token": token }));
+        return login_body(json!({ "account_type": "admin", "username": admin.username, "token": token }), remaining);
     }
 
     let Ok(session_id) = new_session_id() else {
@@ -2329,12 +2417,15 @@ async fn login_admin(
     // Audit columns only — a failure here must not deny an otherwise valid login.
     let _ = state.db.update_admin_last_login(admin.id, now, &ip).await;
 
-    let mut res = ok(json!({
-        "account_type": "admin",
-        "admin_id": admin.id,
-        "username": admin.username,
-        "redirect": format!("/server/{}", state.cfg.server.admin_path),
-    }));
+    let mut res = login_body(
+        json!({
+            "account_type": "admin",
+            "admin_id": admin.id,
+            "username": admin.username,
+            "redirect": format!("/server/{}", state.cfg.server.admin_path),
+        }),
+        remaining,
+    );
     set_cookie(
         &mut res,
         &session_cookie("admin_session", &session_id, &admin_cookie_path(state), timeout),
@@ -2342,14 +2433,15 @@ async fn login_admin(
     res
 }
 
-// login_user finishes a login whose password matched an active user account.
-async fn login_user(
+// finish_user_login issues the user session (web) or login token (API).
+pub(crate) async fn finish_user_login(
     state: &AppState,
     headers: &HeaderMap,
     peer: SocketAddr,
     api: bool,
     user: User,
     redirect: String,
+    remaining: Option<i64>,
 ) -> Response {
     if api {
         let Some(token) = issue_login_token(state, "user", TOKEN_PREFIX_USER, user.id).await else {
@@ -2357,17 +2449,20 @@ async fn login_user(
         };
         let now = chrono::Utc::now().timestamp();
         let _ = state.db.update_user_last_login(user.id, now, &request_ip(headers, peer)).await;
-        return ok(json!({ "account_type": "user", "username": user.username, "token": token }));
+        return login_body(json!({ "account_type": "user", "username": user.username, "token": token }), remaining);
     }
     let Some(cookie) = start_user_session(state, user.id, headers, peer).await else {
         return server_error();
     };
-    let mut res = ok(json!({
-        "account_type": "user",
-        "user_id": user.id,
-        "username": user.username,
-        "redirect": redirect,
-    }));
+    let mut res = login_body(
+        json!({
+            "account_type": "user",
+            "user_id": user.id,
+            "username": user.username,
+            "redirect": redirect,
+        }),
+        remaining,
+    );
     set_cookie(&mut res, &cookie);
     res
 }
@@ -2470,16 +2565,17 @@ async fn admin_tokens(state: &AppState, admin_id: i64) -> Result<Vec<Token>, Res
 }
 
 // Re-checks the password and, when two-factor is on, a TOTP code.
-fn reauth_admin(admin: &Admin, body: &ProfileTokenRequest) -> Result<(), Response> {
+async fn reauth_admin(state: &AppState, admin: &Admin, body: &ProfileTokenRequest) -> Result<(), Response> {
     if !check_password(&admin.password_hash, &body.current_password) {
         return Err(err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS));
     }
-    if admin.totp_enabled
-        && !admin.totp_secret.as_deref().is_some_and(|secret| validate_totp(secret, &body.totp_code))
-    {
-        return Err(err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code"));
+    match active_totp(state, USER_TYPE_ADMIN, admin.id).await {
+        Ok(Some(totp)) if !check_totp(state, &totp, &body.totp_code) => {
+            Err(err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code"))
+        }
+        Ok(_) => Ok(()),
+        Err(res) => Err(res),
     }
-    Ok(())
 }
 
 // GET .../profile/token — masked metadata, 404 when none exists.
@@ -2514,7 +2610,7 @@ pub async fn rotate_profile_token(
         Ok(admin) => admin,
         Err(res) => return res,
     };
-    if let Err(res) = reauth_admin(&admin, &body) {
+    if let Err(res) = reauth_admin(&state, &admin, &body).await {
         return res;
     }
     let tokens = match admin_tokens(&state, admin.id).await {
@@ -2564,7 +2660,7 @@ pub async fn adopt_profile_token(
         Ok(admin) => admin,
         Err(res) => return res,
     };
-    if let Err(res) = reauth_admin(&admin, &body) {
+    if let Err(res) = reauth_admin(&state, &admin, &body).await {
         return res;
     }
     let tokens = match admin_tokens(&state, admin.id).await {
@@ -2591,85 +2687,434 @@ pub async fn adopt_profile_token(
     }
     ok(masked_token(chosen))
 }
+```
 
-// GET .../profile/security — the admin's MFA status.
-pub async fn security_status(
-    State(state): State<Arc<AppState>>,
-    Extension(AdminId(admin_id)): Extension<AdminId>,
-    Path(admin_username): Path<String>,
-) -> Response {
-    let admin = match admin_self(&state, admin_id, &admin_username).await {
-        Ok(admin) => admin,
-        Err(res) => return res,
-    };
-    let remaining = serde_json::from_str::<Vec<String>>(&admin.recovery_codes)
-        .map(|codes| codes.len())
-        .unwrap_or(0);
-    ok(json!({
-        "totp_enabled": admin.totp_enabled,
-        "recovery_keys_remaining": remaining,
-    }))
+### Two-factor handler (`src/handlers/mfa.rs`)
+
+Admins and users share one implementation; state lives in the four two-factor tables.
+
+| Route (web and `/api/{api_version}` mirror) | Handler | Guard |
+|---|---|---|
+| `POST /server/auth/2fa` | `two_factor` | partial session, `server.auth.2fa` 10/300s |
+| `POST /server/auth/recovery/use` | `recovery_use` | partial session, `server.auth.recovery` 10/300s |
+| `GET {base}/security` | `admin_security` | require_admin |
+| `POST {base}/security/totp/setup` · `verify` · `disable` · `recovery-keys` | `admin_totp_setup` · `admin_totp_verify` · `admin_totp_disable` · `admin_recovery_regenerate` | require_admin, `auth.totp_verify` |
+| `POST {base}/security/recovery-keys/ack` | `admin_recovery_ack` | require_admin |
+| `GET /users/security/2fa` | `user_security` | require_user |
+| `POST /users/security/2fa/start` · `verify` · `disable` | `user_totp_setup` · `user_totp_verify` · `user_totp_disable` | require_user, `auth.totp_verify` |
+| `POST /users/security/recovery/regenerate` · `recovery-keys/ack` | `user_recovery_regenerate` · `user_recovery_ack` | require_user |
+
+`{base}` = `/server/{admin_path}/{admin_username}/profile`. A login with active TOTP answers
+`requires_2fa` and `partial_token` (web: also the `partial_session` cookie, path
+`/server/auth`); the session or token is issued only by `two_factor` or `recovery_use`.
+Enrollment is setup → verify → acknowledge; nothing is enforced until the acknowledgement.
+
+```rust
+use axum::{
+    extract::{ConnectInfo, OriginalUri, Path, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+    Extension, Json,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{net::SocketAddr, sync::Arc};
+
+use crate::handlers::admin_auth::{finish_admin_login, finish_user_login, is_api_request};
+use crate::handlers::response::{cleared_cookie, cookie_value, err, ok, ok_empty, request_ip, server_error, session_cookie, set_cookie};
+use crate::middlewares::auth::{AdminId, UserId};
+use crate::models::auth::{
+    check_password, hash_recovery_key, hash_token, new_recovery_keys, new_session_id, new_totp_secret, validate_totp,
+};
+use crate::models::mfa::{
+    decrypt_secret, encrypt_secret, set_digest, RecoveryAck, TotpSecret, CREDENTIAL_TOTP, TOTP_ACTIVE,
+    USER_TYPE_ADMIN, USER_TYPE_USER,
+};
+use crate::state::AppState;
+
+// How long a pending enrollment and its acknowledgement live, in seconds.
+const PENDING_MFA_TTL: i64 = 15 * 60;
+const DEFAULT_PARTIAL_SESSION_TTL: i64 = 5 * 60;
+const PARTIAL_COOKIE: &str = "partial_session";
+
+// The signed-in account the security routes act on.
+struct MfaAccount {
+    user_type: &'static str,
+    id: i64,
+    name: String,
+    password_hash: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct TotpSetupRequest {
-    pub password: String,
-}
-
-// POST .../profile/security/totp/setup — requires the current password, stores the new secret
-// (totp_enabled stays 0 until enable_totp succeeds) and returns the secret plus the otpauth URL.
-pub async fn setup_totp(
-    State(state): State<Arc<AppState>>,
-    Extension(AdminId(admin_id)): Extension<AdminId>,
-    Path(admin_username): Path<String>,
-    Json(body): Json<TotpSetupRequest>,
-) -> Response {
-    let admin = match admin_self(&state, admin_id, &admin_username).await {
-        Ok(admin) => admin,
-        Err(res) => return res,
-    };
-    if !check_password(&admin.password_hash, &body.password) {
-        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
-    }
-    let Ok((secret, otpauth_url)) = new_totp_secret(&state.cfg.server.name, &admin.username) else {
-        return server_error();
-    };
-    if state.db.set_admin_totp_secret(admin.id, &secret).await.is_err() {
-        return server_error();
-    }
-    ok(json!({"secret": secret, "otpauth_url": otpauth_url}))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct TotpCodeRequest {
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MfaRequest {
+    pub current_password: String,
     pub code: String,
+    pub totp_code: String,
+    pub recovery_key: String,
+    pub acknowledgement_id: String,
+    pub acknowledged: bool,
+    pub partial_token: String,
 }
 
-// POST .../profile/security/totp/enable — verifies the 6-digit code, enables TOTP and returns
-// the 10 recovery keys exactly once (only their hashes are stored).
-pub async fn enable_totp(
+fn invalid_code() -> Response {
+    err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid 2FA code")
+}
+
+fn not_signed_in() -> Response {
+    err(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Authentication required")
+}
+
+fn wrong_password() -> Response {
+    err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials")
+}
+
+// The enforced credential, or None when the account has none.
+pub(crate) async fn active_totp(state: &AppState, user_type: &str, id: i64) -> Result<Option<TotpSecret>, Response> {
+    let found = state.db.get_totp(user_type, id).await.map_err(|_| server_error())?;
+    Ok(found.filter(|t| t.state == TOTP_ACTIVE))
+}
+
+pub(crate) fn check_totp(state: &AppState, totp: &TotpSecret, code: &str) -> bool {
+    decrypt_secret(&state.cfg.server.auth.encryption_key, &totp.secret).is_some_and(|secret| validate_totp(&secret, code))
+}
+
+// Answers a password login of an account with active TOTP with a partial session.
+pub(crate) async fn require_second_factor(state: &AppState, api: bool, user_type: &str, id: i64) -> Option<Response> {
+    match active_totp(state, user_type, id).await {
+        Ok(None) => return None,
+        Err(res) => return Some(res),
+        Ok(Some(_)) => {}
+    }
+    let Ok(raw) = new_session_id() else {
+        return Some(server_error());
+    };
+    let ttl = crate::middlewares::auth::or_default(state.cfg.server.auth.partial_session_ttl, DEFAULT_PARTIAL_SESSION_TTL);
+    let expires = chrono::Utc::now().timestamp() + ttl;
+    if state.db.create_partial_session(&hash_token(&raw), user_type, id, expires).await.is_err() {
+        return Some(server_error());
+    }
+    let mut res = ok(json!({ "requires_2fa": true, "partial_token": raw }));
+    if !api {
+        set_cookie(&mut res, &session_cookie(PARTIAL_COOKIE, &raw, "/server/auth", ttl));
+    }
+    Some(res)
+}
+
+// The mid-login record named by the body field or the cookie: (token hash, account type, id).
+async fn partial(state: &AppState, headers: &HeaderMap, body: &MfaRequest) -> Result<(String, String, i64), Response> {
+    let raw = if body.partial_token.is_empty() {
+        cookie_value(headers, PARTIAL_COOKIE).ok_or_else(not_signed_in)?
+    } else {
+        body.partial_token.clone()
+    };
+    let hash = hash_token(&raw);
+    let now = chrono::Utc::now().timestamp();
+    match state.db.get_partial_session(&hash, now).await {
+        Ok(Some((user_type, id))) => Ok((hash, user_type, id)),
+        Ok(None) => Err(not_signed_in()),
+        Err(_) => Err(server_error()),
+    }
+}
+
+// Consumes the partial session and signs in the account type it resolved.
+async fn complete_login(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    api: bool,
+    (hash, user_type, id): (String, String, i64),
+    remaining: Option<i64>,
+) -> Response {
+    match state.db.consume_partial_session(&hash, chrono::Utc::now().timestamp()).await {
+        Ok(true) => {}
+        Ok(false) => return not_signed_in(),
+        Err(_) => return server_error(),
+    }
+    let mut res = if user_type == USER_TYPE_ADMIN {
+        match state.db.get_admin(id).await {
+            Ok(Some(admin)) => finish_admin_login(state, headers, peer, api, admin, remaining).await,
+            _ => return server_error(),
+        }
+    } else {
+        match state.db.get_user(id).await {
+            Ok(Some(user)) if !user.suspended => {
+                finish_user_login(state, headers, peer, api, user, "/users".to_string(), remaining).await
+            }
+            Ok(Some(_)) => return wrong_password(),
+            _ => return server_error(),
+        }
+    };
+    if !api {
+        set_cookie(&mut res, &cleared_cookie(PARTIAL_COOKIE, "/server/auth"));
+    }
+    res
+}
+
+fn reject_second_factor(headers: &HeaderMap, peer: SocketAddr) -> Response {
+    crate::middlewares::auth::record_auth_failure(&request_ip(headers, peer), "");
+    invalid_code()
+}
+
+// POST /server/auth/2fa and its API mirror.
+pub async fn two_factor(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    Json(body): Json<MfaRequest>,
+) -> Response {
+    let record = match partial(&state, &headers, &body).await {
+        Ok(record) => record,
+        Err(res) => return res,
+    };
+    let totp = match active_totp(&state, &record.1, record.2).await {
+        Ok(totp) => totp,
+        Err(res) => return res,
+    };
+    if !totp.is_some_and(|t| check_totp(&state, &t, &body.code)) {
+        return reject_second_factor(&headers, peer);
+    }
+    complete_login(&state, &headers, peer, is_api_request(uri.path()), record, None).await
+}
+
+// POST /server/auth/recovery/use and its API mirror.
+pub async fn recovery_use(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    Json(body): Json<MfaRequest>,
+) -> Response {
+    let record = match partial(&state, &headers, &body).await {
+        Ok(record) => record,
+        Err(res) => return res,
+    };
+    let now = chrono::Utc::now().timestamp();
+    let remaining = match state.db.use_recovery_key(&record.1, record.2, &hash_recovery_key(&body.recovery_key), now).await {
+        Ok(Some(remaining)) => remaining,
+        Ok(None) => return reject_second_factor(&headers, peer),
+        Err(_) => return server_error(),
+    };
+    complete_login(&state, &headers, peer, is_api_request(uri.path()), record, Some(remaining)).await
+}
+
+async fn admin_account(state: &AppState, admin_id: i64, username: &str) -> Result<MfaAccount, Response> {
+    match state.db.get_admin(admin_id).await {
+        Ok(Some(a)) if a.username.eq_ignore_ascii_case(username) => Ok(MfaAccount {
+            user_type: USER_TYPE_ADMIN,
+            id: a.id,
+            name: a.username,
+            password_hash: a.password_hash,
+        }),
+        Ok(Some(_)) => Err(err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")),
+        Ok(None) => Err(not_signed_in()),
+        Err(_) => Err(server_error()),
+    }
+}
+
+async fn user_account(state: &AppState, user_id: i64) -> Result<MfaAccount, Response> {
+    match state.db.get_user(user_id).await {
+        Ok(Some(u)) => Ok(MfaAccount {
+            user_type: USER_TYPE_USER,
+            id: u.id,
+            name: u.username,
+            password_hash: u.password_hash,
+        }),
+        Ok(None) => Err(not_signed_in()),
+        Err(_) => Err(server_error()),
+    }
+}
+
+async fn mfa_status(state: &AppState, a: MfaAccount) -> Response {
+    let totp = match active_totp(state, a.user_type, a.id).await {
+        Ok(totp) => totp,
+        Err(res) => return res,
+    };
+    match state.db.count_recovery_keys(a.user_type, a.id).await {
+        Ok(remaining) => ok(json!({ "totp_enabled": totp.is_some(), "recovery_keys_remaining": remaining })),
+        Err(_) => server_error(),
+    }
+}
+
+async fn totp_setup(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
+    if !check_password(&a.password_hash, &body.current_password) {
+        return wrong_password();
+    }
+    match active_totp(state, a.user_type, a.id).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return err(StatusCode::CONFLICT, "CONFLICT", "Two-factor authentication is already enabled"),
+        Err(res) => return res,
+    }
+    let Ok((secret, otpauth_uri)) = new_totp_secret(&state.cfg.server.name, &a.name) else {
+        return server_error();
+    };
+    let Ok(sealed) = encrypt_secret(&state.cfg.server.auth.encryption_key, &secret) else {
+        return server_error();
+    };
+    let expires = chrono::Utc::now().timestamp() + PENDING_MFA_TTL;
+    if state.db.set_pending_totp(a.user_type, a.id, &sealed, expires).await.is_err() {
+        return server_error();
+    }
+    ok(json!({ "secret": secret, "otpauth_uri": otpauth_uri }))
+}
+
+// Stores a pending set bound to one TOTP credential and answers the keys once.
+async fn issue_recovery_keys(state: &AppState, a: &MfaAccount, totp_id: i64) -> Response {
+    let (Ok((keys, hashes)), Ok(set_id), Ok(ack_id)) = (new_recovery_keys(), new_session_id(), new_session_id()) else {
+        return server_error();
+    };
+    let now = chrono::Utc::now().timestamp();
+    if state.db.set_pending_recovery_keys(a.user_type, a.id, &set_id, &hashes, now).await.is_err() {
+        return server_error();
+    }
+    let ack = RecoveryAck {
+        id_hash: hash_token(&ack_id),
+        user_type: a.user_type.to_string(),
+        user_id: a.id,
+        credential_kind: CREDENTIAL_TOTP.to_string(),
+        credential_id: totp_id.to_string(),
+        set_digest: set_digest(&hashes),
+        set_id,
+        expires_at: now + PENDING_MFA_TTL,
+    };
+    if state.db.create_recovery_ack(&ack).await.is_err() {
+        return server_error();
+    }
+    ok(json!({ "recovery_keys": keys, "acknowledgement_id": ack_id }))
+}
+
+async fn totp_verify(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
+    let found = match state.db.get_totp(a.user_type, a.id).await {
+        Ok(found) => found,
+        Err(_) => return server_error(),
+    };
+    let now = chrono::Utc::now().timestamp();
+    let Some(totp) = found.filter(|t| {
+        t.state != TOTP_ACTIVE && t.pending_expires_at.is_some_and(|at| at >= now) && check_totp(state, t, &body.code)
+    }) else {
+        return invalid_code();
+    };
+    if state.db.set_totp_pending_ack(totp.id, now + PENDING_MFA_TTL).await.is_err() {
+        return server_error();
+    }
+    issue_recovery_keys(state, &a, totp.id).await
+}
+
+async fn recovery_ack(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
+    let mut activated = false;
+    if body.acknowledged && !body.acknowledgement_id.is_empty() {
+        let hash = hash_token(&body.acknowledgement_id);
+        let now = chrono::Utc::now().timestamp();
+        activated = match state.db.activate_recovery_ack(a.user_type, a.id, &hash, now).await {
+            Ok(done) => done,
+            Err(_) => return server_error(),
+        };
+    }
+    if !activated {
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That acknowledgement is not valid");
+    }
+    ok_empty()
+}
+
+// Takes the password and exactly one of a TOTP code or a recovery key.
+async fn totp_disable(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
+    if body.totp_code.is_empty() == body.recovery_key.is_empty() {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Send exactly one of totp_code or recovery_key");
+    }
+    if !check_password(&a.password_hash, &body.current_password) {
+        return wrong_password();
+    }
+    let totp = match active_totp(state, a.user_type, a.id).await {
+        Ok(Some(totp)) => totp,
+        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
+        Err(res) => return res,
+    };
+    let valid = if body.totp_code.is_empty() {
+        let now = chrono::Utc::now().timestamp();
+        match state.db.use_recovery_key(a.user_type, a.id, &hash_recovery_key(&body.recovery_key), now).await {
+            Ok(found) => found.is_some(),
+            Err(_) => return server_error(),
+        }
+    } else {
+        check_totp(state, &totp, &body.totp_code)
+    };
+    if !valid {
+        return invalid_code();
+    }
+    if state.db.delete_totp(a.user_type, a.id).await.is_err() {
+        return server_error();
+    }
+    ok_empty()
+}
+
+// Issues a new pending set; the old one works until the acknowledgement.
+async fn recovery_regenerate(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
+    if !check_password(&a.password_hash, &body.current_password) {
+        return wrong_password();
+    }
+    match active_totp(state, a.user_type, a.id).await {
+        Ok(Some(totp)) if check_totp(state, &totp, &body.totp_code) => issue_recovery_keys(state, &a, totp.id).await,
+        Ok(Some(_)) => invalid_code(),
+        Ok(None) => err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
+        Err(res) => res,
+    }
+}
+
+macro_rules! security_route {
+    ($admin:ident, $user:ident, $action:ident) => {
+        pub async fn $admin(
+            State(state): State<Arc<AppState>>,
+            Extension(AdminId(admin_id)): Extension<AdminId>,
+            Path(admin_username): Path<String>,
+            Json(body): Json<MfaRequest>,
+        ) -> Response {
+            match admin_account(&state, admin_id, &admin_username).await {
+                Ok(account) => $action(&state, account, body).await,
+                Err(res) => res,
+            }
+        }
+
+        pub async fn $user(
+            State(state): State<Arc<AppState>>,
+            Extension(UserId(user_id)): Extension<UserId>,
+            Json(body): Json<MfaRequest>,
+        ) -> Response {
+            match user_account(&state, user_id).await {
+                Ok(account) => $action(&state, account, body).await,
+                Err(res) => res,
+            }
+        }
+    };
+}
+
+security_route!(admin_totp_setup, user_totp_setup, totp_setup);
+security_route!(admin_totp_verify, user_totp_verify, totp_verify);
+security_route!(admin_recovery_ack, user_recovery_ack, recovery_ack);
+security_route!(admin_totp_disable, user_totp_disable, totp_disable);
+security_route!(admin_recovery_regenerate, user_recovery_regenerate, recovery_regenerate);
+
+// GET {base}/security
+pub async fn admin_security(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
     Path(admin_username): Path<String>,
-    Json(body): Json<TotpCodeRequest>,
 ) -> Response {
-    let admin = match admin_self(&state, admin_id, &admin_username).await {
-        Ok(admin) => admin,
-        Err(res) => return res,
-    };
-    let Some(secret) = admin.totp_secret.as_deref() else {
-        return err(StatusCode::BAD_REQUEST, "TOTP_NOT_PENDING", "Start setup first");
-    };
-    if !validate_totp(secret, &body.code) {
-        return err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code");
+    match admin_account(&state, admin_id, &admin_username).await {
+        Ok(account) => mfa_status(&state, account).await,
+        Err(res) => res,
     }
-    let Ok((keys, hashes_json)) = new_recovery_keys() else {
-        return server_error();
-    };
-    if state.db.enable_admin_totp(admin.id, &hashes_json).await.is_err() {
-        return server_error();
+}
+
+// GET /users/security/2fa
+pub async fn user_security(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+) -> Response {
+    match user_account(&state, user_id).await {
+        Ok(account) => mfa_status(&state, account).await,
+        Err(res) => res,
     }
-    ok(json!({"recovery_keys": keys}))
 }
 ```
 
@@ -4244,11 +4689,27 @@ pub trait HandlerDb: Send + Sync {
     async fn delete_admin_session(&self, id: &str) -> sqlx::Result<()>;
     async fn update_admin_last_login(&self, id: i64, at: i64, ip: &str) -> sqlx::Result<()>;
     async fn update_admin_password(&self, id: i64, hash: &str, updated_at: i64) -> sqlx::Result<()>;
-    async fn set_admin_totp_secret(&self, id: i64, secret: &str) -> sqlx::Result<()>;
-    // enable_admin_totp sets totp_enabled = 1 and stores the recovery-key hash array (JSON).
-    async fn enable_admin_totp(&self, id: i64, recovery_codes_json: &str) -> sqlx::Result<()>;
-    // set_admin_recovery_codes replaces the stored hash array (after one is used).
-    async fn set_admin_recovery_codes(&self, id: i64, recovery_codes_json: &str) -> sqlx::Result<()>;
+    // Two-factor (totp_secrets, recovery_keys, recovery_acknowledgements, partial_sessions)
+    async fn get_totp(&self, user_type: &str, user_id: i64) -> sqlx::Result<Option<crate::models::mfa::TotpSecret>>;
+    // Replaces the account's row with a pending_setup one.
+    async fn set_pending_totp(&self, user_type: &str, user_id: i64, enc_secret: &str, expires_at: i64) -> sqlx::Result<()>;
+    async fn set_totp_pending_ack(&self, id: i64, expires_at: i64) -> sqlx::Result<()>;
+    // Removes the account's TOTP row and recovery keys.
+    async fn delete_totp(&self, user_type: &str, user_id: i64) -> sqlx::Result<()>;
+    // Drops any earlier pending set and inserts this one as pending_ack.
+    async fn set_pending_recovery_keys(&self, user_type: &str, user_id: i64, set_id: &str, hashes: &[String], at: i64) -> sqlx::Result<()>;
+    async fn create_recovery_ack(&self, ack: &crate::models::mfa::RecoveryAck) -> sqlx::Result<()>;
+    // In ONE transaction: consume the unexpired, unused row of this account, check set_digest over
+    // the stored pending set, activate the credential and the set, delete the previous set.
+    async fn activate_recovery_ack(&self, user_type: &str, user_id: i64, id_hash: &str, now: i64) -> sqlx::Result<bool>;
+    // Marks one unused key of the ACTIVE set used (atomically); Some(unused count) on a match.
+    async fn use_recovery_key(&self, user_type: &str, user_id: i64, key_hash: &str, now: i64) -> sqlx::Result<Option<i64>>;
+    async fn count_recovery_keys(&self, user_type: &str, user_id: i64) -> sqlx::Result<i64>;
+    async fn create_partial_session(&self, token_hash: &str, user_type: &str, user_id: i64, expires_at: i64) -> sqlx::Result<()>;
+    // None for an unknown, expired or consumed token.
+    async fn get_partial_session(&self, token_hash: &str, now: i64) -> sqlx::Result<Option<(String, i64)>>;
+    // The single-use UPDATE; false when no row was affected.
+    async fn consume_partial_session(&self, token_hash: &str, now: i64) -> sqlx::Result<bool>;
 
     // Feature 3 — user accounts
     async fn get_user(&self, id: i64) -> sqlx::Result<Option<crate::models::user::User>>;
@@ -4347,8 +4808,13 @@ pub struct LoginTemplate {
     pub error: Option<String>,
     pub login: String,
     pub redirect: String,
-    pub totp_required: bool,
     pub registration_open: bool,
+}
+
+#[derive(Template)]
+#[template(path = "auth/two_factor.html")]
+pub struct TwoFactorTemplate {
+    pub csrf_token: String,
 }
 ```
 
@@ -4407,6 +4873,36 @@ The themed 403 page `csrf_double` renders for browsers. `Accept: application/jso
 {% endblock %}
 ```
 
+### Second factor — `{TEMPLATE_DIR}/auth/two_factor.html` (`GET /server/auth/2fa`)
+
+```html
+{% extends "layouts/public.html" %}
+{% block content %}
+<div class="auth-container">
+  <div class="auth-card">
+    <h1 class="auth-title">Two-factor authentication</h1>
+    <form method="POST" action="/server/auth/2fa">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="code">Authenticator code</label>
+        <input id="code" type="text" name="code" inputmode="numeric" pattern="[0-9]{6}"
+               autocomplete="one-time-code" required autofocus>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">Verify</button>
+    </form>
+    <form method="POST" action="/server/auth/recovery/use">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="recovery_key">Recovery key</label>
+        <input id="recovery_key" type="text" name="recovery_key" autocomplete="off" required>
+      </div>
+      <button type="submit" class="btn btn-full">Use a recovery key</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+```
+
 ### Login (admins and users) — `{TEMPLATE_DIR}/auth/login.html`
 
 The ONE login page for Server Admins and regular users: `GET /server/auth/login`. There is no admin-specific login template. After success the response's `redirect` sends admins to `/server/{admin_path}` and users to `/users`.
@@ -4434,13 +4930,6 @@ The ONE login page for Server Admins and regular users: `GET /server/auth/login`
         <input id="password" type="password" name="password"
                autocomplete="current-password" required>
       </div>
-      {% if totp_required %}
-      <div class="field">
-        <label for="totp_code">Authenticator code</label>
-        <input id="totp_code" type="text" name="totp_code" inputmode="numeric"
-               pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="000000">
-      </div>
-      {% endif %}
       <button type="submit" class="btn btn-primary btn-full">Sign in</button>
     </form>
     {% if registration_open %}<p class="auth-footer">No account? <a href="/server/auth/register">Create one</a></p>{% endif %}
@@ -4777,6 +5266,10 @@ pub struct AuthConfig {
     pub admin: AdminAuthConfig,
     pub users: UsersAuthConfig,
     pub tokens: TokensAuthConfig,
+    // default: 300 (5m); seconds, 60-900: user.auth.partial_session_ttl
+    pub partial_session_ttl: i64,
+    // security.encryption_key, 32 bytes; encrypts TOTP secrets
+    pub encryption_key: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -4917,7 +5410,7 @@ use tower::ServiceExt;
 
 use {project_name}::config::Config;
 use {project_name}::db::Db;
-use {project_name}::handlers::{admin_auth, token, user_auth};
+use {project_name}::handlers::{admin_auth, mfa, token, user_auth};
 use {project_name}::middlewares::auth::{require_admin, require_scope, require_token, require_user};
 use {project_name}::middlewares::rate_limit::rate_limit_for;
 use {project_name}::state::AppState;
@@ -4965,7 +5458,7 @@ pub fn test_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/server/administration/{admin_username}/profile/security",
-            get(admin_auth::security_status)
+            get(mfa::admin_security)
                 .layer(middleware::from_fn_with_state(state.clone(), require_admin)),
         )
         .route("/api/v1/server/auth/register", post(user_auth::register))
