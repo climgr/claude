@@ -1128,10 +1128,16 @@ func sessionLive(expiresAt, lastSeen, idle int64) bool {
     return now <= expiresAt && now-lastSeen <= idle
 }
 
-// RequireAdmin validates the admin_session cookie. Returns 401 if absent/expired.
+// RequireAdmin validates the admin_session cookie, or on the /api/ mirrors an `adm_` Bearer
+// token (read scope for GET and HEAD, write scope otherwise). Returns 401 if absent/expired.
 func RequireAdmin(db AuthDB) func(http.Handler) http.Handler {
     return func(next http.Handler) http.Handler {
+        adminToken := RequireToken(db, "{project_name}")(requireAdminOwner(next))
         return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+            if strings.HasPrefix(r.URL.Path, "/api/") && bearerToken(r) != "" {
+                adminToken.ServeHTTP(w, r)
+                return
+            }
             id := sessionCookie(r, "admin_session")
             if id == "" {
                 writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Authentication required"}`)
@@ -1150,6 +1156,24 @@ func RequireAdmin(db AuthDB) func(http.Handler) http.Handler {
             next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), CtxAdminID, adminID)))
         })
     }
+}
+
+// requireAdminOwner admits a token request only for an admin's token with the scope the method needs.
+func requireAdminOwner(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        need := "write"
+        if r.Method == http.MethodGet || r.Method == http.MethodHead {
+            need = "read"
+        }
+        owner, _ := r.Context().Value(CtxTokenOwner).(string)
+        have, _ := r.Context().Value(CtxTokenScopes).(string)
+        if owner != "admin" || !scopeAllows(have, need) {
+            bearerChallenge(w, "", "insufficient_scope")
+            writeJSON(w, 403, `{"ok":false,"error":"FORBIDDEN","message":"Insufficient scope"}`)
+            return
+        }
+        next.ServeHTTP(w, r)
+    })
 }
 
 // RequireUser validates the user_session cookie. Returns 401 if absent/expired.
@@ -1420,6 +1444,13 @@ func CSRFDouble(next http.Handler) http.Handler {
 
         switch r.Method {
         case http.MethodGet, http.MethodHead, http.MethodOptions:
+            next.ServeHTTP(w, r)
+            return
+        }
+
+        // A Bearer request with no session cookie cannot be forged cross-site.
+        if strings.HasPrefix(r.URL.Path, "/api/") && bearerToken(r) != "" &&
+            sessionCookie(r, "admin_session") == "" && sessionCookie(r, "user_session") == "" {
             next.ServeHTTP(w, r)
             return
         }
@@ -1971,6 +2002,9 @@ type Store interface {
     GetTokenByID(ctx context.Context, id int64) (*model.Token, error)
     // DeleteToken revokes a token by deleting its row.
     DeleteToken(ctx context.Context, id int64) error
+    // ReplaceTokenValue swaps a token's hash, prefix and last4 in place; scope and expiry stay.
+    ReplaceTokenValue(ctx context.Context, id int64, hash, prefix, last4 string) error
+    RenameToken(ctx context.Context, id int64, name string) error
 
     // Feature 3 — users
     GetUserByID(ctx context.Context, id int64) (*model.User, error)
@@ -2048,11 +2082,17 @@ The API login (`/api/...`) sets no cookie: it returns `data.token`, a Bearer tok
 `model.Token` and `Store.CreateToken` (Feature 2 sections) are therefore part of Feature 1
 too.
 
+Profile token routes, all under `middleware.RequireAdmin`: `GET|POST {base}/profile/token`
+and `POST {base}/profile/token/existing`; the two POSTs reauthenticate and take
+`middleware.RateLimit` with `auth.password_change`.
+
 ```go
 package handler
 
 import (
+    "context"
     "crypto/rand"
+    "crypto/subtle"
     "encoding/hex"
     "encoding/json"
     "errors"
@@ -2362,6 +2402,168 @@ func (h *Handler) AdminPasswordChange(w http.ResponseWriter, r *http.Request) {
         return
     }
     writeOK(w, http.StatusOK, nil)
+}
+
+// profileTokenName is the one token an admin manages from the profile page.
+const profileTokenName = "profile"
+
+type profileTokenRequest struct {
+    CurrentPassword string `json:"current_password"`
+    TOTPCode        string `json:"totp_code"`
+    // Only read by the "use an existing token" route.
+    ExistingToken string `json:"existing_token"`
+}
+
+func (h *Handler) profileToken(ctx context.Context, adminID int64) (*model.Token, error) {
+    tokens, err := h.DB.ListTokens(ctx, "admin", adminID)
+    if err != nil {
+        return nil, err
+    }
+    for i := range tokens {
+        if tokens[i].Name == profileTokenName {
+            return &tokens[i], nil
+        }
+    }
+    return nil, nil
+}
+
+func maskedToken(t *model.Token) map[string]any {
+    return map[string]any{
+        "id":           t.ID,
+        "name":         t.Name,
+        "token_prefix": t.TokenPrefix,
+        "token_last4":  t.TokenLast4,
+        "scope":        t.Scope,
+        "expires_at":   t.ExpiresAt,
+    }
+}
+
+// reauthAdmin re-checks the password and, when two-factor is on, a TOTP code.
+func (h *Handler) reauthAdmin(w http.ResponseWriter, admin *model.Admin, req profileTokenRequest) bool {
+    if !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
+        writeInvalidCredentials(w)
+        return false
+    }
+    if admin.TOTPEnabled && !model.ValidateTOTP(admin.TOTPSecret, req.TOTPCode) {
+        writeErr(w, http.StatusUnauthorized, "2FA_INVALID", "Invalid authenticator code")
+        return false
+    }
+    return true
+}
+
+// AdminProfileToken handles GET .../profile/token: masked metadata, 404 when none exists.
+func (h *Handler) AdminProfileToken(w http.ResponseWriter, r *http.Request) {
+    admin, ok := h.adminSelf(w, r)
+    if !ok {
+        return
+    }
+    token, err := h.profileToken(r.Context(), admin.ID)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if token == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
+        return
+    }
+    writeOK(w, http.StatusOK, maskedToken(token))
+}
+
+// AdminProfileTokenRotate handles POST .../profile/token: creates the profile token (201) or
+// regenerates it in place (200). The raw value is returned once.
+func (h *Handler) AdminProfileTokenRotate(w http.ResponseWriter, r *http.Request) {
+    admin, ok := h.adminSelf(w, r)
+    if !ok {
+        return
+    }
+    var req profileTokenRequest
+    if !decodeJSON(w, r, &req) || !h.reauthAdmin(w, admin, req) {
+        return
+    }
+    existing, err := h.profileToken(r.Context(), admin.ID)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    raw, hash, err := model.NewTokenRaw(model.TokenPrefixAdmin)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    status := http.StatusOK
+    if existing != nil {
+        err = h.DB.ReplaceTokenValue(r.Context(), existing.ID, hash, raw[:8], raw[len(raw)-4:])
+    } else {
+        status = http.StatusCreated
+        now := time.Now().Unix()
+        var expiresAt *int64
+        if h.Auth.Tokens.DefaultExpiry > 0 {
+            exp := now + int64(h.Auth.Tokens.DefaultExpiry)
+            expiresAt = &exp
+        }
+        _, err = h.DB.CreateToken(r.Context(), &model.Token{
+            OwnerType:   "admin",
+            OwnerID:     admin.ID,
+            Name:        profileTokenName,
+            TokenHash:   hash,
+            TokenPrefix: raw[:8],
+            TokenLast4:  raw[len(raw)-4:],
+            Scope:       model.TokenScopeGlobal,
+            ExpiresAt:   expiresAt,
+            CreatedAt:   now,
+        })
+    }
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, status, map[string]any{"name": profileTokenName, "token": raw})
+}
+
+// AdminProfileTokenAdopt handles POST .../profile/token/existing: one of the admin's own
+// active `adm_` tokens becomes the profile token, value, scope and expiry unchanged.
+func (h *Handler) AdminProfileTokenAdopt(w http.ResponseWriter, r *http.Request) {
+    admin, ok := h.adminSelf(w, r)
+    if !ok {
+        return
+    }
+    var req profileTokenRequest
+    if !decodeJSON(w, r, &req) || !h.reauthAdmin(w, admin, req) {
+        return
+    }
+    tokens, err := h.DB.ListTokens(r.Context(), "admin", admin.ID)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    hash := model.HashToken(strings.TrimSpace(req.ExistingToken))
+    var chosen, previous *model.Token
+    for i := range tokens {
+        t := &tokens[i]
+        if subtle.ConstantTimeCompare([]byte(t.TokenHash), []byte(hash)) == 1 && !t.Expired() && t.Scope != "agent" {
+            chosen = t
+        }
+        if t.Name == profileTokenName {
+            previous = t
+        }
+    }
+    if chosen == nil {
+        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That token cannot be used")
+        return
+    }
+    if previous != nil && previous.ID != chosen.ID {
+        if err := h.DB.DeleteToken(r.Context(), previous.ID); err != nil {
+            writeInternal(w)
+            return
+        }
+    }
+    if chosen.Name != profileTokenName {
+        if err := h.DB.RenameToken(r.Context(), chosen.ID, profileTokenName); err != nil {
+            writeInternal(w)
+            return
+        }
+    }
+    writeOK(w, http.StatusOK, maskedToken(chosen))
 }
 
 // AdminSecurity handles GET .../profile/security: the admin's MFA status.
@@ -4282,7 +4484,7 @@ Allowlist → Blocklist → RateLimit → GeoIP → CSRF → Auth → Handler
 
 Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{code},password/forgot,password/reset,invite/user/{code}}` and their `/api/{api_version}/server/auth/*` mirrors. `Login` and `Logout` are mounted ONCE each and serve admins and users. Mount `RequireToken(db, "{project_name}")` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `RequireAdmin` finds no session.
 
-Admin routes use the admin session middleware. User routes use the user session or token middleware. Public auth routes (login, register, reset) have no auth middleware but have rate limiting. `middleware.CSRFDouble` wraps every route in Step 9's frontend group and every non-token-authenticated route in Step 8's API group (i.e. everything reachable from a browser form) — it must sit outside `RequireAdmin`/`RequireUser` so the token check still runs, but does not need to wrap `RequireToken`-protected API routes, since Bearer-token clients are not vulnerable to cross-site form submission.
+Admin routes use the admin session middleware. User routes use the user session or token middleware. Public auth routes (login, register, reset) have no auth middleware but have rate limiting. `middleware.CSRFDouble` wraps every route in Step 9's frontend group and every non-token-authenticated route in Step 8's API group (i.e. everything reachable from a browser form) — it must sit outside `RequireAdmin`/`RequireUser` so the token check still runs, but does not need to wrap `RequireToken`-protected API routes (it also lets a `/api/` request with a Bearer token and no session cookie through, for the admin API), since Bearer-token clients are not vulnerable to cross-site form submission.
 
 ---
 
@@ -4615,6 +4817,61 @@ import (
     "{MODULE}/src/middleware"
     "{MODULE}/src/model"
 )
+
+// profileTokenStore keeps one admin's tokens in memory.
+type profileTokenStore struct {
+    stubStore
+    tokens []model.Token
+}
+
+func (s *profileTokenStore) ListTokens(context.Context, string, int64) ([]model.Token, error) {
+    return s.tokens, nil
+}
+
+func (s *profileTokenStore) CreateToken(_ context.Context, t *model.Token) (int64, error) {
+    t.ID = 1
+    s.tokens = append(s.tokens, *t)
+    return t.ID, nil
+}
+
+func (s *profileTokenStore) ReplaceTokenValue(_ context.Context, _ int64, hash, prefix, last4 string) error {
+    s.tokens[0].TokenHash, s.tokens[0].TokenPrefix, s.tokens[0].TokenLast4 = hash, prefix, last4
+    return nil
+}
+
+func TestAdminProfileTokenCreateThenRegenerate(t *testing.T) {
+    const password = "correct-horse-battery-staple"
+    admin := &model.Admin{ID: 1, Username: "root", PasswordHash: mustHash(t, password)}
+    store := &profileTokenStore{stubStore: stubStore{
+        adminByID: func(context.Context, int64) (*model.Admin, error) { return admin, nil },
+    }}
+    h := newTestHandler(store)
+    mux := http.NewServeMux()
+    mux.HandleFunc("POST /api/v1/server/administration/{admin_username}/profile/token", h.AdminProfileTokenRotate)
+
+    call := func(body string) *httptest.ResponseRecorder {
+        r := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/root/profile/token", strings.NewReader(body))
+        r = r.WithContext(context.WithValue(r.Context(), middleware.CtxAdminID, int64(1)))
+        w := httptest.NewRecorder()
+        mux.ServeHTTP(w, r)
+        return w
+    }
+
+    if w := call(`{"current_password":"wrong"}`); w.Code != http.StatusUnauthorized {
+        t.Fatalf("wrong password: status = %d (%q)", w.Code, w.Body.String())
+    }
+    body := `{"current_password":"` + password + `"}`
+    if w := call(body); w.Code != http.StatusCreated {
+        t.Fatalf("create: status = %d (%q)", w.Code, w.Body.String())
+    }
+    first := store.tokens[0].TokenHash
+    if w := call(body); w.Code != http.StatusOK {
+        t.Fatalf("regenerate: status = %d (%q)", w.Code, w.Body.String())
+    }
+    if len(store.tokens) != 1 || store.tokens[0].TokenHash == first {
+        t.Fatal("regenerate must replace the value of the one profile token")
+    }
+}
 
 // loginTokenStore records the token an API login creates.
 type loginTokenStore struct {
@@ -5413,6 +5670,36 @@ func (s *stubTokenDB) GetToken(context.Context, string) (string, int64, int64, s
 }
 
 func (s *stubTokenDB) TouchToken(context.Context, int64) error { return nil }
+
+// TestRequireAdminBearer pins that admin API routes accept only an admin token with enough scope.
+func TestRequireAdminBearer(t *testing.T) {
+    tests := []struct {
+        name   string
+        owner  string
+        scope  string
+        method string
+        want   int
+    }{
+        {"admin token reads", "admin", "read", http.MethodGet, http.StatusOK},
+        {"read token cannot write", "admin", "read", http.MethodPost, http.StatusForbidden},
+        {"admin token writes", "admin", "global", http.MethodPost, http.StatusOK},
+        {"user token is not admin", "user", "global", http.MethodGet, http.StatusForbidden},
+    }
+    ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+    for _, tc := range tests {
+        t.Run(tc.name, func(t *testing.T) {
+            ResetAuthFailures()
+            prefix := map[string]string{"admin": "adm", "user": "usr"}[tc.owner]
+            r := httptest.NewRequest(tc.method, "/api/v1/server/administration/x", nil)
+            r.Header.Set("Authorization", "Bearer "+prefix+"_abcdefghijklmnopqrstuvwxyz012345")
+            w := httptest.NewRecorder()
+            RequireAdmin(&stubTokenDB{ownerType: tc.owner, ownerID: 1, scope: tc.scope})(ok).ServeHTTP(w, r)
+            if w.Code != tc.want {
+                t.Fatalf("status = %d, want %d", w.Code, tc.want)
+            }
+        })
+    }
+}
 
 // TestRequireToken pins Bearer-only presentation and the RFC 6750 challenges.
 func TestRequireToken(t *testing.T) {

@@ -1377,6 +1377,25 @@ pub async fn require_admin(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
+    // The /api/ mirrors also take an adm_ Bearer token: read scope for GET and HEAD, write otherwise.
+    if is_api_request(&req) && bearer_token(&req).is_some() {
+        if let Err(res) = authenticate_token(&state, &mut req).await {
+            return res;
+        }
+        let need = if matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD) {
+            "read"
+        } else {
+            "write"
+        };
+        let allowed = req
+            .extensions()
+            .get::<TokenContext>()
+            .is_some_and(|t| t.owner_type == "admin" && crate::models::token::scope_allows(&t.scope, need));
+        if !allowed {
+            return with_challenge(forbidden("Insufficient scope"), bearer_challenge("", Some("insufficient_scope")));
+        }
+        return next.run(req).await;
+    }
     let Some(id) = session_cookie(&req, "admin_session") else {
         return unauthorized("Authentication required");
     };
@@ -1513,6 +1532,22 @@ pub async fn require_token(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
+    if let Err(res) = authenticate_token(&state, &mut req).await {
+        return res;
+    }
+    next.run(req).await
+}
+
+// The full request path: nested routers strip their prefix from the request URI.
+fn is_api_request(req: &Request<Body>) -> bool {
+    req.extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| req.uri().path(), |uri| uri.0.path())
+        .starts_with("/api/")
+}
+
+// authenticate_token validates the Bearer token and puts its owner and scope on the request.
+async fn authenticate_token(state: &crate::state::AppState, req: &mut Request<Body>) -> Result<(), Response> {
     let realm = state.cfg.server.name.clone();
     // Without connection info the peer is unspecified, which shares one budget.
     let peer = req
@@ -1521,13 +1556,13 @@ pub async fn require_token(
         .map_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)), |c| c.0);
     let ip = crate::middlewares::rate_limit::client_ip(req.headers(), peer);
     if auth_locked(&ip) {
-        return too_many_failures();
+        return Err(too_many_failures());
     }
-    let Some(raw) = bearer_token(&req) else {
-        return with_challenge(
+    let Some(raw) = bearer_token(req) else {
+        return Err(with_challenge(
             unauthorized("Authentication required"),
             bearer_challenge(&realm, None),
-        );
+        ));
     };
     // `{prefix}_{32 chars}` with one prefix per holder: a malformed token is rejected before
     // any database lookup.
@@ -1536,7 +1571,7 @@ pub async fn require_token(
         Some(("usr", body)) if body.len() == 32 => "user",
         Some(("org", body)) if body.len() == 32 => "org",
         _ => {
-            return reject_token(&ip, &raw, &realm);
+            return Err(reject_token(&ip, &raw, &realm));
         }
     };
     let hash = hash_token(&raw);
@@ -1545,7 +1580,7 @@ pub async fn require_token(
         // An agent token (adm_/usr_/org_ with scope `agent`) is valid only on the agents/*
         // routes, which this builder does not create; it is rejected everywhere here.
         Ok(Some(token)) if token.owner_type == want_owner && !token.expired(now) && token.scope == "agent" => {
-            with_challenge(forbidden("Insufficient scope"), bearer_challenge("", Some("insufficient_scope")))
+            Err(with_challenge(forbidden("Insufficient scope"), bearer_challenge("", Some("insufficient_scope"))))
         }
         Ok(Some(token)) if token.owner_type == want_owner && !token.expired(now) => {
             let token_id = token.id;
@@ -1569,9 +1604,9 @@ pub async fn require_token(
                     req.extensions_mut().insert(UserId(token.owner_id));
                 }
             }
-            next.run(req).await
+            Ok(())
         }
-        _ => reject_token(&ip, &raw, &realm),
+        _ => Err(reject_token(&ip, &raw, &realm)),
     }
 }
 
@@ -1640,6 +1675,15 @@ pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
             }
         }
         return res;
+    }
+
+    // A Bearer request with no session cookie cannot be forged cross-site.
+    if is_api_request(&req)
+        && bearer_token(&req).is_some()
+        && session_cookie(&req, "admin_session").is_none()
+        && session_cookie(&req, "user_session").is_none()
+    {
+        return next.run(req).await;
     }
 
     let header_token = req
@@ -2044,6 +2088,8 @@ pub fn user_agent(headers: &HeaderMap) -> String {
 
 Routes: `GET|POST /server/auth/login` (rate limit key `server.auth.login`, 5/900s) and `GET|POST /server/auth/logout` are SHARED by admins and users (the `login` and `logout` handlers below serve both); API mirrors are `POST /api/{api_version}/server/auth/login` and `POST /api/{api_version}/server/auth/logout`. There is NO separate admin login route and no `admin_login.html`: `GET /server/{admin_path}` redirects an unauthenticated request to `/server/auth/login`. The admin self-service routes are exactly the SERVER.md "Admin - Profile" routes, `{base}` = `/server/{admin_path}/{admin_username}/profile` for the browser (HTML forms) and `/api/{api_version}/server/{admin_path}/{admin_username}/profile` for the JSON mirror: `POST {base}/password` (`auth.password_change`, 3/3600s) · `GET {base}/security` (MFA status: TOTP enabled, recovery keys remaining) · `POST {base}/security/totp/setup` (requires the current password; returns the secret and otpauth QR payload) · `POST {base}/security/totp/enable` (verifies the 6-digit code, enables TOTP, returns the 10 recovery keys ONCE; `auth.totp_verify`, 10/300s). There is no admin session-info route, no `/auth/*` admin route and no admin TOTP-disable route: the template defines none. `{admin_username}` MUST equal the signed-in admin's username (`admin_self`), otherwise 404. Passkeys (`.../security/passkey/*`) are not built by this builder.
 
+Profile token routes, all under `require_admin`: `GET|POST {base}/profile/token` (`profile_token`, `rotate_profile_token`) and `POST {base}/profile/token/existing` (`adopt_profile_token`); the two POSTs reauthenticate and take `auth.password_change`.
+
 Rate limits applied at the router: `server.auth.login` (5/900s) on `login`, `auth.password_change` (3/3600s) on `change_password`, `auth.totp_verify` (10/300s) on `enable_totp`.
 
 ```rust
@@ -2067,7 +2113,7 @@ use crate::handlers::user_auth::start_user_session;
 use crate::middlewares::auth::AdminId;
 use crate::models::admin::{Admin, AdminSession};
 use crate::models::auth::{
-    check_password, consume_recovery_key, dummy_password_hash, hash_password, new_recovery_keys,
+    check_password, consume_recovery_key, constant_time_eq, dummy_password_hash, hash_token, hash_password, new_recovery_keys,
     new_session_id, new_token_raw, new_totp_secret, validate_totp,
 };
 use crate::models::token::{Token, TOKEN_PREFIX_ADMIN, TOKEN_PREFIX_USER, TOKEN_SCOPE_GLOBAL};
@@ -2392,6 +2438,158 @@ pub async fn change_password(
         return server_error();
     }
     ok_empty()
+}
+
+// The one token an admin manages from the profile page.
+const PROFILE_TOKEN_NAME: &str = "profile";
+
+#[derive(Debug, Deserialize)]
+pub struct ProfileTokenRequest {
+    #[serde(default)]
+    pub current_password: String,
+    #[serde(default)]
+    pub totp_code: String,
+    // Only read by the "use an existing token" route.
+    #[serde(default)]
+    pub existing_token: String,
+}
+
+fn masked_token(token: &Token) -> serde_json::Value {
+    json!({
+        "id": token.id,
+        "name": token.name,
+        "token_prefix": token.token_prefix,
+        "token_last4": token.token_last4,
+        "scope": token.scope,
+        "expires_at": token.expires_at,
+    })
+}
+
+async fn admin_tokens(state: &AppState, admin_id: i64) -> Result<Vec<Token>, Response> {
+    state.db.list_tokens("admin", admin_id).await.map_err(|_| server_error())
+}
+
+// Re-checks the password and, when two-factor is on, a TOTP code.
+fn reauth_admin(admin: &Admin, body: &ProfileTokenRequest) -> Result<(), Response> {
+    if !check_password(&admin.password_hash, &body.current_password) {
+        return Err(err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS));
+    }
+    if admin.totp_enabled
+        && !admin.totp_secret.as_deref().is_some_and(|secret| validate_totp(secret, &body.totp_code))
+    {
+        return Err(err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code"));
+    }
+    Ok(())
+}
+
+// GET .../profile/token — masked metadata, 404 when none exists.
+pub async fn profile_token(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(admin_id)): Extension<AdminId>,
+    Path(admin_username): Path<String>,
+) -> Response {
+    let admin = match admin_self(&state, admin_id, &admin_username).await {
+        Ok(admin) => admin,
+        Err(res) => return res,
+    };
+    let tokens = match admin_tokens(&state, admin.id).await {
+        Ok(tokens) => tokens,
+        Err(res) => return res,
+    };
+    match tokens.iter().find(|t| t.name == PROFILE_TOKEN_NAME) {
+        Some(token) => ok(masked_token(token)),
+        None => err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
+    }
+}
+
+// POST .../profile/token — creates the profile token (201) or regenerates it in place (200);
+// the raw value is returned once.
+pub async fn rotate_profile_token(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(admin_id)): Extension<AdminId>,
+    Path(admin_username): Path<String>,
+    Json(body): Json<ProfileTokenRequest>,
+) -> Response {
+    let admin = match admin_self(&state, admin_id, &admin_username).await {
+        Ok(admin) => admin,
+        Err(res) => return res,
+    };
+    if let Err(res) = reauth_admin(&admin, &body) {
+        return res;
+    }
+    let tokens = match admin_tokens(&state, admin.id).await {
+        Ok(tokens) => tokens,
+        Err(res) => return res,
+    };
+    let Ok((raw, hash)) = new_token_raw(TOKEN_PREFIX_ADMIN) else {
+        return server_error();
+    };
+    let (prefix, last4) = (&raw[..8], &raw[raw.len() - 4..]);
+    if let Some(existing) = tokens.iter().find(|t| t.name == PROFILE_TOKEN_NAME) {
+        if state.db.replace_token_value(existing.id, &hash, prefix, last4).await.is_err() {
+            return server_error();
+        }
+        return ok(json!({ "name": PROFILE_TOKEN_NAME, "token": raw }));
+    }
+    let token = Token {
+        id: 0,
+        owner_type: "admin".to_string(),
+        owner_id: admin.id,
+        name: PROFILE_TOKEN_NAME.to_string(),
+        token_hash: hash,
+        token_prefix: prefix.to_string(),
+        token_last4: last4.to_string(),
+        scope: TOKEN_SCOPE_GLOBAL.to_string(),
+        expires_at: None,
+        last_used_at: None,
+        created_at: chrono::Utc::now().timestamp(),
+    };
+    if state.db.create_token(&token).await.is_err() {
+        return server_error();
+    }
+    let mut res = ok(json!({ "name": PROFILE_TOKEN_NAME, "token": raw }));
+    *res.status_mut() = StatusCode::CREATED;
+    res
+}
+
+// POST .../profile/token/existing — one of the admin's own active adm_ tokens becomes the
+// profile token, value, scope and expiry unchanged.
+pub async fn adopt_profile_token(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(admin_id)): Extension<AdminId>,
+    Path(admin_username): Path<String>,
+    Json(body): Json<ProfileTokenRequest>,
+) -> Response {
+    let admin = match admin_self(&state, admin_id, &admin_username).await {
+        Ok(admin) => admin,
+        Err(res) => return res,
+    };
+    if let Err(res) = reauth_admin(&admin, &body) {
+        return res;
+    }
+    let tokens = match admin_tokens(&state, admin.id).await {
+        Ok(tokens) => tokens,
+        Err(res) => return res,
+    };
+    let hash = hash_token(body.existing_token.trim());
+    let now = chrono::Utc::now().timestamp();
+    let Some(chosen) = tokens
+        .iter()
+        .find(|t| constant_time_eq(&t.token_hash, &hash) && !t.expired(now) && t.scope != "agent")
+    else {
+        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That token cannot be used");
+    };
+    if let Some(previous) = tokens.iter().find(|t| t.name == PROFILE_TOKEN_NAME && t.id != chosen.id) {
+        if state.db.delete_token(previous.id).await.is_err() {
+            return server_error();
+        }
+    }
+    if chosen.name != PROFILE_TOKEN_NAME
+        && state.db.rename_token(chosen.id, PROFILE_TOKEN_NAME).await.is_err()
+    {
+        return server_error();
+    }
+    ok(masked_token(chosen))
 }
 
 // GET .../profile/security — the admin's MFA status.
@@ -4098,6 +4296,9 @@ pub trait HandlerDb: Send + Sync {
     // Ignores token.id and returns the newly assigned row id. A UNIQUE(owner_type, owner_id, name)
     // violation must surface as the driver's unique-violation error so create_token can answer 409.
     async fn create_token(&self, token: &crate::models::token::Token) -> sqlx::Result<i64>;
+    // Swaps a token's hash, prefix and last4 in place; scope and expiry stay.
+    async fn replace_token_value(&self, id: i64, hash: &str, prefix: &str, last4: &str) -> sqlx::Result<()>;
+    async fn rename_token(&self, id: i64, name: &str) -> sqlx::Result<()>;
     async fn get_token_by_id(&self, id: i64) -> sqlx::Result<Option<crate::models::token::Token>>;
     // delete_token revokes a token by deleting its row.
     async fn delete_token(&self, id: i64) -> sqlx::Result<()>;
