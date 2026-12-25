@@ -425,7 +425,7 @@ The artifact embeds version, commit id, and build epoch. Version strings follow 
 
 ## Rate Limiting
 
-All auth endpoints (login, password reset, OTP, token refresh) must have rate limiting with exponential backoff and lockout. Anonymous submit forms need CAPTCHA on every submission, with a no-JS fallback.
+All auth endpoints (login, password reset, OTP, token refresh) must have always-on, sliding-window rate limiting with lockout. Anonymous submit forms need CAPTCHA on every submission, with a no-JS fallback.
 
 ## Audit Logging
 

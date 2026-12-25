@@ -26,20 +26,21 @@ Rules:
 
 ### Rate limiting on auth-adjacent endpoints
 
-Apply rate limits to every endpoint that reveals account state or touches credentials. Defaults — all configurable in `IDEA.md` per project:
+Apply rate limits to every endpoint that reveals account state or touches credentials. Limiting is always on (sliding window) and never fails open. The login, password reset and registration budgets are fixed; the other classes are configurable:
 
 | Endpoint | Default Limit | Window | Response |
 |----------|--------------|--------|----------|
 | Login attempts | 5 | 15 min | 429 + lockout |
 | Password reset requests | 3 | 1 hour | 429 + silent (no email hint) |
 | Registration | 5 | 1 hour | 429 |
+| Failed authentication (per IP) | 5 | 15 min | 429 for every request from that IP |
 | File upload | 10 | 1 hour | 429 |
 | API (unauthenticated) | Configurable | 1 min | 429 + Retry-After |
 | API (authenticated) | Configurable | 1 min | 429 + Retry-After |
 
 - Always include a `Retry-After` header (seconds) on 429 responses
 - Silent mode for password reset: never confirm or deny whether an email was sent; always return the same message
-- CAPTCHA: apply only after N consecutive failures, never on first try
+- CAPTCHA: login and other authenticated forms only after failed attempts, never on first try; anonymous public submit forms (contact, security report) on every submission
 
 ---
 
