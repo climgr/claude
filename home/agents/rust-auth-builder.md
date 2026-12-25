@@ -224,6 +224,57 @@ CREATE TABLE IF NOT EXISTS partial_sessions (
     consumed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    -- opaque UUID used by routes; never the WebAuthn credential ID
+    id                 TEXT PRIMARY KEY,
+    credential_id      TEXT NOT NULL UNIQUE,
+    user_type          TEXT NOT NULL,
+    user_id            INTEGER NOT NULL,
+    name               TEXT NOT NULL,
+    public_key         TEXT NOT NULL,
+    sign_count         INTEGER NOT NULL DEFAULT 0,
+    transports         TEXT,
+    aaguid             TEXT,
+    rp_id              TEXT NOT NULL,
+    -- webauthn-rs Passkey as JSON; the columns above are lookup copies and this wins
+    credential_json    TEXT NOT NULL,
+    state              TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending_ack','active','unreadable')),
+    pending_expires_at INTEGER,
+    created_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    last_used          INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_type, user_id);
+
+CREATE TABLE IF NOT EXISTS webauthn_users (
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    rp_id       TEXT NOT NULL,
+    -- 32 random bytes, base64url; created once per account and rp_id, never changed
+    user_handle TEXT NOT NULL UNIQUE,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (user_type, user_id, rp_id)
+);
+
+CREATE TABLE IF NOT EXISTS webauthn_challenges (
+    id           TEXT PRIMARY KEY,
+    purpose      TEXT NOT NULL CHECK (purpose IN ('register','login','reauth')),
+    -- NULL only for a login challenge issued before the account is known
+    user_type    TEXT,
+    user_id      INTEGER,
+    -- SHA-256 of the session ID or token (register and reauth)
+    binding      TEXT,
+    challenge    TEXT NOT NULL,
+    rp_id        TEXT NOT NULL,
+    origin       TEXT NOT NULL,
+    -- webauthn-rs ceremony state as JSON; never sent to the client
+    session_data TEXT NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    used_at      INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_expires ON webauthn_challenges(expires_at);
 ```
 
 ### Tables for Feature 2 (API tokens)
@@ -626,7 +677,9 @@ mod tests {
 
 ### `src/models/mfa.rs` — two-factor records and at-rest encryption
 
-`Cargo.toml` needs `aes-gcm = "0.10"` and `base64 = "0.22"`.
+`Cargo.toml` needs `aes-gcm = "0.10"`, `base64 = "0.22"` and
+`webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation", "conditional-ui"] }`
+(never below 0.6: older releases link OpenSSL and break the static musl build).
 
 ```rust
 use aes_gcm::{
@@ -646,8 +699,51 @@ pub const TOTP_PENDING_SETUP: &str = "pending_setup";
 pub const TOTP_PENDING_ACK: &str = "pending_ack";
 pub const TOTP_ACTIVE: &str = "active";
 
-// credential_kind of a TOTP acknowledgement.
+// credential_kind values of a recovery-key acknowledgement.
 pub const CREDENTIAL_TOTP: &str = "totp";
+pub const CREDENTIAL_PASSKEY: &str = "passkey";
+
+// States of a passkey.
+pub const PASSKEY_PENDING_ACK: &str = "pending_ack";
+pub const PASSKEY_ACTIVE: &str = "active";
+
+// Purposes of a WebAuthn challenge.
+pub const CHALLENGE_REGISTER: &str = "register";
+pub const CHALLENGE_LOGIN: &str = "login";
+pub const CHALLENGE_REAUTH: &str = "reauth";
+
+// Maps `passkeys`; transports and aaguid stay NULL, the library keeps them in credential_json.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Passkey {
+    pub id: String,
+    pub credential_id: String,
+    pub user_type: String,
+    pub user_id: i64,
+    pub name: String,
+    pub public_key: String,
+    pub sign_count: i64,
+    pub rp_id: String,
+    pub credential_json: String,
+    pub state: String,
+    pub pending_expires_at: Option<i64>,
+    pub created_at: i64,
+    pub last_used: Option<i64>,
+}
+
+// Maps `webauthn_challenges`; user_type and user_id are None for a login challenge.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WebauthnChallenge {
+    pub id: String,
+    pub purpose: String,
+    pub user_type: Option<String>,
+    pub user_id: Option<i64>,
+    pub binding: Option<String>,
+    pub challenge: String,
+    pub rp_id: String,
+    pub origin: String,
+    pub session_data: String,
+    pub expires_at: i64,
+}
 
 // Maps `totp_secrets`; secret is the enc:v1: value.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -2698,6 +2794,11 @@ pub struct ProfileTokenRequest {
     pub current_password: String,
     #[serde(default)]
     pub totp_code: String,
+    // passkey assertion of a passkey-only admin, from a reauth challenge
+    #[serde(default)]
+    pub challenge_id: String,
+    #[serde(default)]
+    pub credential: serde_json::Value,
     // Only read by the "use an existing token" route.
     #[serde(default)]
     pub existing_token: String,
@@ -2719,7 +2820,12 @@ async fn admin_tokens(state: &AppState, admin_id: i64) -> Result<Vec<Token>, Res
 }
 
 // Re-checks the password and, when two-factor is on, a TOTP code.
-async fn reauth_admin(state: &AppState, admin: &Admin, body: &ProfileTokenRequest) -> Result<(), Response> {
+async fn reauth_admin(
+    state: &AppState,
+    headers: &HeaderMap,
+    admin: &Admin,
+    body: &ProfileTokenRequest,
+) -> Result<(), Response> {
     if !check_password(&admin.password_hash, &body.current_password) {
         return Err(err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS));
     }
@@ -2727,7 +2833,22 @@ async fn reauth_admin(state: &AppState, admin: &Admin, body: &ProfileTokenReques
         Ok(Some(totp)) if !check_totp(state, &totp, &body.totp_code) => {
             Err(err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid authenticator code"))
         }
-        Ok(_) => Ok(()),
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => {
+            if crate::handlers::passkey::active_passkeys(state, USER_TYPE_ADMIN, admin.id).await?.is_empty() {
+                return Ok(());
+            }
+            let account = crate::handlers::mfa::MfaAccount {
+                user_type: USER_TYPE_ADMIN,
+                id: admin.id,
+                name: admin.username.clone(),
+                password_hash: admin.password_hash.clone(),
+            };
+            crate::handlers::passkey::check_assertion(state, headers, &account, &body.challenge_id, &body.credential)
+                .await
+                .map(|_| ())
+                .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "2FA_INVALID", "Invalid passkey assertion"))
+        }
         Err(res) => Err(res),
     }
 }
@@ -2758,13 +2879,14 @@ pub async fn rotate_profile_token(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
     Path(admin_username): Path<String>,
+    headers: HeaderMap,
     Input(body): Input<ProfileTokenRequest>,
 ) -> Response {
     let admin = match admin_self(&state, admin_id, &admin_username).await {
         Ok(admin) => admin,
         Err(res) => return res,
     };
-    if let Err(res) = reauth_admin(&state, &admin, &body).await {
+    if let Err(res) = reauth_admin(&state, &headers, &admin, &body).await {
         return res;
     }
     let tokens = match admin_tokens(&state, admin.id).await {
@@ -2808,13 +2930,14 @@ pub async fn adopt_profile_token(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(admin_id)): Extension<AdminId>,
     Path(admin_username): Path<String>,
+    headers: HeaderMap,
     Input(body): Input<ProfileTokenRequest>,
 ) -> Response {
     let admin = match admin_self(&state, admin_id, &admin_username).await {
         Ok(admin) => admin,
         Err(res) => return res,
     };
-    if let Err(res) = reauth_admin(&state, &admin, &body).await {
+    if let Err(res) = reauth_admin(&state, &headers, &admin, &body).await {
         return res;
     }
     let tokens = match admin_tokens(&state, admin.id).await {
@@ -2876,13 +2999,14 @@ use serde_json::json;
 use std::{net::SocketAddr, sync::Arc};
 
 use crate::handlers::admin_auth::{finish_admin_login, finish_user_login, is_api_request};
+use crate::handlers::passkey::{active_passkeys, check_assertion, passkey_views};
 use crate::handlers::response::{cleared_cookie, cookie_value, err, ok, ok_empty, request_ip, server_error, session_cookie, set_cookie};
 use crate::middlewares::auth::{AdminId, UserId};
 use crate::models::auth::{
     check_password, hash_recovery_key, hash_token, new_recovery_keys, new_session_id, new_totp_secret, validate_totp,
 };
 use crate::models::mfa::{
-    decrypt_secret, encrypt_secret, set_digest, RecoveryAck, TotpSecret, CREDENTIAL_TOTP, TOTP_ACTIVE,
+    decrypt_secret, encrypt_secret, set_digest, RecoveryAck, TotpSecret, CREDENTIAL_PASSKEY, CREDENTIAL_TOTP, TOTP_ACTIVE,
     USER_TYPE_ADMIN, USER_TYPE_USER,
 };
 use crate::state::AppState;
@@ -2893,11 +3017,11 @@ const DEFAULT_PARTIAL_SESSION_TTL: i64 = 5 * 60;
 const PARTIAL_COOKIE: &str = "partial_session";
 
 // The signed-in account the security routes act on.
-struct MfaAccount {
-    user_type: &'static str,
-    id: i64,
-    name: String,
-    password_hash: String,
+pub(crate) struct MfaAccount {
+    pub(crate) user_type: &'static str,
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) password_hash: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2910,6 +3034,9 @@ pub struct MfaRequest {
     pub acknowledgement_id: String,
     pub acknowledged: bool,
     pub partial_token: String,
+    // passkey assertion of a passkey-only account, from a reauth challenge
+    pub challenge_id: String,
+    pub credential: serde_json::Value,
 }
 
 fn invalid_code() -> Response {
@@ -2934,12 +3061,21 @@ pub(crate) fn check_totp(state: &AppState, totp: &TotpSecret, code: &str) -> boo
     decrypt_secret(&state.cfg.server.auth.encryption_key, &totp.secret).is_some_and(|secret| validate_totp(&secret, code))
 }
 
-// Answers a password login of an account with active TOTP with a partial session.
+// Answers a password login of an account with a second factor with a partial session.
 pub(crate) async fn require_second_factor(state: &AppState, api: bool, user_type: &str, id: i64) -> Option<Response> {
+    let mut methods = Vec::new();
     match active_totp(state, user_type, id).await {
-        Ok(None) => return None,
+        Ok(Some(_)) => methods.push("totp"),
+        Ok(None) => {}
         Err(res) => return Some(res),
-        Ok(Some(_)) => {}
+    }
+    match active_passkeys(state, user_type, id).await {
+        Ok(keys) if !keys.is_empty() => methods.push("passkey"),
+        Ok(_) => {}
+        Err(res) => return Some(res),
+    }
+    if methods.is_empty() {
+        return None;
     }
     let Ok(raw) = new_session_id() else {
         return Some(server_error());
@@ -2949,7 +3085,7 @@ pub(crate) async fn require_second_factor(state: &AppState, api: bool, user_type
     if state.db.create_partial_session(&hash_token(&raw), user_type, id, expires).await.is_err() {
         return Some(server_error());
     }
-    let mut res = ok(json!({ "requires_2fa": true, "partial_token": raw }));
+    let mut res = ok(json!({ "requires_2fa": true, "partial_token": raw, "methods": methods }));
     if !api {
         set_cookie(&mut res, &session_cookie(PARTIAL_COOKIE, &raw, "/server/auth", ttl));
     }
@@ -3054,7 +3190,7 @@ pub async fn recovery_use(
     complete_login(&state, &headers, peer, is_api_request(uri.path()), record, Some(remaining)).await
 }
 
-async fn admin_account(state: &AppState, admin_id: i64, username: &str) -> Result<MfaAccount, Response> {
+pub(crate) async fn admin_account(state: &AppState, admin_id: i64, username: &str) -> Result<MfaAccount, Response> {
     match state.db.get_admin(admin_id).await {
         Ok(Some(a)) if a.username.eq_ignore_ascii_case(username) => Ok(MfaAccount {
             user_type: USER_TYPE_ADMIN,
@@ -3068,7 +3204,7 @@ async fn admin_account(state: &AppState, admin_id: i64, username: &str) -> Resul
     }
 }
 
-async fn user_account(state: &AppState, user_id: i64) -> Result<MfaAccount, Response> {
+pub(crate) async fn user_account(state: &AppState, user_id: i64) -> Result<MfaAccount, Response> {
     match state.db.get_user(user_id).await {
         Ok(Some(u)) => Ok(MfaAccount {
             user_type: USER_TYPE_USER,
@@ -3086,8 +3222,16 @@ async fn mfa_status(state: &AppState, a: MfaAccount) -> Response {
         Ok(totp) => totp,
         Err(res) => return res,
     };
+    let keys = match active_passkeys(state, a.user_type, a.id).await {
+        Ok(keys) => keys,
+        Err(res) => return res,
+    };
     match state.db.count_recovery_keys(a.user_type, a.id).await {
-        Ok(remaining) => ok(json!({ "totp_enabled": totp.is_some(), "recovery_keys_remaining": remaining })),
+        Ok(remaining) => ok(json!({
+            "totp_enabled": totp.is_some(),
+            "recovery_keys_remaining": remaining,
+            "passkeys": passkey_views(&keys),
+        })),
         Err(_) => server_error(),
     }
 }
@@ -3114,8 +3258,14 @@ async fn totp_setup(state: &AppState, a: MfaAccount, body: MfaRequest) -> Respon
     ok(json!({ "secret": secret, "otpauth_uri": otpauth_uri }))
 }
 
-// Stores a pending set bound to one TOTP credential and answers the keys once.
-async fn issue_recovery_keys(state: &AppState, a: &MfaAccount, totp_id: i64) -> Response {
+// Stores a pending set bound to one credential and answers the keys once.
+pub(crate) async fn issue_recovery_keys(
+    state: &AppState,
+    a: &MfaAccount,
+    kind: &str,
+    credential_id: String,
+    passkey_id: Option<&str>,
+) -> Response {
     let (Ok((keys, hashes)), Ok(set_id), Ok(ack_id)) = (new_recovery_keys(), new_session_id(), new_session_id()) else {
         return server_error();
     };
@@ -3127,8 +3277,8 @@ async fn issue_recovery_keys(state: &AppState, a: &MfaAccount, totp_id: i64) -> 
         id_hash: hash_token(&ack_id),
         user_type: a.user_type.to_string(),
         user_id: a.id,
-        credential_kind: CREDENTIAL_TOTP.to_string(),
-        credential_id: totp_id.to_string(),
+        credential_kind: kind.to_string(),
+        credential_id,
         set_digest: set_digest(&hashes),
         set_id,
         expires_at: now + PENDING_MFA_TTL,
@@ -3136,7 +3286,11 @@ async fn issue_recovery_keys(state: &AppState, a: &MfaAccount, totp_id: i64) -> 
     if state.db.create_recovery_ack(&ack).await.is_err() {
         return server_error();
     }
-    ok(json!({ "recovery_keys": keys, "acknowledgement_id": ack_id }))
+    let mut out = json!({ "recovery_keys": keys, "acknowledgement_id": ack_id, "status": "pending_ack" });
+    if let Some(id) = passkey_id {
+        out["passkey_id"] = json!(id);
+    }
+    ok(out)
 }
 
 async fn totp_verify(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
@@ -3153,7 +3307,7 @@ async fn totp_verify(state: &AppState, a: MfaAccount, body: MfaRequest) -> Respo
     if state.db.set_totp_pending_ack(totp.id, now + PENDING_MFA_TTL).await.is_err() {
         return server_error();
     }
-    issue_recovery_keys(state, &a, totp.id).await
+    issue_recovery_keys(state, &a, CREDENTIAL_TOTP, totp.id.to_string(), None).await
 }
 
 async fn recovery_ack(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
@@ -3203,17 +3357,59 @@ async fn totp_disable(state: &AppState, a: MfaAccount, body: MfaRequest) -> Resp
     ok_empty()
 }
 
-// Issues a new pending set; the old one works until the acknowledgement.
-async fn recovery_regenerate(state: &AppState, a: MfaAccount, body: MfaRequest) -> Response {
+// Issues a new pending set; the old one works until the acknowledgement. The second factor is a
+// TOTP code, or a passkey assertion for a passkey-only account.
+async fn recovery_regenerate(state: &AppState, headers: &HeaderMap, a: MfaAccount, body: MfaRequest) -> Response {
     if !check_password(&a.password_hash, &body.current_password) {
         return wrong_password();
     }
     match active_totp(state, a.user_type, a.id).await {
-        Ok(Some(totp)) if check_totp(state, &totp, &body.totp_code) => issue_recovery_keys(state, &a, totp.id).await,
-        Ok(Some(_)) => invalid_code(),
-        Ok(None) => err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
-        Err(res) => res,
+        Ok(Some(totp)) if check_totp(state, &totp, &body.totp_code) => {
+            return issue_recovery_keys(state, &a, CREDENTIAL_TOTP, totp.id.to_string(), None).await
+        }
+        Ok(Some(_)) => return invalid_code(),
+        Ok(None) => {}
+        Err(res) => return res,
     }
+    match active_passkeys(state, a.user_type, a.id).await {
+        Ok(keys) if keys.is_empty() => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
+        Ok(_) => {}
+        Err(res) => return res,
+    }
+    match check_assertion(state, headers, &a, &body.challenge_id, &body.credential).await {
+        // The acknowledgement re-activates the passkey that proved the request, which is already active.
+        Some(id) => issue_recovery_keys(state, &a, CREDENTIAL_PASSKEY, id, None).await,
+        None => invalid_code(),
+    }
+}
+
+macro_rules! regenerate_route {
+    ($admin:ident, $user:ident) => {
+        pub async fn $admin(
+            State(state): State<Arc<AppState>>,
+            Extension(AdminId(admin_id)): Extension<AdminId>,
+            Path(admin_username): Path<String>,
+            headers: HeaderMap,
+            Input(body): Input<MfaRequest>,
+        ) -> Response {
+            match admin_account(&state, admin_id, &admin_username).await {
+                Ok(account) => recovery_regenerate(&state, &headers, account, body).await,
+                Err(res) => res,
+            }
+        }
+
+        pub async fn $user(
+            State(state): State<Arc<AppState>>,
+            Extension(UserId(user_id)): Extension<UserId>,
+            headers: HeaderMap,
+            Input(body): Input<MfaRequest>,
+        ) -> Response {
+            match user_account(&state, user_id).await {
+                Ok(account) => recovery_regenerate(&state, &headers, account, body).await,
+                Err(res) => res,
+            }
+        }
+    };
 }
 
 macro_rules! security_route {
@@ -3247,7 +3443,7 @@ security_route!(admin_totp_setup, user_totp_setup, totp_setup);
 security_route!(admin_totp_verify, user_totp_verify, totp_verify);
 security_route!(admin_recovery_ack, user_recovery_ack, recovery_ack);
 security_route!(admin_totp_disable, user_totp_disable, totp_disable);
-security_route!(admin_recovery_regenerate, user_recovery_regenerate, recovery_regenerate);
+regenerate_route!(admin_recovery_regenerate, user_recovery_regenerate);
 
 // GET {base}/security
 pub async fn admin_security(
@@ -3269,6 +3465,548 @@ pub async fn user_security(
     match user_account(&state, user_id).await {
         Ok(account) => mfa_status(&state, account).await,
         Err(res) => res,
+    }
+}
+```
+
+### Passkey handler (`src/handlers/passkey.rs`)
+
+Uses `webauthn-rs`. The relying-party ID is the host of `server.base_url`; an IP address is no
+valid RP ID, so no ceremony starts there (`400 PASSKEY_UNAVAILABLE`). User verification is
+required. A passkey cannot authenticate until its recovery keys are acknowledged. A passkey
+sign-in is itself the second factor: no partial session.
+
+| Route (web and `/api/{api_version}` mirror) | Handler | Guard |
+|---|---|---|
+| `POST /server/auth/passkey/challenge` · `verify` | `passkey_challenge` · `passkey_login` | rate limited; CSRF on web |
+| `POST {base}/security/passkey/setup` · `register` · `challenge` | `admin_passkey_setup` · `admin_passkey_register` · `admin_passkey_reauth` | require_admin |
+| `PATCH\|DELETE {base}/security/passkey/{passkey_id}` | `admin_passkey_rename` · `admin_passkey_delete` | require_admin |
+| `GET /users/security/passkeys` | `user_passkeys` | require_user |
+| `POST /users/security/passkeys/registration/start` · `complete` | `user_passkey_setup` · `user_passkey_register` | require_user |
+| `DELETE /users/security/passkeys/{passkey_id}` | `user_passkey_delete` | require_user |
+| `POST /users/reauthenticate/passkey/challenge` | `user_passkey_reauth` | require_user |
+
+Web forms have no `DELETE` or `PATCH`: mount `POST /users/security/passkeys/{passkey_id}/revoke`,
+`POST {base}/security/passkey/{passkey_id}/delete` and `.../rename` on the same handlers.
+
+```rust
+use axum::{
+    extract::{ConnectInfo, OriginalUri, Path, State},
+    http::{header, HeaderMap, StatusCode},
+    response::Response,
+    Extension,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{net::SocketAddr, sync::Arc};
+use webauthn_rs::prelude::{
+    DiscoverableAuthentication, Passkey as Credential, PasskeyAuthentication, PasskeyRegistration,
+    PublicKeyCredential, RegisterPublicKeyCredential, Url, Uuid,
+};
+use webauthn_rs::{Webauthn, WebauthnBuilder};
+
+use crate::handlers::admin_auth::{finish_admin_login, finish_user_login, is_api_request};
+use crate::handlers::mfa::{admin_account, issue_recovery_keys, user_account, MfaAccount};
+use crate::handlers::response::{cookie_value, err, ok, ok_empty, server_error, Input};
+use crate::middlewares::auth::{AdminId, UserId};
+use crate::models::auth::{check_password, hash_token, new_session_id};
+use crate::models::mfa::{
+    Passkey, WebauthnChallenge, CHALLENGE_LOGIN, CHALLENGE_REAUTH, CHALLENGE_REGISTER, CREDENTIAL_PASSKEY,
+    PASSKEY_ACTIVE, PASSKEY_PENDING_ACK, USER_TYPE_ADMIN,
+};
+use crate::state::AppState;
+
+// How long a WebAuthn challenge lives, in seconds.
+const CHALLENGE_TTL: i64 = 5 * 60;
+// How long a passkey waits for its recovery-key acknowledgement, in seconds.
+const PENDING_PASSKEY_TTL: i64 = 15 * 60;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PasskeyRequest {
+    pub current_password: String,
+    pub challenge_id: String,
+    pub credential: Value,
+    pub name: String,
+}
+
+// Accepts the object a JSON client sends and the string a form sends.
+fn credential_value<T: serde::de::DeserializeOwned>(raw: &Value) -> Option<T> {
+    match raw {
+        Value::String(text) => serde_json::from_str(text).ok(),
+        other => serde_json::from_value(other.clone()).ok(),
+    }
+}
+
+// Derives the RP ID and origin from the base URL; None for an IP address or no host name.
+fn relying_party(base_url: &str, name: &str) -> Option<(Webauthn, String, String)> {
+    let url = Url::parse(base_url).ok()?;
+    let rp_id = url.domain()?.to_string();
+    let origin = url.origin().ascii_serialization();
+    let rp = WebauthnBuilder::new(&rp_id, &url).ok()?.rp_name(name).build().ok()?;
+    Some((rp, rp_id, origin))
+}
+
+fn party(state: &AppState) -> Result<(Webauthn, String, String), Response> {
+    relying_party(&state.cfg.server.base_url, &state.cfg.server.name)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "PASSKEY_UNAVAILABLE", "Passkeys need a host name"))
+}
+
+fn not_found() -> Response {
+    err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
+}
+
+fn invalid_registration() -> Response {
+    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That passkey registration is not valid")
+}
+
+// Ties a challenge to the session cookie or bearer token that asked for it.
+fn request_binding(headers: &HeaderMap) -> String {
+    let session = cookie_value(headers, "admin_session").or_else(|| cookie_value(headers, "user_session"));
+    let value = session.unwrap_or_else(|| {
+        let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        bearer.trim_start_matches("Bearer ").to_string()
+    });
+    hash_token(&value)
+}
+
+// The account's passkeys that can authenticate.
+pub(crate) async fn active_passkeys(state: &AppState, user_type: &str, id: i64) -> Result<Vec<Passkey>, Response> {
+    let mut keys = state.db.list_passkeys(user_type, id).await.map_err(|_| server_error())?;
+    keys.retain(|p| p.state == PASSKEY_ACTIVE);
+    Ok(keys)
+}
+
+fn rfc3339(at: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+// Never carries a credential ID or a public key.
+pub(crate) fn passkey_views(keys: &[Passkey]) -> Value {
+    keys.iter()
+        .map(|p| {
+            json!({
+                "passkey_id": p.id,
+                "name": p.name,
+                "created_at": rfc3339(p.created_at),
+                "last_used_at": p.last_used.and_then(rfc3339),
+            })
+        })
+        .collect()
+}
+
+// The account's credentials registered for this relying party.
+async fn credentials(state: &AppState, user_type: &str, id: i64, rp_id: &str) -> Result<Vec<Credential>, Response> {
+    let keys = state.db.list_passkeys(user_type, id).await.map_err(|_| server_error())?;
+    Ok(keys.iter().filter(|p| p.rp_id == rp_id).filter_map(|p| serde_json::from_str(&p.credential_json).ok()).collect())
+}
+
+// Stores the ceremony state and answers the options with the opaque challenge ID.
+async fn save_challenge(
+    state: &AppState,
+    mut record: WebauthnChallenge,
+    session: &impl serde::Serialize,
+    options: Value,
+) -> Response {
+    let (Ok(data), Ok(id)) = (serde_json::to_string(session), new_session_id()) else {
+        return server_error();
+    };
+    record.id = id.clone();
+    record.challenge = options["challenge"].as_str().unwrap_or_default().to_string();
+    record.session_data = data;
+    record.expires_at = chrono::Utc::now().timestamp() + CHALLENGE_TTL;
+    if state.db.create_webauthn_challenge(&record).await.is_err() {
+        return server_error();
+    }
+    ok(json!({ "challenge_id": id, "expires_in": CHALLENGE_TTL, "options": options }))
+}
+
+fn challenge_for(purpose: &str, account: Option<(&MfaAccount, String)>, rp_id: String, origin: String) -> WebauthnChallenge {
+    WebauthnChallenge {
+        id: String::new(),
+        purpose: purpose.to_string(),
+        user_type: account.as_ref().map(|(a, _)| a.user_type.to_string()),
+        user_id: account.as_ref().map(|(a, _)| a.id),
+        binding: account.map(|(_, binding)| binding),
+        challenge: String::new(),
+        rp_id,
+        origin,
+        session_data: String::new(),
+        expires_at: 0,
+    }
+}
+
+async fn consume_challenge(state: &AppState, id: &str, purpose: &str) -> Option<WebauthnChallenge> {
+    state.db.consume_webauthn_challenge(id, purpose, chrono::Utc::now().timestamp()).await.ok().flatten()
+}
+
+async fn passkey_setup(state: &AppState, headers: &HeaderMap, a: MfaAccount, body: PasskeyRequest) -> Response {
+    if !check_password(&a.password_hash, &body.current_password) {
+        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
+    }
+    let (rp, rp_id, origin) = match party(state) {
+        Ok(party) => party,
+        Err(res) => return res,
+    };
+    // 32 random bytes, created once per account and relying party.
+    let Ok(fresh) = new_session_id().map(|hex| URL_SAFE_NO_PAD.encode(hex.as_bytes().get(..32).unwrap_or_default())) else {
+        return server_error();
+    };
+    let handle = match state.db.webauthn_user_handle(a.user_type, a.id, &rp_id, &fresh).await {
+        Ok(handle) => handle,
+        Err(_) => return server_error(),
+    };
+    let existing = match credentials(state, a.user_type, a.id, &rp_id).await {
+        Ok(keys) => keys,
+        Err(res) => return res,
+    };
+    let exclude = existing.iter().map(|c| c.cred_id().clone()).collect();
+    let Ok((creation, session)) = rp.start_passkey_registration(Uuid::nil(), &a.name, &a.name, Some(exclude)) else {
+        return server_error();
+    };
+    let Ok(mut options) = serde_json::to_value(creation.public_key) else {
+        return server_error();
+    };
+    // The stored handle replaces the library's fixed-size one; verification never reads it.
+    options["user"]["id"] = json!(handle);
+    options["authenticatorSelection"]["residentKey"] = json!("preferred");
+    let record = challenge_for(CHALLENGE_REGISTER, Some((&a, request_binding(headers))), rp_id, origin);
+    save_challenge(state, record, &session, options).await
+}
+
+fn valid_passkey_name(name: &str) -> bool {
+    (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+}
+
+fn invalid_name() -> Response {
+    err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "A passkey name is 1 to 64 characters")
+}
+
+async fn passkey_register(state: &AppState, headers: &HeaderMap, a: MfaAccount, body: PasskeyRequest) -> Response {
+    let name = body.name.trim().to_string();
+    if !valid_passkey_name(&name) {
+        return invalid_name();
+    }
+    let (rp, rp_id, _) = match party(state) {
+        Ok(party) => party,
+        Err(res) => return res,
+    };
+    let Some(record) = consume_challenge(state, &body.challenge_id, CHALLENGE_REGISTER).await else {
+        return invalid_registration();
+    };
+    if record.user_type.as_deref() != Some(a.user_type)
+        || record.user_id != Some(a.id)
+        || record.binding != Some(request_binding(headers))
+        || record.rp_id != rp_id
+    {
+        return invalid_registration();
+    }
+    let (Ok(session), Some(response)) = (
+        serde_json::from_str::<PasskeyRegistration>(&record.session_data),
+        credential_value::<RegisterPublicKeyCredential>(&body.credential),
+    ) else {
+        return invalid_registration();
+    };
+    let Ok(credential) = rp.finish_passkey_registration(&response, &session) else {
+        return invalid_registration();
+    };
+    let (Ok(stored), Ok(public_key), Ok(id)) = (
+        serde_json::to_string(&credential),
+        serde_json::to_string(credential.get_public_key()),
+        new_session_id(),
+    ) else {
+        return server_error();
+    };
+    let now = chrono::Utc::now().timestamp();
+    let passkey = Passkey {
+        id: id.clone(),
+        credential_id: URL_SAFE_NO_PAD.encode(credential.cred_id()),
+        user_type: a.user_type.to_string(),
+        user_id: a.id,
+        name,
+        public_key,
+        sign_count: 0,
+        rp_id,
+        credential_json: stored,
+        state: PASSKEY_PENDING_ACK.to_string(),
+        pending_expires_at: Some(now + PENDING_PASSKEY_TTL),
+        created_at: now,
+        last_used: None,
+    };
+    match state.db.create_pending_passkey(&passkey).await {
+        Ok(true) => issue_recovery_keys(state, &a, CREDENTIAL_PASSKEY, id.clone(), Some(&id)).await,
+        Ok(false) => err(StatusCode::CONFLICT, "CONFLICT", "That passkey is already registered"),
+        Err(_) => server_error(),
+    }
+}
+
+// The stored, active passkey an assertion names, with its parsed credential. The account is the
+// owner stored with the credential, never a value from the request.
+async fn asserted_key(state: &AppState, response: &PublicKeyCredential, rp_id: &str) -> Option<(Passkey, Credential)> {
+    let id = URL_SAFE_NO_PAD.encode(response.get_credential_id());
+    let key = state.db.get_passkey_by_credential_id(&id).await.ok().flatten()?;
+    if key.state != PASSKEY_ACTIVE || key.rp_id != rp_id {
+        return None;
+    }
+    let credential = serde_json::from_str(&key.credential_json).ok()?;
+    Some((key, credential))
+}
+
+async fn record_use(state: &AppState, key: &Passkey, mut credential: Credential, result: &webauthn_rs::prelude::AuthenticationResult) -> Option<()> {
+    // A counter that did not advance points to a cloned authenticator.
+    if result.counter() > 0 && i64::from(result.counter()) <= key.sign_count {
+        return None;
+    }
+    credential.update_credential(result);
+    let stored = serde_json::to_string(&credential).ok()?;
+    let now = chrono::Utc::now().timestamp();
+    state.db.update_passkey_use(&key.id, &stored, i64::from(result.counter()), now).await.ok()
+}
+
+// Proves a reauth assertion belongs to the signed-in account and returns the passkey ID.
+pub(crate) async fn check_assertion(
+    state: &AppState,
+    headers: &HeaderMap,
+    a: &MfaAccount,
+    challenge_id: &str,
+    raw: &Value,
+) -> Option<String> {
+    let (rp, rp_id, _) = party(state).ok()?;
+    let record = consume_challenge(state, challenge_id, CHALLENGE_REAUTH).await?;
+    if record.rp_id != rp_id || record.binding != Some(request_binding(headers)) {
+        return None;
+    }
+    let session: PasskeyAuthentication = serde_json::from_str(&record.session_data).ok()?;
+    let response: PublicKeyCredential = credential_value(raw)?;
+    let (key, credential) = asserted_key(state, &response, &rp_id).await?;
+    if key.user_type != a.user_type || key.user_id != a.id {
+        return None;
+    }
+    let result = rp.finish_passkey_authentication(&response, &session).ok()?;
+    record_use(state, &key, credential, &result).await?;
+    Some(key.id)
+}
+
+async fn passkey_reauth(state: &AppState, headers: &HeaderMap, a: MfaAccount) -> Response {
+    let (rp, rp_id, origin) = match party(state) {
+        Ok(party) => party,
+        Err(res) => return res,
+    };
+    let keys = match credentials(state, a.user_type, a.id, &rp_id).await {
+        Ok(keys) => keys,
+        Err(res) => return res,
+    };
+    if keys.is_empty() {
+        return not_found();
+    }
+    let Ok((assertion, session)) = rp.start_passkey_authentication(&keys) else {
+        return server_error();
+    };
+    let Ok(options) = serde_json::to_value(assertion.public_key) else {
+        return server_error();
+    };
+    let record = challenge_for(CHALLENGE_REAUTH, Some((&a, request_binding(headers))), rp_id, origin);
+    save_challenge(state, record, &session, options).await
+}
+
+// POST /server/auth/passkey/challenge and its API mirror.
+pub async fn passkey_challenge(State(state): State<Arc<AppState>>) -> Response {
+    let (rp, rp_id, origin) = match party(&state) {
+        Ok(party) => party,
+        Err(res) => return res,
+    };
+    let Ok((assertion, session)) = rp.start_discoverable_authentication() else {
+        return server_error();
+    };
+    let Ok(options) = serde_json::to_value(assertion.public_key) else {
+        return server_error();
+    };
+    let record = challenge_for(CHALLENGE_LOGIN, None, rp_id, origin);
+    save_challenge(&state, record, &session, options).await
+}
+
+// Verifies a sign-in assertion and returns the owning passkey.
+async fn signed_in_key(state: &AppState, body: &PasskeyRequest) -> Option<Passkey> {
+    let (rp, rp_id, _) = party(state).ok()?;
+    let record = consume_challenge(state, &body.challenge_id, CHALLENGE_LOGIN).await?;
+    if record.rp_id != rp_id {
+        return None;
+    }
+    let session: DiscoverableAuthentication = serde_json::from_str(&record.session_data).ok()?;
+    let response: PublicKeyCredential = credential_value(&body.credential)?;
+    let (key, credential) = asserted_key(state, &response, &rp_id).await?;
+    let result = rp.finish_discoverable_authentication_v2(&response, session, &credential).ok()?;
+    record_use(state, &key, credential, &result).await?;
+    Some(key)
+}
+
+// POST /server/auth/passkey/verify and its API mirror.
+pub async fn passkey_login(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    Input(body): Input<PasskeyRequest>,
+) -> Response {
+    let rejected = || err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
+    let Some(key) = signed_in_key(&state, &body).await else {
+        return rejected();
+    };
+    let api = is_api_request(uri.path());
+    if key.user_type == USER_TYPE_ADMIN {
+        return match state.db.get_admin(key.user_id).await {
+            Ok(Some(admin)) if admin.enabled => finish_admin_login(&state, &headers, peer, api, admin, None).await,
+            _ => rejected(),
+        };
+    }
+    match state.db.get_user(key.user_id).await {
+        Ok(Some(user)) if !user.suspended && user.purge_after.is_none() => {
+            finish_user_login(&state, &headers, peer, api, user, "/users".to_string(), None).await
+        }
+        _ => rejected(),
+    }
+}
+
+macro_rules! ceremony_route {
+    ($admin:ident, $user:ident, $action:ident) => {
+        pub async fn $admin(
+            State(state): State<Arc<AppState>>,
+            Extension(AdminId(admin_id)): Extension<AdminId>,
+            Path(admin_username): Path<String>,
+            headers: HeaderMap,
+            Input(body): Input<PasskeyRequest>,
+        ) -> Response {
+            match admin_account(&state, admin_id, &admin_username).await {
+                Ok(account) => $action(&state, &headers, account, body).await,
+                Err(res) => res,
+            }
+        }
+
+        pub async fn $user(
+            State(state): State<Arc<AppState>>,
+            Extension(UserId(user_id)): Extension<UserId>,
+            headers: HeaderMap,
+            Input(body): Input<PasskeyRequest>,
+        ) -> Response {
+            match user_account(&state, user_id).await {
+                Ok(account) => $action(&state, &headers, account, body).await,
+                Err(res) => res,
+            }
+        }
+    };
+}
+
+ceremony_route!(admin_passkey_setup, user_passkey_setup, passkey_setup);
+ceremony_route!(admin_passkey_register, user_passkey_register, passkey_register);
+
+pub async fn admin_passkey_reauth(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(admin_id)): Extension<AdminId>,
+    Path(admin_username): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match admin_account(&state, admin_id, &admin_username).await {
+        Ok(account) => passkey_reauth(&state, &headers, account).await,
+        Err(res) => res,
+    }
+}
+
+pub async fn user_passkey_reauth(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    headers: HeaderMap,
+) -> Response {
+    match user_account(&state, user_id).await {
+        Ok(account) => passkey_reauth(&state, &headers, account).await,
+        Err(res) => res,
+    }
+}
+
+// GET /users/security/passkeys
+pub async fn user_passkeys(State(state): State<Arc<AppState>>, Extension(UserId(user_id)): Extension<UserId>) -> Response {
+    match active_passkeys(&state, crate::models::mfa::USER_TYPE_USER, user_id).await {
+        Ok(keys) => ok(passkey_views(&keys)),
+        Err(res) => res,
+    }
+}
+
+async fn rename(state: &AppState, a: MfaAccount, passkey_id: &str, body: PasskeyRequest) -> Response {
+    let name = body.name.trim();
+    if !valid_passkey_name(name) {
+        return invalid_name();
+    }
+    match state.db.rename_passkey(a.user_type, a.id, passkey_id, name).await {
+        Ok(true) => ok_empty(),
+        Ok(false) => not_found(),
+        Err(_) => server_error(),
+    }
+}
+
+// Takes the current password.
+async fn delete(state: &AppState, a: MfaAccount, passkey_id: &str, body: PasskeyRequest) -> Response {
+    if !check_password(&a.password_hash, &body.current_password) {
+        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
+    }
+    match state.db.delete_passkey(a.user_type, a.id, passkey_id).await {
+        Ok(true) => ok_empty(),
+        Ok(false) => not_found(),
+        Err(_) => server_error(),
+    }
+}
+
+pub async fn admin_passkey_rename(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(admin_id)): Extension<AdminId>,
+    Path((admin_username, passkey_id)): Path<(String, String)>,
+    Input(body): Input<PasskeyRequest>,
+) -> Response {
+    match admin_account(&state, admin_id, &admin_username).await {
+        Ok(account) => rename(&state, account, &passkey_id, body).await,
+        Err(res) => res,
+    }
+}
+
+pub async fn admin_passkey_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(AdminId(admin_id)): Extension<AdminId>,
+    Path((admin_username, passkey_id)): Path<(String, String)>,
+    Input(body): Input<PasskeyRequest>,
+) -> Response {
+    match admin_account(&state, admin_id, &admin_username).await {
+        Ok(account) => delete(&state, account, &passkey_id, body).await,
+        Err(res) => res,
+    }
+}
+
+pub async fn user_passkey_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path(passkey_id): Path<String>,
+    Input(body): Input<PasskeyRequest>,
+) -> Response {
+    match user_account(&state, user_id).await {
+        Ok(account) => delete(&state, account, &passkey_id, body).await,
+        Err(res) => res,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relying_party_needs_a_host_name() {
+        assert!(relying_party("http://192.0.2.1:8080", "myapp").is_none());
+        let (_, rp_id, origin) = relying_party("https://example.test/", "myapp").unwrap();
+        assert_eq!((rp_id.as_str(), origin.as_str()), ("example.test", "https://example.test"));
+    }
+
+    #[test]
+    fn a_form_sends_the_credential_as_a_string() {
+        let object = json!({ "a": 1 });
+        let text = Value::String(object.to_string());
+        assert_eq!(credential_value::<Value>(&text), Some(object));
     }
 }
 ```
@@ -5958,7 +6696,7 @@ pub trait HandlerDb: Send + Sync {
     // Replaces the account's row with a pending_setup one.
     async fn set_pending_totp(&self, user_type: &str, user_id: i64, enc_secret: &str, expires_at: i64) -> sqlx::Result<()>;
     async fn set_totp_pending_ack(&self, id: i64, expires_at: i64) -> sqlx::Result<()>;
-    // Removes the account's TOTP row and recovery keys.
+    // Removes the account's TOTP row, and the recovery keys when no active passkey is left.
     async fn delete_totp(&self, user_type: &str, user_id: i64) -> sqlx::Result<()>;
     // Drops any earlier pending set and inserts this one as pending_ack.
     async fn set_pending_recovery_keys(&self, user_type: &str, user_id: i64, set_id: &str, hashes: &[String], at: i64) -> sqlx::Result<()>;
@@ -5969,6 +6707,21 @@ pub trait HandlerDb: Send + Sync {
     // Marks one unused key of the ACTIVE set used (atomically); Some(unused count) on a match.
     async fn use_recovery_key(&self, user_type: &str, user_id: i64, key_hash: &str, now: i64) -> sqlx::Result<Option<i64>>;
     async fn count_recovery_keys(&self, user_type: &str, user_id: i64) -> sqlx::Result<i64>;
+    // Passkeys (passkeys, webauthn_users, webauthn_challenges)
+    async fn list_passkeys(&self, user_type: &str, user_id: i64) -> sqlx::Result<Vec<crate::models::mfa::Passkey>>;
+    async fn get_passkey_by_credential_id(&self, credential_id: &str) -> sqlx::Result<Option<crate::models::mfa::Passkey>>;
+    // Drops the account's earlier pending enrollment (TOTP or passkey) first; false when the credential ID is taken.
+    async fn create_pending_passkey(&self, passkey: &crate::models::mfa::Passkey) -> sqlx::Result<bool>;
+    async fn update_passkey_use(&self, id: &str, credential_json: &str, sign_count: i64, at: i64) -> sqlx::Result<()>;
+    // rename_passkey and delete_passkey return false when the account has no such passkey.
+    async fn rename_passkey(&self, user_type: &str, user_id: i64, id: &str, name: &str) -> sqlx::Result<bool>;
+    // Also removes the recovery keys when it was the account's last second factor.
+    async fn delete_passkey(&self, user_type: &str, user_id: i64, id: &str) -> sqlx::Result<bool>;
+    // Stores `fresh` when the account has no handle for rp_id and returns the stored one.
+    async fn webauthn_user_handle(&self, user_type: &str, user_id: i64, rp_id: &str, fresh: &str) -> sqlx::Result<String>;
+    async fn create_webauthn_challenge(&self, challenge: &crate::models::mfa::WebauthnChallenge) -> sqlx::Result<()>;
+    // Marks the unused, unexpired row used in one statement and returns it.
+    async fn consume_webauthn_challenge(&self, id: &str, purpose: &str, now: i64) -> sqlx::Result<Option<crate::models::mfa::WebauthnChallenge>>;
     async fn create_partial_session(&self, token_hash: &str, user_type: &str, user_id: i64, expires_at: i64) -> sqlx::Result<()>;
     // None for an unknown, expired or consumed token.
     async fn get_partial_session(&self, token_hash: &str, now: i64) -> sqlx::Result<Option<(String, i64)>>;
@@ -6109,6 +6862,12 @@ pub struct LoginTemplate {
 }
 
 #[derive(Template)]
+#[template(path = "auth/passkey.html")]
+pub struct PasskeyTemplate {
+    pub csrf_token: String,
+}
+
+#[derive(Template)]
 #[template(path = "auth/two_factor.html")]
 pub struct TwoFactorTemplate {
     pub csrf_token: String,
@@ -6202,9 +6961,74 @@ The themed 403 page `csrf_double` renders for browsers. `Accept: application/jso
       </div>
       <button type="submit" class="btn btn-full">Use a recovery key</button>
     </form>
+    <p><a href="/server/auth/passkey">Sign in with a passkey</a></p>
   </div>
 </div>
 {% endblock %}
+```
+
+### Passkey sign-in — `{TEMPLATE_DIR}/auth/passkey.html` (`GET /server/auth/passkey`)
+
+WebAuthn needs JavaScript; without it the page links the password form. The script is a static
+file, so a strict `script-src 'self'` policy holds.
+
+```html
+{% extends "layouts/public.html" %}
+{% block content %}
+<div class="auth-container">
+  <div class="auth-card">
+    <h1 class="auth-title">Sign in with a passkey</h1>
+    <input type="hidden" id="csrf_token" value="{{ csrf_token }}">
+    <noscript><p>Passkeys need JavaScript. <a href="/server/auth/login">Sign in with a password</a>.</p></noscript>
+    <p id="passkey-error" class="error" role="alert" hidden></p>
+    <button type="button" id="passkey-signin" class="btn btn-primary btn-full">Use a passkey</button>
+  </div>
+</div>
+<script src="/static/js/passkey.js" defer></script>
+{% endblock %}
+```
+
+`{static dir}/js/passkey.js` (served at `/static/js/passkey.js`):
+
+```js
+'use strict';
+const button = document.getElementById('passkey-signin');
+const error = document.getElementById('passkey-error');
+
+async function post(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': document.getElementById('csrf_token').value,
+    },
+    body: body ? JSON.stringify(body) : null,
+  });
+  const answer = await res.json();
+  if (!answer.ok) {
+    throw new Error(answer.message);
+  }
+  return answer.data;
+}
+
+button.addEventListener('click', async () => {
+  button.disabled = true;
+  error.hidden = true;
+  try {
+    const challenge = await post('/server/auth/passkey/challenge');
+    const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(challenge.options);
+    const credential = await navigator.credentials.get({ publicKey });
+    const data = await post('/server/auth/passkey/verify', {
+      challenge_id: challenge.challenge_id,
+      credential: credential.toJSON(),
+    });
+    window.location.assign(data.redirect || '/users');
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+    button.disabled = false;
+  }
+});
 ```
 
 ### Login (admins and users) — `{TEMPLATE_DIR}/auth/login.html`
@@ -6546,6 +7370,7 @@ Register HTML-serving routes alongside the API routes. Each HTML route renders t
 | GET | `/server/auth/password/forgot` | `auth/password_reset_request.html` | none |
 | GET | `/server/auth/password/reset/{token}` | `auth/password_reset_confirm.html` (does not consume the token) | none |
 | GET | `/server/auth/2fa` | `auth/two_factor.html` | partial session |
+| GET | `/server/auth/passkey` | `auth/passkey.html` | none |
 | GET | `/server/auth/verify/{token}` | `auth/verify_email.html` (does not consume the token) | none |
 | GET | `/server/auth/activate/{token}` | `auth/invite_accept.html` | none |
 | GET | `/server/auth/invite/user/{token}` | `auth/invite_accept.html` | none |
@@ -6563,7 +7388,7 @@ Find the router assembly file (`src/routes/mod.rs`). Add these route groups, and
 Allowlist → Blocklist → RateLimit → GeoIP → CSRF → Auth → Handler
 ```
 
-Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{token},password/forgot,password/reset/{token},activate/{token},2fa,recovery/use,invite/user/{token}}` and their `/api/{api_version}/server/auth/*` mirrors. `login` and `logout` are mounted ONCE each and serve admins and users. Mount `require_token` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `require_admin` finds no session.
+Shared auth routes (no auth middleware, rate limited, CSRF on the browser forms): `/server/auth/{login,logout,register,verify/{token},password/forgot,password/reset/{token},activate/{token},2fa,recovery/use,passkey/challenge,passkey/verify,invite/user/{token}}` and their `/api/{api_version}/server/auth/*` mirrors. `login` and `logout` are mounted ONCE each and serve admins and users. Mount `require_token` on token-protected API groups. `GET /server/{admin_path}` redirects to `/server/auth/login` when `require_admin` finds no session.
 
 Admin routes use `require_admin`. User routes use `require_user` or `require_token`. Public auth routes (login, register, reset) have no auth middleware but do have `rate_limit_for(...)` applied per-route. `middlewares::auth::csrf_double` wraps every route in Step 9's frontend group and every non-token-authenticated route in Step 8's API group (i.e. everything reachable from a browser form) — it must sit outside `require_admin`/`require_user` so the token check still runs, but does not need to wrap `require_token`-protected API routes, since Bearer-token clients are not vulnerable to cross-site form submission.
 
