@@ -3788,7 +3788,7 @@ At startup the handler package replaces `middleware.CSRFErrorPage` with a functi
 
 ### User registration — `{TEMPLATE_DIR}/auth/register.html`
 
-**Only rendered when `users.registration.mode == "open"`** — the route handler returns 404 before this template is invoked when `mode == "private"`.
+**Only rendered when `user.registration.mode == "open"`** — the route handler returns 404 before this template is invoked when `mode == "private"`.
 
 ```html
 {{template "layout" .}}
@@ -4141,7 +4141,7 @@ Register HTML-serving routes alongside the API routes. Each HTML route renders t
 |--------|------|----------|------|
 | GET | `/server/auth/login` | `auth/login.html` (shared by admins and users) | none |
 | GET | `/server/{admin_path}` | redirects to `/server/auth/login` when there is no admin session | none |
-| GET | `/server/auth/register` | `auth/register.html` (404 when `users.registration.mode == "private"`) | none |
+| GET | `/server/auth/register` | `auth/register.html` (404 when `user.registration.mode == "private"`) | none |
 | GET | `/server/auth/password/forgot` | `auth/password_reset_request.html` | none |
 | GET | `/server/auth/password/reset` | `auth/password_reset_confirm.html` (reads the emailed `?token=`) | none |
 | GET | `/server/auth/verify/{code}` | verifies the email, then redirects to `/users` | none |
@@ -4170,44 +4170,50 @@ Admin routes use the admin session middleware. User routes use the user session 
 
 Extend the project's config struct and YAML. Config layers follow SERVER.md PART 5 ("Configuration Files"): defaults, `server.yml`, `server.d/*` drop-ins (byte-wise order), `secrets.yml`, every-start environment, flags. There are no area files. A changed setting is written back to the file that supplies the key; in cluster mode shared keys come from the database through the generated `server.d/cluster.yml`.
 
-- `server.admin`, `server.users`, `server.orgs`, `server.session`, `server.auth` and `server.admin_path` (default `administration`; `admin` is reserved) live under `server:` in `server.yml` (or an operator-owned `server.d/` drop-in).
-- `server.tokens` and the rate-limit overrides (`server.rate_limit`, keyed by the Step 7 endpoint names) live in the same layers.
+Config keys follow the template layout (durations are written like `30d`, `24h`; the loader converts them to the seconds `AuthConfig` holds). There is no `server.users` and no plural `users:` section: the user configuration lives under `user`.
+
+| Template key | `AuthConfig` field | Default |
+|--------------|--------------------|---------|
+| `session.admin.max_age` | admin session lifetime | `30d` |
+| `session.admin.idle_timeout` | admin idle timeout | `24h` |
+| `security.mfa.enabled` | admin MFA required | `false` |
+| `user.registration.mode` | registration mode (`open`, `private`) | `open` |
+| `user.registration.require_email_verification` | email verification | `true` |
+| `user.registration.invite_expiration` | invite link lifetime (1h, 6h, 24h, 48h, 7d) | `7d` |
+| `session.user.max_age` | user session lifetime | `7d` |
+| `session.user.idle_timeout` | user idle timeout | `24h` |
+| `security.tokens.default_expiry` | expiry of a new token | `0` (never) |
+
+`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `limit.auth_failures.*` tunes the lockout and there is no `limit.auth.*`.
 
 `AuthConfig` is assembled by the config loader from the merged layers:
 
 ```go
 type AuthConfig struct {
-    // server.admin (server.yml)
-    Admin   AdminAuthConfig   `yaml:"admin"`
-    // server.users (server.yml)
-    Users   UsersAuthConfig   `yaml:"users"`
-    // server.tokens (server.yml)
-    Tokens  TokensAuthConfig  `yaml:"tokens"`
+    Admin   AdminAuthConfig
+    Users   UsersAuthConfig
+    Tokens  TokensAuthConfig
 }
 
 type AdminAuthConfig struct {
     // default: 2592000 (30d)
-    SessionTimeout     int  `yaml:"session_timeout"`
+    SessionTimeout     int
     // default: 86400 (24h idle)
-    SessionIdleTimeout int  `yaml:"session_idle_timeout"`
+    SessionIdleTimeout int
     // default: false
-    RequireTOTP        bool `yaml:"require_totp"`
-    // default: 5
-    MaxSessions        int  `yaml:"max_sessions"`
+    RequireTOTP        bool
 }
 
 type UsersAuthConfig struct {
-    Registration              RegistrationConfig `yaml:"registration"`
+    Registration              RegistrationConfig
     // default: true
-    RequireEmailVerification bool `yaml:"require_email_verification"`
+    RequireEmailVerification bool
     // default: 604800 (7d)
-    SessionTimeout           int  `yaml:"session_timeout"`
+    SessionTimeout           int
     // default: 86400 (24h)
-    SessionIdleTimeout       int  `yaml:"session_idle_timeout"`
-    // default: 10
-    MaxSessionsPerUser       int  `yaml:"max_sessions_per_user"`
+    SessionIdleTimeout       int
     // default: 604800 (7d); seconds — invite/activation link TTL
-    InviteExpiry             int  `yaml:"invite_expiry"`
+    InviteExpiry             int
 }
 
 type RegistrationConfig struct {
@@ -4215,12 +4221,12 @@ type RegistrationConfig struct {
     // /server/auth/register returns 404). There is no "disabled" mode: to stop growth under
     // "private", the admin simply stops inviting/creating users. Admin invite and direct-create
     // are available in BOTH modes — this setting only gates the public self-registration form.
-    Mode string `yaml:"mode"`
+    Mode string
 }
 
 type TokensAuthConfig struct {
     // default: 0 (never); seconds
-    DefaultExpiry int `yaml:"default_expiry"`
+    DefaultExpiry int
 }
 ```
 
@@ -4228,25 +4234,22 @@ type TokensAuthConfig struct {
 # server.yml (auth keys)
 server:
   admin_path: administration
+session:
   admin:
-    session_timeout: 2592000
-    session_idle_timeout: 86400
-    require_totp: false
-    max_sessions: 5
-  users:
-    registration:
-      # open | private
-      mode: open
+    max_age: 30d
+    idle_timeout: 24h
+  user:
+    max_age: 7d
+    idle_timeout: 24h
+user:
+  registration:
+    # open | private
+    mode: open
     require_email_verification: true
-    session_timeout: 604800
-    session_idle_timeout: 86400
-    max_sessions_per_user: 10
-    invite_expiry: 604800
-```
-
-```yaml
-# server.yml (token and rate-limit keys)
-server:
+    invite_expiration: 7d
+security:
+  mfa:
+    enabled: false
   tokens:
     default_expiry: 0
 ```
