@@ -500,7 +500,8 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     verify_token    TEXT NOT NULL DEFAULT '',
     -- what the domain serves; '' is the owner's main namespace
     target_type     TEXT NOT NULL DEFAULT '',
-    target_id       INTEGER,
+    -- the resource's own identifier as text (a number, a UUID, an opaque string)
+    target_id       TEXT,
     -- whether the name serves the web UI and API
     web_enabled     INTEGER NOT NULL DEFAULT 1,
     -- whether this verified name covers the names under it
@@ -1451,7 +1452,7 @@ type CustomDomain struct {
     VerifyToken string `db:"verify_token" json:"verify_token"`
     // "" = the owner's main namespace
     TargetType      string `db:"target_type" json:"target_type"`
-    TargetID        *int64 `db:"target_id" json:"target_id"`
+    TargetID        *string `db:"target_id" json:"target_id"`
     WebEnabled      bool   `db:"web_enabled" json:"web_enabled"`
     CoverSubdomains bool   `db:"cover_subdomains" json:"cover_subdomains"`
     // set on a name covered by a verified parent
@@ -2212,7 +2213,7 @@ var ErrConflict = errors.New("conflict")
 // up; when it is not, activation/reset links are returned to the caller instead.
 type DomainTargets interface {
     // OwnsTarget reports whether the owner ("user" or "org") holds this domain-targetable resource.
-    OwnsTarget(ctx context.Context, ownerType string, ownerID int64, targetType string, targetID int64) (bool, error)
+    OwnsTarget(ctx context.Context, ownerType string, ownerID int64, targetType, targetID string) (bool, error)
 }
 
 type CertIssuer interface {
@@ -2339,7 +2340,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 // formLists repeat in a form (checkbox groups); formIntegers are decimal text.
 var (
     formLists    = map[string]bool{"permissions": true}
-    formIntegers = map[string]bool{"replacement_role_id": true, "target_id": true}
+    formIntegers = map[string]bool{"replacement_role_id": true}
 )
 
 // formBooleans are the fields a form sends as a checkbox or hidden flag.
@@ -2782,7 +2783,7 @@ type Store interface {
     // SetDomainWeb stores web_enabled; ListDomainsForRenewal skips rows with it off.
     SetDomainWeb(ctx context.Context, id int64, enabled bool) error
     // SetDomainTarget stores what the domain serves; "" and nil are the main namespace.
-    SetDomainTarget(ctx context.Context, id int64, targetType string, targetID *int64) error
+    SetDomainTarget(ctx context.Context, id int64, targetType string, targetID *string) error
     // SetDomainCovering stores cover_subdomains and, on the covered names, sets suspended_reason
     // 'covering_off' when off and clears it when on, in one transaction.
     SetDomainCovering(ctx context.Context, id int64, cover bool) error
@@ -7131,7 +7132,8 @@ func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
 
 type domainTarget struct {
     Type string `json:"type"`
-    ID   int64  `json:"id"`
+    // the resource's own identifier; always a JSON string
+    ID string `json:"id"`
 }
 
 type addDomainRequest struct {
@@ -7335,7 +7337,7 @@ type domainTargetRequest struct {
     // the JSON form; a browser form sends target_type and target_id (both empty: main namespace)
     Target     *domainTarget `json:"target"`
     TargetType string        `json:"target_type"`
-    TargetID   int64         `json:"target_id"`
+    TargetID   string        `json:"target_id"`
 }
 
 // SetDomainTarget handles POST {base}/{domain}/target.
@@ -8804,7 +8806,7 @@ func TestVerifiedDomainCoversItsSubdomains(t *testing.T) {
     if decodeEnvelope(t, w)["error"] != "DOMAIN_LIMIT" {
         t.Fatalf("uncovered add over the limit: %q", w.Body.String())
     }
-    w = postJSON(h.AddDomain, "/api/v1/users/domains", `{"domain":"other.org","target":{"type":"site","id":1}}`)
+    w = postJSON(h.AddDomain, "/api/v1/users/domains", `{"domain":"other.org","target":{"type":"site","id":"1"}}`)
     if w.Code != http.StatusNotFound {
         t.Fatalf("unknown target: status = %d (%q)", w.Code, w.Body.String())
     }

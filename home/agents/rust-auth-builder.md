@@ -506,7 +506,8 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     verify_token    TEXT NOT NULL DEFAULT '',
     -- what the domain serves; '' is the owner's main namespace
     target_type     TEXT NOT NULL DEFAULT '',
-    target_id       INTEGER,
+    -- the resource's own identifier as text (a number, a UUID, an opaque string)
+    target_id       TEXT,
     -- whether the name serves the web UI and API
     web_enabled     INTEGER NOT NULL DEFAULT 1,
     -- whether this verified name covers the names under it
@@ -1576,7 +1577,7 @@ pub struct CustomDomain {
     pub verify_token: String,
     // "" = the owner's main namespace
     pub target_type: String,
-    pub target_id: Option<i64>,
+    pub target_id: Option<String>,
     pub web_enabled: bool,
     pub cover_subdomains: bool,
     // set on a name covered by a verified parent
@@ -2533,11 +2534,7 @@ fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
             }
             continue;
         }
-        // An empty number field leaves the value unset.
-        if key == "target_id" && value.is_empty() {
-            continue;
-        }
-        let value = if key == "replacement_role_id" || key == "target_id" {
+        let value = if key == "replacement_role_id" {
             serde_json::Value::from(value.parse::<i64>().unwrap_or_default())
         } else if FORM_BOOLEANS.contains(&key.as_ref()) {
             let Ok(on) = crate::config::parse_bool(&value, false) else {
@@ -7253,7 +7250,8 @@ fn dns_instructions(state: &AppState, d: &CustomDomain) -> Value {
 pub struct DomainTarget {
     #[serde(rename = "type")]
     pub kind: String,
-    pub id: i64,
+    // the resource's own identifier; always a JSON string
+    pub id: String,
 }
 
 #[async_trait]
@@ -7271,7 +7269,7 @@ fn domain_view(d: &CustomDomain) -> Value {
     } else {
         "pending"
     };
-    let target = d.target_id.filter(|_| !d.target_type.is_empty()).map(|id| DomainTarget { kind: d.target_type.clone(), id });
+    let target = d.target_id.clone().filter(|_| !d.target_type.is_empty()).map(|id| DomainTarget { kind: d.target_type.clone(), id });
     json!({
         "id": d.id,
         "domain": d.domain,
@@ -7444,7 +7442,7 @@ pub struct DomainTargetRequest {
     // the JSON form; a browser form sends target_type and target_id (both empty: main namespace)
     pub target: Option<DomainTarget>,
     pub target_type: String,
-    pub target_id: i64,
+    pub target_id: String,
 }
 
 // POST {base}/{domain}/target
@@ -7466,7 +7464,7 @@ pub async fn set_domain_target(
         }
     }
     (record.target_type, record.target_id) = target.map_or_else(|| (String::new(), None), |t| (t.kind, Some(t.id)));
-    match state.db.set_domain_target(record.id, &record.target_type, record.target_id).await {
+    match state.db.set_domain_target(record.id, &record.target_type, record.target_id.as_deref()).await {
         Ok(()) => ok(domain_view(&record)),
         Err(_) => server_error(),
     }
@@ -8030,7 +8028,7 @@ pub trait HandlerDb: Send + Sync {
     // Stores web_enabled; list_domains_for_renewal skips rows with it off.
     async fn set_domain_web(&self, id: i64, enabled: bool) -> sqlx::Result<()>;
     // What the domain serves; "" and None are the main namespace.
-    async fn set_domain_target(&self, id: i64, target_type: &str, target_id: Option<i64>) -> sqlx::Result<()>;
+    async fn set_domain_target(&self, id: i64, target_type: &str, target_id: Option<&str>) -> sqlx::Result<()>;
     // Stores cover_subdomains and, on the covered names, sets suspended_reason 'covering_off' when
     // off and clears it when on, in one transaction.
     async fn set_domain_covering(&self, id: i64, cover: bool) -> sqlx::Result<()>;
