@@ -210,9 +210,14 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 ## NO_COLOR Support
 
 ```elixir
-def resolve_color("yes"), do: true
-def resolve_color("no"), do: false
-def resolve_color(_), do: is_nil(System.get_env("NO_COLOR")) and IO.ANSI.enabled?()
+# truthy?/1 and falsey?/1: boolean_conventions.md
+def resolve_color(flag) do
+  cond do
+    truthy?(flag) -> true
+    falsey?(flag) -> false
+    true -> is_nil(System.get_env("NO_COLOR")) and IO.ANSI.enabled?()
+  end
+end
 ```
 
 ## Build Info Variables

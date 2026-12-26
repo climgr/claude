@@ -202,8 +202,9 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 
 ```ruby
 def resolve_color(flag)
-  return true if flag == "yes"
-  return false if flag == "no"
+  # truthy? / falsey?: boolean_conventions.md
+  return true if truthy?(flag)
+  return false if falsey?(flag)
 
   ENV["NO_COLOR"].nil? && $stdout.tty?
 end

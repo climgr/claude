@@ -99,6 +99,9 @@ Ask:
 
    ### Data model & sensitivity
    (derive from description — if unclear, write "TBD")
+
+   ### Terminology
+   (Term | Meaning | Not table; omit when the project has no words of its own)
    ```
 
 2. **`AI.md`**:
@@ -130,7 +133,7 @@ SPEC.md typically contains both WHAT and HOW mixed together. Split it:
 - Data models, roles, permissions
 - Business rules and constraints
 - Security decisions and trust boundaries
-- Project-specific terminology
+- Project-specific terminology (under `## Business logic` → `### Terminology`, a `Term` | `Meaning` | `Not` table)
 
 **HOW goes into AI.md:**
 - Implementation patterns and conventions

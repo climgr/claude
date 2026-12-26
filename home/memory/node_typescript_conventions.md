@@ -297,8 +297,9 @@ program.option("--no-op <thing>",     "Confirm no for a named operation");
 
 ```typescript
 function resolveColor(flag: string): boolean {
-  if (flag === "yes") return true;
-  if (flag === "no") return false;
+  // isTruthy / isFalsey: boolean_conventions.md
+  if (isTruthy(flag)) return true;
+  if (isFalsey(flag)) return false;
   // "auto"
   if (process.env["NO_COLOR"] !== undefined) return false;
   return process.stdout.isTTY === true;

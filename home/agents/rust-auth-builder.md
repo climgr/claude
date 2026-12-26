@@ -2488,8 +2488,12 @@ pub struct Input<T>(pub T);
 const FORM_BOOLEANS: [&str; 6] =
     ["acknowledged", "show_email", "show_orgs", "org_visibility", "allow_invites", "reduce_motion"];
 
+fn invalid_body() -> Response {
+    err(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Request body is not valid")
+}
+
 // A checkbox follows its hidden 0 field, so the last value wins.
-fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
+fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
     let mut fields = serde_json::Map::new();
     for (key, value) in url::form_urlencoded::parse(body) {
         // A checkbox group repeats its key.
@@ -2503,13 +2507,16 @@ fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
         let value = if key == "replacement_role_id" {
             serde_json::Value::from(value.parse::<i64>().unwrap_or_default())
         } else if FORM_BOOLEANS.contains(&key.as_ref()) {
-            serde_json::Value::Bool(!matches!(value.as_ref(), "" | "0" | "false"))
+            let Ok(on) = crate::config::parse_bool(&value, false) else {
+                return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Not a yes/no value"));
+            };
+            serde_json::Value::Bool(on)
         } else {
             serde_json::Value::String(value.into_owned())
         };
         fields.insert(key.into_owned(), value);
     }
-    serde_json::from_value(serde_json::Value::Object(fields)).ok()
+    serde_json::from_value(serde_json::Value::Object(fields)).map_err(|_| invalid_body())
 }
 
 impl<S, T> FromRequest<S> for Input<T>
@@ -2526,13 +2533,12 @@ where
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
         let parsed = if form {
-            Bytes::from_request(req, state).await.ok().and_then(|body| decode_form(&body))
+            let body = Bytes::from_request(req, state).await.map_err(|_| invalid_body())?;
+            decode_form(&body)?
         } else {
-            Json::<T>::from_request(req, state).await.map(|Json(v)| v).ok()
+            Json::<T>::from_request(req, state).await.map(|Json(v)| v).map_err(|_| invalid_body())?
         };
-        parsed
-            .map(Input)
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Request body is not valid"))
+        Ok(Input(parsed))
     }
 }
 
@@ -2933,7 +2939,7 @@ pub async fn change_password(
         return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
     }
     if let Err(e) = validate_password(&body.new_password) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.new_password) else {
         return server_error();
@@ -3110,7 +3116,7 @@ pub async fn adopt_profile_token(
         .iter()
         .find(|t| constant_time_eq(&t.token_hash, &hash) && !t.expired(now) && t.scope != "agent")
     else {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That token cannot be used");
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "That token cannot be used");
     };
     if let Some(previous) = tokens.iter().find(|t| t.name == PROFILE_TOKEN_NAME && t.id != chosen.id) {
         if state.db.delete_token(previous.id).await.is_err() {
@@ -3481,7 +3487,7 @@ async fn recovery_ack(state: &AppState, a: MfaAccount, body: MfaRequest) -> Resp
         };
     }
     if !activated {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That acknowledgement is not valid");
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "That acknowledgement is not valid");
     }
     ok_empty()
 }
@@ -3718,7 +3724,7 @@ fn not_found() -> Response {
 }
 
 fn invalid_registration() -> Response {
-    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That passkey registration is not valid")
+    err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "That passkey registration is not valid")
 }
 
 // Ties a challenge to the session cookie or bearer token that asked for it.
@@ -4329,7 +4335,7 @@ fn username_invalid(e: &ValidationError) -> Response {
     if matches!(e, ValidationError::Reserved) {
         return err(StatusCode::CONFLICT, "CONFLICT", "That username is already taken");
     }
-    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string())
+    err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string())
 }
 
 // start_user_session creates the session row and returns the Set-Cookie value. It is also
@@ -4385,10 +4391,10 @@ pub async fn register(
     }
     body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = validate_email(&body.email) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     if let Err(e) = validate_password(&body.password) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
 
     // Both lookups always run so a taken username and a taken email cost the same.
@@ -4558,7 +4564,7 @@ pub async fn admin_create_user(
     }
     body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = validate_email(&body.email) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     match username_available(&state, &body.username).await {
         Ok(true) => {}
@@ -4686,7 +4692,7 @@ pub async fn accept_invite(
         return dead_link(uri.path());
     }
     if let Err(e) = validate_password(&body.password) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.password) else {
         return server_error();
@@ -4708,7 +4714,7 @@ pub async fn accept_invite(
         None => {
             body.email = crate::models::user::normalize_email(&body.email);
             if let Err(e) = validate_email(&body.email) {
-                return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+                return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
             }
             match state.db.get_user_by_email(&body.email).await {
                 Ok(None) => {}
@@ -4822,7 +4828,7 @@ pub async fn change_password(
         return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
     }
     if let Err(e) = validate_password(&body.new_password) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.new_password) else {
         return server_error();
@@ -4899,7 +4905,7 @@ pub async fn confirm_password_reset(
     if let Some(Path(token)) = from_path {
         body.token = token;
         if body.confirm_password != body.password {
-            return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "The passwords do not match");
+            return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "The passwords do not match");
         }
     }
     let now = chrono::Utc::now().timestamp();
@@ -4917,7 +4923,7 @@ pub async fn confirm_password_reset(
         return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
     }
     if let Err(e) = validate_password(&body.password) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     let Ok(hash) = hash_password(&body.password) else {
         return server_error();
@@ -5059,7 +5065,7 @@ fn invalid(message: &str) -> Response {
 }
 
 fn bad(message: &str) -> Response {
-    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", message)
+    err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", message)
 }
 
 // An audit reason is 10-500 characters.
@@ -5845,7 +5851,7 @@ use crate::state::AppState;
 const ADMIN_VERIFICATION_TTL: i64 = 48 * 60 * 60;
 
 fn invalid(message: &str) -> Response {
-    err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", message)
+    err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", message)
 }
 
 fn not_found() -> Response {
@@ -6354,11 +6360,11 @@ async fn create_for(
 ) -> Response {
     let name = body.name.trim().to_string();
     if name.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Token name is required");
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Token name is required");
     }
     // Names starting with "login-" belong to the tokens a successful API login issues.
     if name.to_lowercase().starts_with("login-") {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "That token name is reserved");
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "That token name is reserved");
     }
     let scope = body.scope.clone().unwrap_or_else(|| TOKEN_SCOPE_GLOBAL.to_string());
     if !valid_token_scope(&scope) {
@@ -6694,11 +6700,11 @@ pub async fn create_org(
                 "That organization name is already taken",
             );
         }
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     let display_name = body.display_name.trim();
     if display_name.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Display name is required");
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Display name is required");
     }
     match state.db.get_org_by_slug(&slug).await {
         Ok(None) => {}
@@ -6841,7 +6847,7 @@ fn grantable_role(caller: &str, role: &mut String) -> Result<(), Response> {
         *role = "member".to_string();
     }
     if role != "admin" && role != "member" {
-        return Err(err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member"));
+        return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Role must be admin or member"));
     }
     if role == "admin" && caller != "owner" {
         return Err(forbidden());
@@ -6929,7 +6935,7 @@ pub async fn change_member_role(
         return forbidden();
     }
     if body.role != "admin" && body.role != "member" {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Role must be admin or member");
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Role must be admin or member");
     }
     let target = match state.db.get_user(member_id).await {
         Ok(Some(user)) => user,
@@ -7017,14 +7023,14 @@ pub async fn create_invite(
     }
     body.email = crate::models::user::normalize_email(&body.email);
     if let Err(e) = crate::models::user::validate_email(&body.email) {
-        return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", &e.to_string());
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
     let now = chrono::Utc::now().timestamp();
     let mut expires_at = now + ORG_INVITE_TTL;
     if !body.expires_at.is_empty() {
         expires_at = match chrono::DateTime::parse_from_rfc3339(&body.expires_at) {
             Ok(at) if at.timestamp() > now && at.timestamp() <= now + MAX_ORG_INVITE_TTL => at.timestamp(),
-            _ => return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "expires_at must be within 30 days"),
+            _ => return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "expires_at must be within 30 days"),
         };
     }
     match state.db.has_pending_org_invite(org.id, &body.email, now).await {
@@ -7526,7 +7532,7 @@ pub async fn configure_domain_ssl(
     domain.ssl_challenge = match body.challenge.as_str() {
         "" | "auto" => None,
         "http-01" | "tls-alpn-01" | "dns-01" => Some(body.challenge.clone()),
-        _ => return err(StatusCode::BAD_REQUEST, "VALIDATION_FAILED", "Unknown challenge"),
+        _ => return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "Unknown challenge"),
     };
     domain.ssl_provider = None;
     domain.ssl_credentials = None;
@@ -9047,9 +9053,9 @@ async fn register_rejects_invalid_input() {
     }
 
     let cases = vec![
-        ("short password", register_body("bob", "bob@test.local", "short"), StatusCode::BAD_REQUEST),
-        ("bad email", register_body("bob", "not-an-email", "hunter2-hunter2"), StatusCode::BAD_REQUEST),
-        ("bad username", register_body("b", "bob@test.local", "hunter2-hunter2"), StatusCode::BAD_REQUEST),
+        ("short password", register_body("bob", "bob@test.local", "short"), StatusCode::UNPROCESSABLE_ENTITY),
+        ("bad email", register_body("bob", "not-an-email", "hunter2-hunter2"), StatusCode::UNPROCESSABLE_ENTITY),
+        ("bad username", register_body("b", "bob@test.local", "hunter2-hunter2"), StatusCode::UNPROCESSABLE_ENTITY),
     ];
     for (name, body, expected) in cases {
         let res = call(&app, json_post("/api/v1/server/auth/register", body, None)).await;

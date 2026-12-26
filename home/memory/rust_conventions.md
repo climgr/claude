@@ -330,21 +330,21 @@ Every Rust TUI/CLI binary must honor the `NO_COLOR` environment variable ([no-co
 
 ```rust
 // Color resolution order (highest precedence first):
-// 1. --color=no  or  --color=yes
+// 1. --color=off  or  --color=on (any truthy/falsey word)
 // 2. NO_COLOR env var present (any value) → disable color and emojis
 // 3. --color=auto → check std::io::stdout().is_terminal()
 fn resolve_color(flag: &str) -> bool {
-    match flag {
-        "yes" => true,
-        "no"  => false,
-        // "auto"
-        _     => {
-            if std::env::var_os("NO_COLOR").is_some() {
-                return false;
-            }
-            std::io::IsTerminal::is_terminal(&std::io::stdout())
-        }
+    if config::is_truthy(flag) {
+        return true;
     }
+    if config::is_falsey(flag) {
+        return false;
+    }
+    // "auto"
+    if std::env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 ```
 
@@ -464,7 +464,7 @@ GUI surfaces must support **both X11 and Wayland** as first-class backends — n
 
 - Linux: musl target for fully static binary (`x86_64-unknown-linux-musl`) where no native libs needed
 - Windows: static CRT via MinGW GNU targets (`x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`) — `casjaysdev/rust:latest` ships no MSVC toolchain, so `*-pc-windows-msvc` is not buildable in the standard image
-- macOS: link against system frameworks — no dylib vendoring
+- macOS: link against system frameworks — no dylib vendoring. The build image ships no Apple SDK; it stubs `CoreFoundation`, `Foundation`, `IOKit`, `OpenDirectory`, `Security`, `SystemConfiguration` and `libobjc` under its `SDKROOT`. Another framework or symbol fails at link: add it to the image stubs or drop the crate
 - `strip = true` in release profile handles symbol stripping
 
 ## Linting & Formatting

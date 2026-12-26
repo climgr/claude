@@ -36,7 +36,7 @@ Use the existing standard. Never invent a custom scheme when an RFC, ISO spec, o
 
 | Code | Name | When to use |
 |------|------|-------------|
-| `400` | Bad Request | Malformed request, invalid JSON, failed validation |
+| `400` | Bad Request | Malformed request, invalid JSON |
 | `401` | Unauthorized | Not authenticated — missing or invalid credentials |
 | `403` | Forbidden | Authenticated but not authorized for this resource |
 | `404` | Not Found | Resource does not exist |
@@ -46,7 +46,7 @@ Use the existing standard. Never invent a custom scheme when an RFC, ISO spec, o
 | `410` | Gone | Resource permanently deleted (stronger than 404) |
 | `413` | Content Too Large | Request body exceeds limit |
 | `415` | Unsupported Media Type | Wrong `Content-Type` |
-| `422` | Unprocessable Content | Syntactically valid but semantically invalid (business rule failure) |
+| `422` | Unprocessable Content | Parsed but a value fails validation |
 | `425` | Too Early | Request sent before server is ready (e.g. TLS early data replay risk) |
 | `429` | Too Many Requests | Rate limit exceeded; include `Retry-After` header |
 
@@ -64,7 +64,7 @@ Use the existing standard. Never invent a custom scheme when an RFC, ISO spec, o
 
 - **401 vs 403**: 401 = "who are you?", 403 = "I know who you are, you can't do this"
 - **404 vs 410**: use 410 when the resource existed and was deliberately removed
-- **400 vs 422**: 400 = unparseable, 422 = parsed but invalid business logic
+- **400 vs 422**: 400 = unparseable (`BAD_REQUEST`), 422 = parsed but a value fails validation (`VALIDATION_FAILED`)
 - Never use `200` with an error payload — use the appropriate 4xx/5xx code
 - Always return a body on 4xx/5xx — use the canonical error envelope (see below)
 
@@ -83,7 +83,7 @@ The canonical envelope (RFC 7807-inspired, not the RFC 7807 wire format), served
 }
 ```
 
-- `error`: machine-readable SCREAMING_SNAKE_CASE code; common ones: `BAD_REQUEST`, `VALIDATION_FAILED` (400), `UNAUTHORIZED`, `TOKEN_EXPIRED`, `TOKEN_INVALID`, `2FA_REQUIRED`, `2FA_INVALID` (401), `FORBIDDEN`, `CSRF_FAILED`, `ACCOUNT_LOCKED` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405), `NOT_ACCEPTABLE` (406), `REQUEST_TIMEOUT` (408), `CONFLICT` (409), `CONTENT_TOO_LARGE` (413), `UNSUPPORTED_MEDIA_TYPE` (415), `RATE_LIMITED` (429), `SERVER_ERROR` (500), `MAINTENANCE` (503)
+- `error`: machine-readable SCREAMING_SNAKE_CASE code; common ones: `BAD_REQUEST` (400), `VALIDATION_FAILED` (422), `UNAUTHORIZED`, `TOKEN_EXPIRED`, `TOKEN_INVALID`, `2FA_REQUIRED`, `2FA_INVALID` (401), `FORBIDDEN`, `CSRF_FAILED`, `ACCOUNT_LOCKED` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405), `NOT_ACCEPTABLE` (406), `REQUEST_TIMEOUT` (408), `CONFLICT` (409), `CONTENT_TOO_LARGE` (413), `UNSUPPORTED_MEDIA_TYPE` (415), `RATE_LIMITED` (429), `SERVER_ERROR` (500), `MAINTENANCE` (503)
 - `message`: human-readable and safe to show; `details`: optional structured context, never stack traces or internals
 - Success is `{ "ok": true, "data": ... }`
 

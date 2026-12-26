@@ -191,8 +191,9 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 
 ```dart
 bool resolveColor(String flag) {
-  if (flag == 'yes') return true;
-  if (flag == 'no') return false;
+  // isTruthy / isFalsey: boolean_conventions.md
+  if (isTruthy(flag)) return true;
+  if (isFalsey(flag)) return false;
   return Platform.environment['NO_COLOR'] == null && stdout.hasTerminal;
 }
 ```

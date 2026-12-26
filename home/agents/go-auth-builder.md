@@ -2284,7 +2284,7 @@ func writeUsernameInvalid(w http.ResponseWriter, err error) {
         writeErr(w, http.StatusConflict, "CONFLICT", "That username is already taken")
         return
     }
-    writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+    writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
 }
 
 // writeOrgSlugInvalid is the org-slug twin of writeUsernameInvalid.
@@ -2293,7 +2293,7 @@ func writeOrgSlugInvalid(w http.ResponseWriter, err error) {
         writeErr(w, http.StatusConflict, "CONFLICT", "That organization name is already taken")
         return
     }
-    writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+    writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
 }
 
 // decodeJSON caps the body at 1 MiB and reports whether decoding succeeded.
@@ -2335,8 +2335,12 @@ func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
         }
         if formBooleans[key] {
             // a checkbox follows its hidden 0 field, so the last value wins
-            last := values[len(values)-1]
-            fields[key] = last != "" && last != "false" && last != "0"
+            on, err := config.ParseBool(values[len(values)-1], false)
+            if err != nil {
+                writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", key+" is not a yes/no value")
+                return false
+            }
+            fields[key] = on
             continue
         }
         switch {
@@ -3079,7 +3083,7 @@ func (h *Handler) AdminPasswordChange(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := model.ValidatePassword(req.NewPassword); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     if !model.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
@@ -3267,7 +3271,7 @@ func (h *Handler) AdminProfileTokenAdopt(w http.ResponseWriter, r *http.Request)
         }
     }
     if chosen == nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That token cannot be used")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "That token cannot be used")
         return
     }
     if previous != nil && previous.ID != chosen.ID {
@@ -3673,7 +3677,7 @@ func (h *Handler) recoveryAck(w http.ResponseWriter, r *http.Request, a mfaAccou
         }
     }
     if !activated {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That acknowledgement is not valid")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "That acknowledgement is not valid")
         return
     }
     writeOK(w, http.StatusOK, nil)
@@ -4053,7 +4057,7 @@ func (h *Handler) passkeyRegister(w http.ResponseWriter, r *http.Request, a mfaA
         return
     }
     invalid := func() {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That passkey registration is not valid")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "That passkey registration is not valid")
     }
     c, session, ok := h.consumeChallenge(r, req.ChallengeID, model.ChallengeRegister)
     if !ok || c.UserType != a.userType || c.UserID != a.id || c.Binding != requestBinding(r) || c.RPID != rpID {
@@ -4446,11 +4450,11 @@ func (h *Handler) UserRegister(w http.ResponseWriter, r *http.Request) {
     }
     req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     if err := model.ValidatePassword(req.Password); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
 
@@ -4600,7 +4604,7 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
     }
     req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     byName, nameErr := h.DB.GetUserByUsername(r.Context(), req.Username)
@@ -4714,7 +4718,7 @@ func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := model.ValidatePassword(req.Password); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     hash, err := model.HashPassword(req.Password)
@@ -4739,7 +4743,7 @@ func (h *Handler) UserAcceptInvite(w http.ResponseWriter, r *http.Request) {
     } else {
         req.Email = model.NormalizeEmail(req.Email)
         if err := model.ValidateEmail(req.Email); err != nil {
-            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
             return
         }
         userID, err = h.DB.CreateUser(r.Context(), &model.User{
@@ -4813,7 +4817,7 @@ func (h *Handler) UserPasswordChange(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := model.ValidatePassword(req.NewPassword); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     user, err := h.DB.GetUserByID(r.Context(), userIDFrom(r))
@@ -4912,12 +4916,12 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
     if fromPath := pathParam(r, "token"); fromPath != "" {
         req.Token = fromPath
         if req.ConfirmPassword != req.Password {
-            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "The passwords do not match")
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "The passwords do not match")
             return
         }
     }
     if err := model.ValidatePassword(req.Password); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     reset, err := h.DB.GetPasswordResetByTokenHash(r.Context(), model.HashToken(req.Token))
@@ -5290,15 +5294,15 @@ func (h *Handler) AdminInviteAccept(w http.ResponseWriter, r *http.Request) {
         return
     }
     if err := model.ValidateEmail(email); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     if req.ConfirmPassword != "" && req.ConfirmPassword != req.Password {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "The passwords do not match")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "The passwords do not match")
         return
     }
     if err := model.ValidatePassword(req.Password); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     if existing, err := h.DB.GetAdminByUsername(r.Context(), username); err == nil && existing != nil {
@@ -5912,7 +5916,7 @@ func (h *Handler) UserSettingsUpdate(w http.ResponseWriter, r *http.Request) {
         }
     }
     if len([]rune(user.Bio)) > 500 || !validWebsite(user.Website) {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "bio is limited to 500 characters; website must be https")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "bio is limited to 500 characters; website must be https")
         return
     }
     if req.Timezone != nil {
@@ -5920,7 +5924,7 @@ func (h *Handler) UserSettingsUpdate(w http.ResponseWriter, r *http.Request) {
         user.Timezone = nil
         if zone != "" {
             if _, err := time.LoadLocation(zone); err != nil {
-                writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "Unknown timezone")
+                writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Unknown timezone")
                 return
             }
             user.Timezone = &zone
@@ -5974,7 +5978,7 @@ func (h *Handler) UserPrivacyUpdate(w http.ResponseWriter, r *http.Request) {
     }
     if req.Visibility != nil {
         if *req.Visibility != "public" && *req.Visibility != "private" {
-            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "visibility must be public or private")
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "visibility must be public or private")
             return
         }
         user.Visibility = *req.Visibility
@@ -6055,7 +6059,7 @@ func (h *Handler) AdminProfileUpdate(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
-    invalid := func(message string) { writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", message) }
+    invalid := func(message string) { writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", message) }
 
     username := admin.Username
     if req.Username != nil {
@@ -6260,7 +6264,7 @@ func (h *Handler) OrgSettingsUpdate(w http.ResponseWriter, r *http.Request) {
     }
     if req.DefaultMemberRole != nil {
         if *req.DefaultMemberRole != "member" && *req.DefaultMemberRole != "admin" {
-            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "default_member_role must be member or admin")
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "default_member_role must be member or admin")
             return
         }
         org.DefaultMemberRole = *req.DefaultMemberRole
@@ -6405,7 +6409,7 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
 
     // Names starting with "login-" belong to the tokens a successful API login issues.
     if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Name)), "login-") {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "That token name is reserved")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "That token name is reserved")
         return
     }
 
@@ -6769,7 +6773,7 @@ func grantableRole(w http.ResponseWriter, caller *model.OrgMember, role *string)
         *role = "member"
     }
     if *role != "admin" && *role != "member" {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "Role must be admin or member")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Role must be admin or member")
         return false
     }
     if *role == "admin" && caller.Role != "owner" {
@@ -6901,7 +6905,7 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
     }
     req.Email = model.NormalizeEmail(req.Email)
     if err := model.ValidateEmail(req.Email); err != nil {
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
         return
     }
     if org.InvitesDisabled && member.Role != "owner" {
@@ -6919,7 +6923,7 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
     if req.ExpiresAt != "" {
         at, err := time.Parse(time.RFC3339, req.ExpiresAt)
         if err != nil || at.Unix() <= now || at.Unix() > now+maxOrgInviteTTL {
-            writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "expires_at must be within 30 days")
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "expires_at must be within 30 days")
             return
         }
         expiresAt = at.Unix()
@@ -7377,7 +7381,7 @@ func (h *Handler) ConfigureDomainSSL(w http.ResponseWriter, r *http.Request) {
     case "http-01", "tls-alpn-01", "dns-01":
         domain.SSLChallenge = req.Challenge
     default:
-        writeErr(w, http.StatusBadRequest, "VALIDATION_FAILED", "Unknown challenge")
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Unknown challenge")
         return
     }
     domain.SSLProvider, domain.SSLCredentials = "", ""
@@ -8358,7 +8362,7 @@ func TestPasswordResetWebForm(t *testing.T) {
     r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
     w := httptest.NewRecorder()
     mux.ServeHTTP(w, r)
-    if w.Code != http.StatusBadRequest || decodeEnvelope(t, w)["error"] != "VALIDATION_FAILED" {
+    if w.Code != http.StatusUnprocessableEntity || decodeEnvelope(t, w)["error"] != "VALIDATION_FAILED" {
         t.Fatalf("status = %d (%q)", w.Code, w.Body.String())
     }
 }
@@ -9301,17 +9305,17 @@ func TestUserRegister(t *testing.T) {
         {
             name: "invalid username", mode: "open",
             body:       `{"username":"a","email":"newbie@example.test","password":"correct-horse-battery-staple"}`,
-            wantStatus: http.StatusBadRequest, wantCode: "VALIDATION_FAILED",
+            wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED",
         },
         {
             name: "invalid email", mode: "open",
             body:       `{"username":"newbie","email":"not-an-email","password":"correct-horse-battery-staple"}`,
-            wantStatus: http.StatusBadRequest, wantCode: "VALIDATION_FAILED",
+            wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED",
         },
         {
             name: "weak password", mode: "open",
             body:       `{"username":"newbie","email":"newbie@example.test","password":"short"}`,
-            wantStatus: http.StatusBadRequest, wantCode: "VALIDATION_FAILED",
+            wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED",
         },
         {
             name: "reserved username answers exactly like a taken one", mode: "open",

@@ -31,6 +31,7 @@ Apply rate limits to every endpoint that reveals account state or touches creden
 | Endpoint | Default Limit | Window | Response |
 |----------|--------------|--------|----------|
 | Login attempts | 5 | 15 min | 429 + lockout |
+| One token over 10x its class limit | — | 60 sec | 429 for that token only, 15 min; never block the shared IP |
 | Password reset requests | 3 | 1 hour | 429 + silent (no email hint) |
 | Registration | 5 | 1 hour | 429 |
 | Failed authentication (per IP) | 5 | 15 min | 429 for every request from that IP |
@@ -237,6 +238,7 @@ Security is first-class from day one — never bolted on after. It must also be 
 - **No security theater** — do not impose friction that punishes honest users without meaningfully stopping attackers (e.g. forced password rotation on a schedule unrelated to breach, CAPTCHA on low-risk flows, MFA on non-sensitive pages)
 - **Clear security errors** — when a request is blocked or fails a security check, tell the user what happened and what to do next; never return a bare 403 or "access denied" with no context
 - **Password hashing: Argon2id only** — never bcrypt, never scrypt, never MD5/SHA for passwords; tuning: time=3, memory=64MiB, threads=4, keyLen=32
+- **Redact secrets in logged query strings** — the values of `token`, `session`, `code`, `key`, `password`, `secret`, `auth`, `pwd`, `api_key`, `apikey`, `access_token`, `refresh_token` are logged as `[redacted]`
 - **Audit log security-relevant events** — auth success/failure, permission changes, admin actions, data exports; logs are append-only and never contain raw credentials
 
 ---

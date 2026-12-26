@@ -88,6 +88,7 @@ coverage_minimum (raises the 60% test coverage floor, never lowers it), etc.)
   - Constraints and non-negotiables: "must work offline", "must run on single binary"
   - Trust boundaries: what is trusted, what is untrusted
   - Abuse cases and threat actors the project must defend against
+  - `### Terminology` (only when the project has words of its own, or narrows a common word): a `Term` | `Meaning` | `Not` table; one concept, one term, used exactly in code, commands, config keys, UI text and docs; it never renames what AI.md names
 
 Invalid in IDEA.md (belongs in AI.md):
   - Data models and schema definitions

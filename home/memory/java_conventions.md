@@ -219,8 +219,9 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 
 ```java
 static boolean resolveColor(String flag) {
-    if ("yes".equals(flag)) return true;
-    if ("no".equals(flag)) return false;
+    // isTruthy / isFalsey: boolean_conventions.md
+    if (isTruthy(flag)) return true;
+    if (isFalsey(flag)) return false;
     return System.getenv("NO_COLOR") == null && System.console() != null;
 }
 ```

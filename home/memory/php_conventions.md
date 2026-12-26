@@ -218,10 +218,11 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 ```php
 function resolveColor(string $flag): bool
 {
-    if ($flag === 'yes') {
+    // is_truthy / is_falsey: boolean_conventions.md
+    if (is_truthy($flag)) {
         return true;
     }
-    if ($flag === 'no') {
+    if (is_falsey($flag)) {
         return false;
     }
     return getenv('NO_COLOR') === false && stream_isatty(STDOUT);

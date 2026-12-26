@@ -256,9 +256,10 @@ import os
 import sys
 
 def resolve_color(flag: str) -> bool:
-    if flag == "yes":
+    # is_truthy / is_falsey: boolean_conventions.md
+    if is_truthy(flag):
         return True
-    if flag == "no":
+    if is_falsey(flag):
         return False
     # "auto"
     if "NO_COLOR" in os.environ:

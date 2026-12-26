@@ -293,15 +293,22 @@ set -eo pipefail
 APP_NAME="{project_name}"
 APP_BIN="/usr/local/bin/${APP_NAME}"
 
+__is_true() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|\
+  yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|\
+  approve|confirm|permit|include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
 export TZ="${TZ:-America/New_York}"
 export CONFIG_DIR="${CONFIG_DIR:-/config/${APP_NAME}}"
 export DATA_DIR="${DATA_DIR:-/data/${APP_NAME}}"
 
 flags=(--port "${PORT:-80}")
-# DEBUG accepts every truthy value, case-insensitive
-case "${DEBUG,,}" in
-  true|yes|1|on|enable) flags+=(--debug) ;;
-esac
+# __is_true holds the one list of truthy words (script_conventions.md)
+__is_true "${DEBUG:-}" && flags+=(--debug)
 
 exec "${APP_BIN}" --address "${LISTEN:-[::]}" "${flags[@]}" "$@"
 ```

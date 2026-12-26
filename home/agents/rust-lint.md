@@ -92,6 +92,7 @@ Flag any missing field or wrong value.
 - Must support the shared flags `--help`, `--version`, `--shell`, `--debug`, `--color`, `--lang`. Flag any that are absent; verify help/version are not suppressed with `disable_help_flag` or `disable_version_flag`.
 - Only `-h` (help) and `-v` (version) may have short forms; every other flag is long-form only. Flag any other short flag.
 - `--color` values: `auto` (default) or any truthy/falsey value (`on`/`off`, `yes`/`no`, `1`/`0`, `true`/`false`); help and completions show `auto|on|off`. Flag if the default is not `auto`.
+- A boolean read (env, flag, form, cookie, query, prompt) must go through `config::parse_bool` / `is_truthy` / `is_falsey`; flag a comparison with a literal `yes`/`no`/`1`/`0`/`true`/`false`/`on` and `.parse::<bool>()`.
 - Both `--color auto` and `--color=auto` must work — clap handles this natively; no extra parsing needed.
 - `--help` and `--version` must never be gated behind privilege checks. Flag any `nix::unistd::getuid()` or capability check before help/version output.
 

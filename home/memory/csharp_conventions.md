@@ -191,12 +191,10 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 ## NO_COLOR Support
 
 ```csharp
-static bool ResolveColor(string flag) => flag switch
-{
-    "yes" => true,
-    "no" => false,
-    _ => Environment.GetEnvironmentVariable("NO_COLOR") is null && !Console.IsOutputRedirected,
-};
+// IsTruthy / IsFalsey: boolean_conventions.md
+static bool ResolveColor(string flag) =>
+    IsTruthy(flag) || (!IsFalsey(flag)
+        && Environment.GetEnvironmentVariable("NO_COLOR") is null && !Console.IsOutputRedirected);
 ```
 
 ## Build Info Variables

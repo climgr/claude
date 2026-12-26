@@ -75,6 +75,7 @@ security assumptions, and any exceptions.)
 - It MUST state which surfaces exist: GUI, TUI, CLI, server, library, or a subset
 - It MUST define user flows, stored data, trust boundaries, abuse cases, and platform constraints
 - Language-specific exceptions and deviations from AI.md rules MUST be documented here
+- `### Terminology` is REQUIRED when the project has words of its own, or gives a common word a narrower meaning; otherwise omitted. Table: `Term`, `Meaning` (one sentence), `Not` (words never used for it). One concept, one term, used exactly in code, commands, config keys, English UI text and docs. It never changes or renames what AI.md names
 
 ---
 
@@ -653,4 +654,11 @@ official_site: {official_site}
 ### Security assumptions and exceptions
 
 (Any intentional deviations from default security rules, with justification)
+
+### Terminology
+
+(Only when the project has terms of its own; otherwise omit.)
+
+| Term | Meaning | Not |
+|------|---------|-----|
 ```

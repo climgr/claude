@@ -212,9 +212,10 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 ## NO_COLOR Support
 
 ```kotlin
-fun resolveColor(flag: String): Boolean = when (flag) {
-    "yes" -> true
-    "no" -> false
+// isTruthy() / isFalsey(): boolean_conventions.md
+fun resolveColor(flag: String): Boolean = when {
+    flag.isTruthy() -> true
+    flag.isFalsey() -> false
     else -> System.getenv("NO_COLOR") == null && System.console() != null
 }
 ```

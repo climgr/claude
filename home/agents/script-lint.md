@@ -172,6 +172,10 @@ Triple sync (`__help()` + man page + completions) is **only required for scripts
 
 **How to check:** if the script has a `__help()` function AND its source path in the repo is under `bin/` or a system bin directory, check that `man/{scriptname}.1` and `completions/_{scriptname}_completions.bash` exist in the repo. Flag if either is missing. Never flag based on where an install or deploy script copies the file.
 
+### Booleans
+
+- A value or reply read from env, a flag, config or a prompt is tested with `__is_true` / `__is_false`, never compared with a literal `yes`, `no`, `1`, `0`, `true`, `false` or `on`. Flag as `[BOOL]`. A variable the script itself sets and only it reads (an internal state flag) is not a read boolean.
+
 ### Exit and return codes
 
 - **Bare `exit` (no code)** — flag always. Use `exit 0` for explicit success, `exit 1` (or a sysexits code) for failure, or `exit "$?"` when intentionally propagating the last command's status. A bare `exit` makes the exit status depend on whatever ran last, which is rarely intentional.

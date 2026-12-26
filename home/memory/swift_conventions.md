@@ -181,8 +181,9 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 
 ```swift
 func resolveColor(_ flag: String) -> Bool {
-    if flag == "yes" { return true }
-    if flag == "no" { return false }
+    // isTruthy / isFalsey: boolean_conventions.md
+    if isTruthy(flag) { return true }
+    if isFalsey(flag) { return false }
     return ProcessInfo.processInfo.environment["NO_COLOR"] == nil && isatty(1) != 0
 }
 ```

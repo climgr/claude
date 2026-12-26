@@ -316,7 +316,7 @@ Never hardcode specific version numbers in spec or template files — they go st
 - **No `-musl` suffix** — never include `-musl` in the output binary name; the binary naming schema is `{name}-{GOOS}-{GOARCH}` regardless of libc used to build
 - **No `go build` on host** — always via `make build`, `make test` (Docker internally)
 - **No external cron** — never depend on host cron or systemd timers for application-level scheduling. Use in-process scheduling only: `time.Ticker` or `time.Sleep` loop for simple periodic tasks; `go-co-op/gocron/v2` for multiple jobs or cron-expression scheduling.
-- **No `strconv.ParseBool()`** — use `config.ParseBool()` which handles 40+ variations
+- **No `strconv.ParseBool()`** — use `config.ParseBool()`; no literal boolean comparisons (`boolean_conventions.md`)
 - **No client-side rendering** — server-side Go templates only
 - **Single static binary** — `go:embed` for assets; zero runtime file deps
 - **Go embed** — assets bundled at build time; binary works air-gapped
@@ -394,14 +394,14 @@ Every Go TUI/CLI binary must honor the `NO_COLOR` environment variable ([no-colo
 
 ```go
 // Color resolution order (highest precedence first):
-// 1. --color=no  or  --color=yes
+// 1. --color=off  or  --color=on (any truthy/falsey word)
 // 2. NO_COLOR env var present (any value) → disable color and emojis
 // 3. --color=auto → check os.Stdout isatty
 func resolveColor(flag string) bool {
-    switch flag {
-    case "yes":
+    switch {
+    case config.IsTruthy(flag):
         return true
-    case "no":
+    case config.IsFalsey(flag):
         return false
     // "auto"
     default:
