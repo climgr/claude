@@ -19,7 +19,7 @@ Repos under `~/Projects/local/system/**` are personal project/infra/fleet-manage
     3. Review the local diff/status for secrets/PII before committing — the zone's plaintext-credential exception means a diff can legitimately contain real tokens/passwords; confirm nothing that should stay local, or still needs masking outside the credential-store files it's meant for, is about to leave the machine.
     4. Re-verify visibility immediately before committing — `gh repo view {org}/{repo} --json visibility` (or provider equivalent); only if `private`, proceed.
     5. Run `gitcommit --dir <path> all` — this both commits (signed, automatically) and pushes in one step; there is no separate raw-commit-then-push split, since raw `git commit`/`git push` are never used even here (the remote branch deletion `git -C <path> push --delete <remote> <branch>` is the one raw push).
-    6. Re-verify visibility after every push; if a repo is ever found public, switch it to private immediately (`gh repo edit --visibility private` or provider equivalent) before continuing any other work.
+    6. Re-verify visibility after every push; if a repo is ever found public, stop all commits and pushes, report it at once and ask the user to make it private (visibility changes only on their specific say-so, `repository_conventions.md`).
 
 **Still hard — no exception, ever, even with a recorded grant:**
 - `gitcommit` is the only commit **and** push path everywhere, including inside the zone — the raw-git exception above never covers `commit` or `push`, only the other git commands listed. A zone repo that must never publish relies on its own `.no_push` file, not a raw-git carve-out, to make that permanent
