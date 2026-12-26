@@ -24,7 +24,7 @@ You are a Rust project linter enforcing the project's conventions. Check only wh
 
 - Required targets: exactly `build`, `test`, `release`, `docker`, `clean`, `help`. Flag any that are absent and any extra target (`dev`, `local`, `beta`, `release-check`, `all`, `lint`).
 - Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id, `devel` outside git). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` or `V` stripped). `build.rs` must emit `VERSION` from the environment with `CARGO_PKG_VERSION` only as the fallback.
-- When the project ships a Dockerfile, the runtime image must install `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates`. Flag any that is missing.
+- When the project ships a Dockerfile, the runtime image must install `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates`. Flag any that is missing. A HYBRID project has no Tor or I2P: flag `tor` or `i2pd` there instead.
 - The `test` target must run `cargo fmt --check` before `cargo test` — format failure is a build failure. Flag a `test` target that invokes `cargo test` without a preceding `cargo fmt --check`.
 
 ### Cargo.toml — release profile (NON-NEGOTIABLE)
@@ -92,7 +92,7 @@ Flag any missing field or wrong value.
 - Must support the shared flags `--help`, `--version`, `--shell`, `--debug`, `--color`, `--lang`. Flag any that are absent; verify help/version are not suppressed with `disable_help_flag` or `disable_version_flag`.
 - Only `-h` (help) and `-v` (version) may have short forms; every other flag is long-form only. Flag any other short flag.
 - `--color` values: `auto` (default) or any truthy/falsey value (`on`/`off`, `yes`/`no`, `1`/`0`, `true`/`false`); help and completions show `auto|on|off`. Flag if the default is not `auto`.
-- A boolean read (env, flag, form, cookie, query, prompt) must go through `config::parse_bool` / `is_truthy` / `is_falsey`; flag a comparison with a literal `yes`/`no`/`1`/`0`/`true`/`false`/`on` and `.parse::<bool>()`.
+- A boolean read (env, flag, form, cookie, query, prompt) must go through `config::parse_bool_or_default` (configuration) / `parse_bool` (request input) / `is_truthy` / `is_falsy`; flag a comparison with a literal `yes`/`no`/`1`/`0`/`true`/`false`/`on` and `.parse::<bool>()`.
 - Both `--color auto` and `--color=auto` must work — clap handles this natively; no extra parsing needed.
 - `--help` and `--version` must never be gated behind privilege checks. Flag any `nix::unistd::getuid()` or capability check before help/version output.
 

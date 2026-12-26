@@ -36,8 +36,8 @@ inactive noway never none
 
 ## Helper names
 
-- Go: `config.ParseBool(s, default)`, `config.IsTruthy`, `config.IsFalsey` (never `strconv.ParseBool`)
-- Rust: `config::parse_bool(s, default)`, `config::is_truthy`, `config::is_falsey`
+- Go: `config.ParseBoolOrDefault()` for configuration input (files, environment, flags), `config.ParseBool()` for request input, `config.IsTruthy()` / `config.IsFalsy()` only where an empty or invalid value simply means no (never `strconv.ParseBool`)
+- Rust: `config::parse_bool_or_default` for configuration input, `config::parse_bool` for request input, `config::is_truthy` / `config::is_falsy` only where empty or invalid means no
 - Kotlin/Android: `String.isTruthy()`, `String.isFalsey()`
 - Shell: `__is_true`, `__is_false` (see `script_conventions.md`)
 - Other languages: an `is_truthy` / `is_falsey` pair in the language's naming style

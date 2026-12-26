@@ -274,8 +274,8 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 - Internal port is always 80; host mapping is in `docker-compose.yml`
 - `docker/rootfs/` mirrors Linux FHS — files placed there are `COPY`'d into the image at `/`
 - `apk add --no-cache` — never without `--no-cache`
-- **Image contract** — EVERY image the project ships (release, `:devel`, the all-in-one Debian image, any variant) installs `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates` in its FINAL stage; the server template images also install `git`. `tor` and `i2pd` are installed even though I2P is opt-in: a missing package is an image bug, never a runtime fallback. A project may ADD packages, never remove these
-- **Image check** — after every build, CI and `tests/docker.sh` run `docker run --rm --entrypoint sh {image} -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'` and fail on any missing command
+- **Image contract** — EVERY image the project ships (release, `:devel`, the all-in-one Debian image, any variant) installs `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates` in its FINAL stage; the server template images also install `git`. HYBRID has no Tor or I2P: its images install `bash`, `curl`, `tini`, `tzdata` and `ca-certificates`, and never `tor` or `i2pd`. `tor` and `i2pd` are installed even though I2P is opt-in: a missing package is an image bug, never a runtime fallback. A project may ADD packages, never remove these
+- **Image check** — after every build, CI and `tests/docker.sh` run `docker run --rm --entrypoint sh {image} -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'` (HYBRID: without `tor i2pd`) and fail on any missing command
 - No secrets, credentials, or `.env` values baked into the image
 
 ## Runtime User
@@ -293,27 +293,17 @@ set -eo pipefail
 APP_NAME="{project_name}"
 APP_BIN="/usr/local/bin/${APP_NAME}"
 
-__is_true() {
-  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
-  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|\
-  yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|\
-  approve|confirm|permit|include|active|sure|totally|always) return 0 ;;
-  *) return 1 ;;
-  esac
-}
-
 export TZ="${TZ:-America/New_York}"
 export CONFIG_DIR="${CONFIG_DIR:-/config/${APP_NAME}}"
 export DATA_DIR="${DATA_DIR:-/data/${APP_NAME}}"
 
 flags=(--port "${PORT:-80}")
-# __is_true holds the one list of truthy words (script_conventions.md)
-__is_true "${DEBUG:-}" && flags+=(--debug)
 
 exec "${APP_BIN}" --address "${LISTEN:-[::]}" "${flags[@]}" "$@"
 ```
 
 Rules:
+- Builds flags from `LISTEN` and `PORT` only; the binary reads `DEBUG` itself
 - Ends with `exec` of the binary, which then handles signals itself; trap signals only to stop helper services before that
 - Never creates directories, users or permissions and never manages Tor — the binary does
 - All customization goes here; never change `ENTRYPOINT` or `CMD`

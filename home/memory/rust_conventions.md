@@ -337,7 +337,7 @@ fn resolve_color(flag: &str) -> bool {
     if config::is_truthy(flag) {
         return true;
     }
-    if config::is_falsey(flag) {
+    if config::is_falsy(flag) {
         return false;
     }
     // "auto"

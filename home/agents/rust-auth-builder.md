@@ -502,8 +502,19 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     owner_type      TEXT NOT NULL CHECK(owner_type IN ('user','org')),
     owner_id        INTEGER NOT NULL,
     verified        INTEGER NOT NULL DEFAULT 0,
-    -- set TXT _verify.{domain} to this value
-    verify_token    TEXT UNIQUE NOT NULL,
+    -- public DNS challenge: set TXT _verify.{domain} to this value; empty on a covered name
+    verify_token    TEXT NOT NULL DEFAULT '',
+    -- what the domain serves; '' is the owner's main namespace
+    target_type     TEXT NOT NULL DEFAULT '',
+    target_id       INTEGER,
+    -- whether the name serves the web UI and API
+    web_enabled     INTEGER NOT NULL DEFAULT 1,
+    -- whether this verified name covers the names under it
+    cover_subdomains INTEGER NOT NULL DEFAULT 1,
+    -- the verified domain covering this name; NULL when verified itself
+    parent_id       INTEGER REFERENCES custom_domains(id) ON DELETE CASCADE,
+    -- "" or a reason such as 'covering_off'
+    suspended_reason TEXT NOT NULL DEFAULT '',
     ssl_enabled     INTEGER NOT NULL DEFAULT 0,
     -- none, pending, active, expired, error
     ssl_status      TEXT NOT NULL DEFAULT 'none',
@@ -1561,7 +1572,17 @@ pub struct CustomDomain {
     #[serde(skip_serializing)]
     pub owner_id: i64,
     pub verified: bool,
+    // public DNS challenge; empty on a covered name
     pub verify_token: String,
+    // "" = the owner's main namespace
+    pub target_type: String,
+    pub target_id: Option<i64>,
+    pub web_enabled: bool,
+    pub cover_subdomains: bool,
+    // set on a name covered by a verified parent
+    pub parent_id: Option<i64>,
+    // "" or a reason such as "covering_off"
+    pub suspended_reason: String,
     pub ssl_enabled: bool,
     // "none" | "pending" | "active" | "expired" | "error"
     pub ssl_status: String,
@@ -2485,8 +2506,15 @@ impl Page {
 pub struct Input<T>(pub T);
 
 // The fields a form sends as a checkbox or hidden flag.
-const FORM_BOOLEANS: [&str; 6] =
-    ["acknowledged", "show_email", "show_orgs", "org_visibility", "allow_invites", "reduce_motion"];
+const FORM_BOOLEANS: [&str; 7] = [
+    "acknowledged",
+    "show_email",
+    "show_orgs",
+    "org_visibility",
+    "allow_invites",
+    "reduce_motion",
+    "cover_subdomains",
+];
 
 fn invalid_body() -> Response {
     err(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Request body is not valid")
@@ -2504,7 +2532,11 @@ fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
             }
             continue;
         }
-        let value = if key == "replacement_role_id" {
+        // An empty number field leaves the value unset.
+        if key == "target_id" && value.is_empty() {
+            continue;
+        }
+        let value = if key == "replacement_role_id" || key == "target_id" {
             serde_json::Value::from(value.parse::<i64>().unwrap_or_default())
         } else if FORM_BOOLEANS.contains(&key.as_ref()) {
             let Ok(on) = crate::config::parse_bool(&value, false) else {
@@ -7120,7 +7152,17 @@ pub async fn accept_invite(
 
 ### Feature 5 — Domain handler (`src/handlers/domain.rs`)
 
-Routes, all behind `require_user`, once under `/api/{api_version}/users/domains` and once under `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` · `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` · `GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.rs`, below).
+Routes, all behind `require_user`, once under `/api/{api_version}/users/domains` and once under `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` · `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` · `POST {base}/{domain}/target` · `POST {base}/{domain}/subdomains` · `GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.rs`, below).
+
+A custom domain is a web domain (email or DNS hosting are separate features). Verifying it covers
+every name under it: the owner adds such a name and it is created already verified, without its own
+TXT record and outside the domain limit (`features.custom_domains.max_domains_per_user` 5,
+`max_domains_per_org` 20, `0` unlimited), unless `cover_subdomains` is off. The most specific
+verified domain wins. Each domain serves one target: the owner's main namespace, or a resource the
+project declares domain-targetable. `AppState` carries `targets: Option<Arc<dyn DomainTargets>>`
+(`None` when the project declares none). When such a resource is deleted or moved, the project calls
+`set_domain_target(id, "", None)`. Routing by `Host` is the project's, reading
+`target_type`/`target_id` from active, web-enabled rows.
 
 ```rust
 use crate::handlers::response::Page;
@@ -7131,9 +7173,10 @@ use axum::{
     response::Response,
     Extension,
 };
+use async_trait::async_trait;
 use hickory_resolver::{config::{ResolverConfig, ResolverOpts}, TokioAsyncResolver};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
 use crate::handlers::response::{created, err, ok, ok_empty, server_error};
@@ -7186,17 +7229,98 @@ fn server_host(state: &AppState) -> String {
 }
 
 // The ownership record and where to route the domain.
-fn dns_instructions(state: &AppState, domain: &str, token: &str) -> serde_json::Value {
+fn dns_instructions(state: &AppState, d: &CustomDomain) -> Value {
     let target = server_host(state);
     let routing = if target.is_empty() {
         json!({"instructions": "Routing cannot be shown yet."})
     } else {
         json!({"target": target, "instructions": format!("Add a CNAME record pointing to {target}.")})
     };
+    // A covered name needs no TXT record.
+    if d.parent_id.is_some() {
+        return json!({ "routing": routing });
+    }
     json!({
-        "verification": {"type": "TXT", "name": format!("_verify.{domain}"), "value": token},
+        "verification": {"type": "TXT", "name": format!("_verify.{}", d.domain), "value": d.verify_token},
         "routing": routing,
     })
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct DomainTarget {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: i64,
+}
+
+#[async_trait]
+pub trait DomainTargets: Send + Sync {
+    // Whether the owner ("user" or "org") holds this domain-targetable resource.
+    async fn owns_target(&self, owner_type: &str, owner_id: i64, target: &DomainTarget) -> anyhow::Result<bool>;
+}
+
+// The response shape of a domain.
+fn domain_view(d: &CustomDomain) -> Value {
+    let status = if !d.suspended_reason.is_empty() {
+        "suspended"
+    } else if d.verified {
+        "active"
+    } else {
+        "pending"
+    };
+    let target = d.target_id.filter(|_| !d.target_type.is_empty()).map(|id| DomainTarget { kind: d.target_type.clone(), id });
+    json!({
+        "id": d.id,
+        "domain": d.domain,
+        "target": target,
+        "cover_subdomains": d.cover_subdomains,
+        "status": status,
+        "verification_status": if d.verified { "verified" } else { "pending" },
+        "verification_token": d.verify_token,
+        "ssl_enabled": d.ssl_enabled,
+        "suspended_reason": d.suspended_reason,
+    })
+}
+
+// 404 unless the resource is domain-targetable and belongs to the owner.
+async fn owns_target(state: &AppState, owner_type: &str, owner_id: i64, target: &DomainTarget) -> Result<(), Response> {
+    let owned = match &state.targets {
+        Some(targets) => targets.owns_target(owner_type, owner_id, target).await.map_err(|_| server_error())?,
+        None => false,
+    };
+    owned.then_some(()).ok_or_else(|| err(StatusCode::NOT_FOUND, "NOT_FOUND", "Target not found"))
+}
+
+// The owner's verified domain that covers `name`. The most specific verified domain above decides.
+async fn covering_parent(state: &AppState, name: &str, owner_type: &str, owner_id: i64) -> Result<Option<i64>, Response> {
+    let mut rest = name;
+    while let Some((_, parent)) = rest.split_once('.').filter(|(_, parent)| parent.contains('.')) {
+        rest = parent;
+        let found = state.db.get_domain(parent).await.map_err(|_| server_error())?;
+        let Some(d) = found.filter(|d| d.verified && d.parent_id.is_none()) else {
+            continue;
+        };
+        let usable = d.owner_type == owner_type
+            && d.owner_id == owner_id
+            && d.cover_subdomains
+            && d.suspended_reason.is_empty();
+        return Ok(usable.then_some(d.id));
+    }
+    Ok(None)
+}
+
+// DOMAIN_LIMIT when the owner holds the maximum of names it verified itself; 0 is unlimited.
+async fn under_domain_limit(state: &AppState, owner_type: &str, owner_id: i64) -> Result<(), Response> {
+    let domains = &state.cfg.server.auth.domains;
+    let limit = if owner_type == "org" { domains.max_per_org } else { domains.max_per_user };
+    if limit == 0 {
+        return Ok(());
+    }
+    let owned = state.db.list_domains(owner_type, owner_id).await.map_err(|_| server_error())?;
+    if owned.iter().filter(|d| d.parent_id.is_none()).count() >= limit {
+        return Err(err(StatusCode::BAD_REQUEST, "DOMAIN_LIMIT", "Domain limit reached"));
+    }
+    Ok(())
 }
 
 fn rfc3339(unix: i64) -> String {
@@ -7215,7 +7339,7 @@ pub async fn list_domains(
         Err(res) => return res,
     };
     match state.db.list_domains(owner_type, owner_id).await {
-        Ok(domains) => page.respond(&domains),
+        Ok(domains) => page.respond(&domains.iter().map(domain_view).collect::<Vec<_>>()),
         Err(_) => server_error(),
     }
 }
@@ -7223,6 +7347,8 @@ pub async fn list_domains(
 #[derive(Debug, Deserialize)]
 pub struct AddDomainRequest {
     pub domain: String,
+    #[serde(default)]
+    pub target: Option<DomainTarget>,
 }
 
 // POST {base}
@@ -7248,21 +7374,125 @@ pub async fn add_domain(
         Ok(Some(_)) => return err(StatusCode::CONFLICT, "DOMAIN_EXISTS", "Domain already registered"),
         Err(_) => return server_error(),
     }
-    let Ok(verify_token) = new_session_id() else {
-        return server_error();
+    if let Some(target) = &body.target {
+        if let Err(res) = owns_target(&state, owner_type, owner_id, target).await {
+            return res;
+        }
+    }
+    let parent_id = match covering_parent(&state, &domain, owner_type, owner_id).await {
+        Ok(parent_id) => parent_id,
+        Err(res) => return res,
+    };
+    let verify_token = if parent_id.is_some() {
+        String::new()
+    } else {
+        if let Err(res) = under_domain_limit(&state, owner_type, owner_id).await {
+            return res;
+        }
+        let Ok(token) = new_session_id() else {
+            return server_error();
+        };
+        token
     };
     let now = chrono::Utc::now().timestamp();
-    let Ok(id) = state.db.create_domain(&domain, owner_type, owner_id, &verify_token, now).await else {
+    let (target_type, target_id) = body.target.map_or_else(|| (String::new(), None), |t| (t.kind, Some(t.id)));
+    let mut record = CustomDomain {
+        id: 0,
+        domain,
+        owner_type: owner_type.to_string(),
+        owner_id,
+        verified: parent_id.is_some(),
+        verify_token,
+        target_type,
+        target_id,
+        web_enabled: true,
+        cover_subdomains: true,
+        parent_id,
+        suspended_reason: String::new(),
+        ssl_enabled: false,
+        ssl_status: "none".to_string(),
+        ssl_challenge: None,
+        ssl_provider: None,
+        ssl_credentials: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
+        ssl_issued_at: None,
+        ssl_expires_at: None,
+        ssl_last_error: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let Ok(id) = state.db.create_domain(&record).await else {
         return server_error();
     };
-    created(json!({
-        "id": id,
-        "domain": domain,
-        "status": "pending",
-        "verification_status": "pending",
-        "verification_token": verify_token,
-        "dns_instructions": dns_instructions(&state, &domain, &verify_token),
-    }))
+    record.id = id;
+    let mut view = domain_view(&record);
+    view["dns_instructions"] = dns_instructions(&state, &record);
+    created(view)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DomainTargetRequest {
+    // the JSON form; a browser form sends target_type and target_id (both empty: main namespace)
+    pub target: Option<DomainTarget>,
+    pub target_type: String,
+    pub target_id: i64,
+}
+
+// POST {base}/{domain}/target
+pub async fn set_domain_target(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
+    Input(body): Input<DomainTargetRequest>,
+) -> Response {
+    let mut record = match owned_domain(&state, &params, user_id).await {
+        Ok(record) => record,
+        Err(res) => return res,
+    };
+    let form = (!body.target_type.is_empty()).then(|| DomainTarget { kind: body.target_type, id: body.target_id });
+    let target = body.target.or(form);
+    if let Some(target) = &target {
+        if let Err(res) = owns_target(&state, &record.owner_type, record.owner_id, target).await {
+            return res;
+        }
+    }
+    (record.target_type, record.target_id) = target.map_or_else(|| (String::new(), None), |t| (t.kind, Some(t.id)));
+    match state.db.set_domain_target(record.id, &record.target_type, record.target_id).await {
+        Ok(()) => ok(domain_view(&record)),
+        Err(_) => server_error(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DomainCoveringRequest {
+    pub cover_subdomains: Option<bool>,
+}
+
+// POST {base}/{domain}/subdomains
+pub async fn set_domain_subdomains(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
+    Input(body): Input<DomainCoveringRequest>,
+) -> Response {
+    let mut record = match owned_domain(&state, &params, user_id).await {
+        Ok(record) => record,
+        Err(res) => return res,
+    };
+    let Some(cover) = body.cover_subdomains.filter(|_| record.parent_id.is_none()) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "cover_subdomains belongs to a domain you verified");
+    };
+    if !record.verified {
+        return err(StatusCode::BAD_REQUEST, "DOMAIN_NOT_VERIFIED", "Verify the domain first");
+    }
+    record.cover_subdomains = cover;
+    match state.db.set_domain_covering(record.id, cover).await {
+        Ok(()) => ok(domain_view(&record)),
+        Err(_) => server_error(),
+    }
 }
 
 // GET {base}/{domain}
@@ -7275,10 +7505,7 @@ pub async fn get_domain(
         Ok(record) => record,
         Err(res) => return res,
     };
-    match serde_json::to_value(&record) {
-        Ok(value) => ok(value),
-        Err(_) => server_error(),
-    }
+    ok(domain_view(&record))
 }
 
 // GET {base}/{domain}/dns
@@ -7288,7 +7515,7 @@ pub async fn domain_dns(
     params: RawPathParams,
 ) -> Response {
     match owned_domain(&state, &params, user_id).await {
-        Ok(record) => ok(dns_instructions(&state, &record.domain, &record.verify_token)),
+        Ok(record) => ok(dns_instructions(&state, &record)),
         Err(res) => res,
     }
 }
@@ -7319,6 +7546,10 @@ pub async fn verify_domain(
         Ok(record) => record,
         Err(res) => return res,
     };
+    // A covered name has no token: an empty TXT record must never verify anything.
+    if record.parent_id.is_some() || record.verify_token.is_empty() {
+        return ok(domain_view(&record));
+    }
     let resolver = match TokioAsyncResolver::tokio_from_system_conf() {
         Ok(resolver) => resolver,
         Err(_) => TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default()),
@@ -7359,7 +7590,7 @@ pub async fn verify_domain(
 }
 ```
 
-Once a domain is verified, SSL issuance is handled by the project's `rustls-acme` task (it picks up verified rows), not by this handler — the handler's job ends at flipping `verified`.
+Verification only flips `verified`; certificates come from the SSL routes below.
 
 #### Custom-domain SSL (`src/handlers/domain_ssl.rs`)
 
@@ -7758,8 +7989,15 @@ pub trait HandlerDb: Send + Sync {
     // Feature 5 — custom domains
     async fn list_domains(&self, owner_type: &str, owner_id: i64) -> sqlx::Result<Vec<crate::models::domain::CustomDomain>>;
     async fn get_domain(&self, domain: &str) -> sqlx::Result<Option<crate::models::domain::CustomDomain>>;
-    async fn create_domain(&self, domain: &str, owner_type: &str, owner_id: i64, verify_token: &str, now: i64) -> sqlx::Result<i64>;
+    // Stores every column of the new row and returns its id.
+    async fn create_domain(&self, domain: &crate::models::domain::CustomDomain) -> sqlx::Result<i64>;
+    // Also removes the names the domain covers.
     async fn delete_domain(&self, id: i64) -> sqlx::Result<()>;
+    // What the domain serves; "" and None are the main namespace.
+    async fn set_domain_target(&self, id: i64, target_type: &str, target_id: Option<i64>) -> sqlx::Result<()>;
+    // Stores cover_subdomains and, on the covered names, sets suspended_reason 'covering_off' when
+    // off and clears it when on, in one transaction.
+    async fn set_domain_covering(&self, id: i64, cover: bool) -> sqlx::Result<()>;
     async fn set_domain_verified(&self, id: i64, verified: bool, now: i64) -> sqlx::Result<()>;
     // Writes the ssl_* columns of the domain.
     async fn save_domain_ssl(&self, domain: &crate::models::domain::CustomDomain) -> sqlx::Result<()>;
@@ -8353,6 +8591,8 @@ Config keys follow the template layout (durations are written like `30d`, `24h`;
 | `session.user.max_age` | user session lifetime | `7d` |
 | `session.user.idle_timeout` | user idle timeout | `24h` |
 | `security.tokens.default_expiry` | expiry of a new token | `0` (never) |
+| `features.custom_domains.max_domains_per_user` | domains a user may verify | `5` |
+| `features.custom_domains.max_domains_per_org` | domains an organization may verify | `20` |
 
 `server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `limit.auth_failures.*` tunes the lockout and there is no `limit.auth.*`.
 
@@ -8370,6 +8610,15 @@ pub struct AuthConfig {
     pub partial_session_ttl: i64,
     // security.encryption_key, 32 bytes; encrypts TOTP secrets
     pub encryption_key: Vec<u8>,
+    pub domains: DomainsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DomainsConfig {
+    // default: 5; 0 = unlimited
+    pub max_per_user: usize,
+    // default: 20; 0 = unlimited
+    pub max_per_org: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

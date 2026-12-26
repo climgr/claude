@@ -496,8 +496,19 @@ CREATE TABLE IF NOT EXISTS custom_domains (
     owner_type      TEXT NOT NULL CHECK(owner_type IN ('user','org')),
     owner_id        INTEGER NOT NULL,
     verified        INTEGER NOT NULL DEFAULT 0,
-    -- set TXT _verify.{domain} to this value
-    verify_token    TEXT UNIQUE NOT NULL,
+    -- public DNS challenge: set TXT _verify.{domain} to this value; empty on a covered name
+    verify_token    TEXT NOT NULL DEFAULT '',
+    -- what the domain serves; '' is the owner's main namespace
+    target_type     TEXT NOT NULL DEFAULT '',
+    target_id       INTEGER,
+    -- whether the name serves the web UI and API
+    web_enabled     INTEGER NOT NULL DEFAULT 1,
+    -- whether this verified name covers the names under it
+    cover_subdomains INTEGER NOT NULL DEFAULT 1,
+    -- the verified domain covering this name; NULL when verified itself
+    parent_id       INTEGER REFERENCES custom_domains(id) ON DELETE CASCADE,
+    -- "" or a reason such as 'covering_off'
+    suspended_reason TEXT NOT NULL DEFAULT '',
     ssl_enabled     INTEGER NOT NULL DEFAULT 0,
     -- none, pending, active, expired, error
     ssl_status      TEXT NOT NULL DEFAULT 'none',
@@ -1438,6 +1449,14 @@ type CustomDomain struct {
     OwnerID     int64  `db:"owner_id" json:"-"`
     Verified    bool   `db:"verified" json:"verified"`
     VerifyToken string `db:"verify_token" json:"verify_token"`
+    // "" = the owner's main namespace
+    TargetType      string `db:"target_type" json:"target_type"`
+    TargetID        *int64 `db:"target_id" json:"target_id"`
+    WebEnabled      bool   `db:"web_enabled" json:"web_enabled"`
+    CoverSubdomains bool   `db:"cover_subdomains" json:"cover_subdomains"`
+    // set on a name covered by a verified parent
+    ParentID        *int64 `db:"parent_id" json:"parent_id"`
+    SuspendedReason string `db:"suspended_reason" json:"suspended_reason"`
     SSLEnabled  bool   `db:"ssl_enabled" json:"ssl_enabled"`
     // "none" (or empty) | "pending" | "active" | "expired" | "error"
     SSLStatus    string `db:"ssl_status" json:"ssl_status"`
@@ -2191,6 +2210,11 @@ var ErrConflict = errors.New("conflict")
 
 // Mailer sends transactional auth mail. Configured reports whether SMTP is set
 // up; when it is not, activation/reset links are returned to the caller instead.
+type DomainTargets interface {
+    // OwnsTarget reports whether the owner ("user" or "org") holds this domain-targetable resource.
+    OwnsTarget(ctx context.Context, ownerType string, ownerID int64, targetType string, targetID int64) (bool, error)
+}
+
 type CertIssuer interface {
     // ValidateProvider constructs the DNS provider without touching any record.
     ValidateProvider(provider string, credentials map[string]string) error
@@ -2213,6 +2237,8 @@ type Handler struct {
     Mail       Mailer
     // Certs is the project's ACME service; nil answers 503 SSL_UNAVAILABLE on the ssl routes
     Certs      CertIssuer
+    // Targets knows the resources a domain may serve; nil when the project declares none
+    Targets    DomainTargets
     Auth       config.AuthConfig
     ServerName string
     BaseURL    string
@@ -2313,13 +2339,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 // formLists repeat in a form (checkbox groups); formIntegers are decimal text.
 var (
     formLists    = map[string]bool{"permissions": true}
-    formIntegers = map[string]bool{"replacement_role_id": true}
+    formIntegers = map[string]bool{"replacement_role_id": true, "target_id": true}
 )
 
 // formBooleans are the fields a form sends as a checkbox or hidden flag.
 var formBooleans = map[string]bool{
     "acknowledged": true, "show_email": true, "show_orgs": true, "org_visibility": true,
-    "allow_invites": true, "reduce_motion": true,
+    "allow_invites": true, "reduce_motion": true, "cover_subdomains": true,
 }
 
 func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -2347,7 +2373,10 @@ func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
         case formLists[key]:
             fields[key] = values
         case formIntegers[key]:
-            fields[key] = json.Number(values[0])
+            // an empty field leaves the value unset
+            if values[0] != "" {
+                fields[key] = json.Number(values[0])
+            }
         default:
             fields[key] = values[0]
         }
@@ -2748,7 +2777,13 @@ type Store interface {
     ListDomains(ctx context.Context, ownerType string, ownerID int64) ([]model.CustomDomain, error)
     CreateDomain(ctx context.Context, d *model.CustomDomain) (int64, error)
     GetDomainByName(ctx context.Context, domain string) (*model.CustomDomain, error)
+    // DeleteDomain also removes the names the domain covers.
     DeleteDomain(ctx context.Context, id int64) error
+    // SetDomainTarget stores what the domain serves; "" and nil are the main namespace.
+    SetDomainTarget(ctx context.Context, id int64, targetType string, targetID *int64) error
+    // SetDomainCovering stores cover_subdomains and, on the covered names, sets suspended_reason
+    // 'covering_off' when off and clears it when on, in one transaction.
+    SetDomainCovering(ctx context.Context, id int64, cover bool) error
     SetDomainVerified(ctx context.Context, id, at int64) error
     // SaveDomainSSL writes the ssl_* columns of d.
     SaveDomainSSL(ctx context.Context, d *model.CustomDomain) error
@@ -7026,7 +7061,16 @@ func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
 Routes, all behind `RequireUser`, once under `/api/{api_version}/users/domains` and once under
 `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` ·
 `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` ·
+`POST {base}/{domain}/target` · `POST {base}/{domain}/subdomains` ·
 `GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.go`, below).
+
+A custom domain is a web domain (email or DNS hosting are separate features). Verifying it covers
+every name under it: the owner adds such a name and it is created already verified, without its own
+TXT record and outside the domain limit, unless `cover_subdomains` is off. The most specific
+verified domain wins. Each domain serves one target: the owner's main namespace, or a resource the
+project declares domain-targetable (`DomainTargets`). When such a resource is deleted or moved, the
+project calls `SetDomainTarget(id, "", nil)`. Routing by `Host` is the project's, reading
+`target_type`/`target_id` from active, web-enabled rows.
 
 ```go
 package handler
@@ -7074,11 +7118,111 @@ func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    writeList(w, r, domains)
+    views := make([]map[string]any, 0, len(domains))
+    for i := range domains {
+        views = append(views, domainView(&domains[i]))
+    }
+    writeList(w, r, views)
+}
+
+type domainTarget struct {
+    Type string `json:"type"`
+    ID   int64  `json:"id"`
 }
 
 type addDomainRequest struct {
-    Domain string `json:"domain"`
+    Domain string        `json:"domain"`
+    Target *domainTarget `json:"target"`
+}
+
+// domainView is the response shape of a domain.
+func domainView(d *model.CustomDomain) map[string]any {
+    status, verification := "pending", "pending"
+    if d.Verified {
+        status, verification = "active", "verified"
+    }
+    if d.SuspendedReason != "" {
+        status = "suspended"
+    }
+    var target any
+    if d.TargetType != "" && d.TargetID != nil {
+        target = domainTarget{Type: d.TargetType, ID: *d.TargetID}
+    }
+    return map[string]any{
+        "id": d.ID, "domain": d.Domain, "target": target, "cover_subdomains": d.CoverSubdomains,
+        "status": status, "verification_status": verification, "verification_token": d.VerifyToken,
+        "ssl_enabled": d.SSLEnabled, "suspended_reason": d.SuspendedReason,
+    }
+}
+
+// ownsTarget answers 404 unless the resource is domain-targetable and belongs to the owner.
+func (h *Handler) ownsTarget(w http.ResponseWriter, r *http.Request, ownerType string, ownerID int64, t domainTarget) bool {
+    owned := false
+    if h.Targets != nil {
+        var err error
+        if owned, err = h.Targets.OwnsTarget(r.Context(), ownerType, ownerID, t.Type, t.ID); err != nil {
+            writeInternal(w)
+            return false
+        }
+    }
+    if !owned {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Target not found")
+    }
+    return owned
+}
+
+// coveringParent returns the owner's verified domain that covers name, or nil. The most specific
+// verified domain above the name decides.
+func (h *Handler) coveringParent(ctx context.Context, name, ownerType string, ownerID int64) (*model.CustomDomain, error) {
+    for {
+        _, parent, found := strings.Cut(name, ".")
+        if !found || !strings.Contains(parent, ".") {
+            return nil, nil
+        }
+        name = parent
+        d, err := h.DB.GetDomainByName(ctx, name)
+        if errors.Is(err, ErrNotFound) {
+            continue
+        }
+        if err != nil {
+            return nil, err
+        }
+        if d == nil || !d.Verified || d.ParentID != nil {
+            continue
+        }
+        if d.OwnerType == ownerType && d.OwnerID == ownerID && d.CoverSubdomains && d.SuspendedReason == "" {
+            return d, nil
+        }
+        return nil, nil
+    }
+}
+
+// underDomainLimit answers DOMAIN_LIMIT when the owner already holds the maximum of names it
+// verified itself; covered names do not count and 0 is unlimited.
+func (h *Handler) underDomainLimit(w http.ResponseWriter, r *http.Request, ownerType string, ownerID int64) bool {
+    limit := h.Auth.Domains.MaxPerUser
+    if ownerType == "org" {
+        limit = h.Auth.Domains.MaxPerOrg
+    }
+    if limit <= 0 {
+        return true
+    }
+    domains, err := h.DB.ListDomains(r.Context(), ownerType, ownerID)
+    if err != nil {
+        writeInternal(w)
+        return false
+    }
+    own := 0
+    for i := range domains {
+        if domains[i].ParentID == nil {
+            own++
+        }
+    }
+    if own >= limit {
+        writeErr(w, http.StatusBadRequest, "DOMAIN_LIMIT", "Domain limit reached")
+        return false
+    }
+    return true
 }
 
 // serverHost is the host name of the server's own base URL.
@@ -7098,6 +7242,10 @@ func (h *Handler) dnsInstructions(d *model.CustomDomain) map[string]any {
             "target":       target,
             "instructions": "Add a CNAME record pointing to " + target + ".",
         }
+    }
+    // A covered name needs no TXT record.
+    if d.ParentID != nil {
+        return map[string]any{"routing": routing}
     }
     return map[string]any{
         "verification": map[string]any{"type": "TXT", "name": "_verify." + d.Domain, "value": d.VerifyToken},
@@ -7133,33 +7281,111 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
         writeErr(w, http.StatusConflict, "DOMAIN_EXISTS", "Domain already registered")
         return
     }
-    verifyToken, err := model.NewSessionID()
+    if req.Target != nil && !h.ownsTarget(w, r, ownerType, ownerID, *req.Target) {
+        return
+    }
+    parent, err := h.coveringParent(r.Context(), domain, ownerType, ownerID)
     if err != nil {
         writeInternal(w)
         return
     }
     now := time.Now().Unix()
     record := &model.CustomDomain{
-        Domain:      domain,
-        OwnerType:   ownerType,
-        OwnerID:     ownerID,
-        VerifyToken: verifyToken,
-        CreatedAt:   now,
-        UpdatedAt:   now,
+        Domain:          domain,
+        OwnerType:       ownerType,
+        OwnerID:         ownerID,
+        WebEnabled:      true,
+        CoverSubdomains: true,
+        CreatedAt:       now,
+        UpdatedAt:       now,
+    }
+    if req.Target != nil {
+        record.TargetType, record.TargetID = req.Target.Type, &req.Target.ID
+    }
+    if parent != nil {
+        record.ParentID, record.Verified = &parent.ID, true
+    } else {
+        if !h.underDomainLimit(w, r, ownerType, ownerID) {
+            return
+        }
+        if record.VerifyToken, err = model.NewSessionID(); err != nil {
+            writeInternal(w)
+            return
+        }
     }
     id, err := h.DB.CreateDomain(r.Context(), record)
     if err != nil {
         writeInternal(w)
         return
     }
-    writeOK(w, http.StatusCreated, map[string]any{
-        "id":                  id,
-        "domain":              domain,
-        "status":              "pending",
-        "verification_status": "pending",
-        "verification_token":  verifyToken,
-        "dns_instructions":    h.dnsInstructions(record),
-    })
+    record.ID = id
+    view := domainView(record)
+    view["dns_instructions"] = h.dnsInstructions(record)
+    writeOK(w, http.StatusCreated, view)
+}
+
+type domainTargetRequest struct {
+    // the JSON form; a browser form sends target_type and target_id (both empty: main namespace)
+    Target     *domainTarget `json:"target"`
+    TargetType string        `json:"target_type"`
+    TargetID   int64         `json:"target_id"`
+}
+
+// SetDomainTarget handles POST {base}/{domain}/target.
+func (h *Handler) SetDomainTarget(w http.ResponseWriter, r *http.Request) {
+    domain, ok := h.loadOwnedDomain(w, r)
+    if !ok {
+        return
+    }
+    var req domainTargetRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.Target == nil && req.TargetType != "" {
+        req.Target = &domainTarget{Type: req.TargetType, ID: req.TargetID}
+    }
+    domain.TargetType, domain.TargetID = "", nil
+    if req.Target != nil {
+        if !h.ownsTarget(w, r, domain.OwnerType, domain.OwnerID, *req.Target) {
+            return
+        }
+        domain.TargetType, domain.TargetID = req.Target.Type, &req.Target.ID
+    }
+    if err := h.DB.SetDomainTarget(r.Context(), domain.ID, domain.TargetType, domain.TargetID); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, domainView(domain))
+}
+
+type domainCoveringRequest struct {
+    CoverSubdomains *bool `json:"cover_subdomains"`
+}
+
+// SetDomainSubdomains handles POST {base}/{domain}/subdomains.
+func (h *Handler) SetDomainSubdomains(w http.ResponseWriter, r *http.Request) {
+    domain, ok := h.loadOwnedDomain(w, r)
+    if !ok {
+        return
+    }
+    var req domainCoveringRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.CoverSubdomains == nil || domain.ParentID != nil {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "cover_subdomains belongs to a domain you verified")
+        return
+    }
+    if !domain.Verified {
+        writeErr(w, http.StatusBadRequest, "DOMAIN_NOT_VERIFIED", "Verify the domain first")
+        return
+    }
+    if err := h.DB.SetDomainCovering(r.Context(), domain.ID, *req.CoverSubdomains); err != nil {
+        writeInternal(w)
+        return
+    }
+    domain.CoverSubdomains = *req.CoverSubdomains
+    writeOK(w, http.StatusOK, domainView(domain))
 }
 
 // loadOwnedDomain fetches the path domain; another owner's domain is 404.
@@ -7189,7 +7415,7 @@ func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
     if !ok {
         return
     }
-    writeOK(w, http.StatusOK, domain)
+    writeOK(w, http.StatusOK, domainView(domain))
 }
 
 // DeleteDomain handles DELETE {base}/{domain}.
@@ -7210,6 +7436,11 @@ func (h *Handler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) VerifyDomain(w http.ResponseWriter, r *http.Request) {
     domain, ok := h.loadOwnedDomain(w, r)
     if !ok {
+        return
+    }
+    // A covered name has no token: an empty TXT record must never verify anything.
+    if domain.ParentID != nil || domain.VerifyToken == "" {
+        writeOK(w, http.StatusOK, domainView(domain))
         return
     }
     ctx, cancel := context.WithTimeout(r.Context(), dnsVerifyTimeout)
@@ -7965,6 +8196,8 @@ Config keys follow the template layout (durations are written like `30d`, `24h`;
 | `session.user.max_age` | user session lifetime | `7d` |
 | `session.user.idle_timeout` | user idle timeout | `24h` |
 | `security.tokens.default_expiry` | expiry of a new token | `0` (never) |
+| `features.custom_domains.max_domains_per_user` | domains a user may verify | `5` |
+| `features.custom_domains.max_domains_per_org` | domains an organization may verify | `20` |
 
 `server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `limit.auth_failures.*` tunes the lockout and there is no `limit.auth.*`.
 
@@ -7977,6 +8210,14 @@ type AuthConfig struct {
     Tokens  TokensAuthConfig
     // default: 300 (5m); seconds, 60-900: user.auth.partial_session_ttl
     PartialSessionTTL int
+    Domains           DomainsConfig
+}
+
+type DomainsConfig struct {
+    // default: 5; 0 = unlimited
+    MaxPerUser int
+    // default: 20; 0 = unlimited
+    MaxPerOrg  int
 }
 
 type AdminAuthConfig struct {
@@ -8493,6 +8734,48 @@ func (s *domainStore) GetDomainByName(context.Context, string) (*model.CustomDom
     return nil, ErrNotFound
 }
 func (s *domainStore) CreateDomain(context.Context, *model.CustomDomain) (int64, error) { return 1, nil }
+
+type coveringStore struct {
+    stubStore
+    parent  *model.CustomDomain
+    created *model.CustomDomain
+}
+
+func (s *coveringStore) GetDomainByName(_ context.Context, name string) (*model.CustomDomain, error) {
+    if name == s.parent.Domain {
+        return s.parent, nil
+    }
+    return nil, ErrNotFound
+}
+
+func (s *coveringStore) CreateDomain(_ context.Context, d *model.CustomDomain) (int64, error) {
+    s.created = d
+    return 2, nil
+}
+
+func (s *coveringStore) ListDomains(context.Context, string, int64) ([]model.CustomDomain, error) {
+    return []model.CustomDomain{*s.parent}, nil
+}
+
+// TestVerifiedDomainCoversItsSubdomains pins that a covered name needs no TXT record.
+func TestVerifiedDomainCoversItsSubdomains(t *testing.T) {
+    store := &coveringStore{parent: &model.CustomDomain{ID: 1, Domain: "mycompany.org", OwnerType: "user", Verified: true, CoverSubdomains: true}}
+    h := newTestHandler(store)
+    h.Auth.Domains.MaxPerUser = 1
+    w := postJSON(h.AddDomain, "/api/v1/users/domains", `{"domain":"api.mycompany.org"}`)
+    if w.Code != http.StatusCreated || store.created.ParentID == nil || !store.created.Verified || store.created.VerifyToken != "" {
+        t.Fatalf("covered add: status = %d (%q)", w.Code, w.Body.String())
+    }
+    store.parent.CoverSubdomains = false
+    w = postJSON(h.AddDomain, "/api/v1/users/domains", `{"domain":"web.mycompany.org"}`)
+    if decodeEnvelope(t, w)["error"] != "DOMAIN_LIMIT" {
+        t.Fatalf("uncovered add over the limit: %q", w.Body.String())
+    }
+    w = postJSON(h.AddDomain, "/api/v1/users/domains", `{"domain":"other.org","target":{"type":"site","id":1}}`)
+    if w.Code != http.StatusNotFound {
+        t.Fatalf("unknown target: status = %d (%q)", w.Code, w.Body.String())
+    }
+}
 
 // TestPrivateProfileIsNotFound pins that privacy never reveals the account.
 func TestPrivateProfileIsNotFound(t *testing.T) {
@@ -10007,7 +10290,7 @@ row per outcome:
 - `ListOrgs`, `CreateOrg`, `GetOrg`, `UpdateOrg`, `DeleteOrg`, `ListOrgMembers`,
   `AddOrgMember`, `ChangeOrgMemberRole`, `RemoveOrgMember`, `CreateOrgInvite`,
   `AcceptOrgInvite`
-- `ListDomains`, `AddDomain`, `GetDomain`, `DeleteDomain`, `VerifyDomain`
+- `ListDomains`, `AddDomain`, `GetDomain`, `DeleteDomain`, `VerifyDomain`, `SetDomainTarget`, `SetDomainSubdomains`
 
 For handlers behind `RequireAdmin`/`RequireUser`, inject the identity the
 middleware would have set before calling the handler:
