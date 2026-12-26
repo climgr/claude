@@ -10,7 +10,7 @@ When the user says to rename a project or repository, or move it to another orga
 
 - **Change:** every reference the project's naming rules say a rename changes, the remote repository's name or owner, the `origin` URL, and the description, website and topics
 - **Record:** add a `TODO.AI.md` item with the old and new organization and name, the current directory, the directory the path pattern expects, and the `mv` command for the user
-- **While the directory is still old:** the new names are current. Never derive a name, organization or path from the old directory, and never change a new name back to match it
+- **While the directory is still old:** the new names are current. Take them from `IDEA.md` and the `origin` URL, never from the directory name, and never change a new name back to match the directory
 - **After the user moves it:** when the directory matches the recorded path, remove the item
 
 # Repository metadata
