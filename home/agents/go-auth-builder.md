@@ -2784,10 +2784,14 @@ type Store interface {
     SetDomainWeb(ctx context.Context, id int64, enabled bool) error
     // SetDomainTarget stores what the domain serves; "" and nil are the main namespace.
     SetDomainTarget(ctx context.Context, id int64, targetType string, targetID *string) error
-    // SetDomainCovering stores cover_subdomains and, on the covered names, sets suspended_reason
-    // 'covering_off' when off and clears it when on, in one transaction.
+    // SetDomainCovering stores cover_subdomains and, on the covered names, in one transaction:
+    // off sets suspended_reason 'covering_off' where it is empty; on clears it only where it is
+    // 'covering_off'.
     SetDomainCovering(ctx context.Context, id int64, cover bool) error
+    // SetDomainVerified also clears parent_id and a 'covering_off' suspension: a name verified
+    // with its own TXT record is no longer covered.
     SetDomainVerified(ctx context.Context, id, at int64) error
+    SetDomainToken(ctx context.Context, id int64, token string) error
     // SaveDomainSSL writes the ssl_* columns of d.
     SaveDomainSSL(ctx context.Context, d *model.CustomDomain) error
     // ListDomainsForRenewal returns verified, SSL-enabled, web-enabled domains expiring before the time.
@@ -7075,7 +7079,9 @@ project declares domain-targetable (`DomainTargets`). When such a resource is de
 project calls `SetDomainTarget(id, "", nil)`. Routing by `Host` is the project's, reading
 `target_type`/`target_id` from active, web-enabled rows.
 With web use off the name answers `404` for web, gets no certificate renewal and is never a
-canonical domain.
+canonical domain. A name with a row of its own is decided by that row alone (status and web use);
+covering applies only where there is no row. Switching covering back on restores only the names
+suspended for that reason, and such a name verified with its own TXT record stops being covered.
 
 ```go
 package handler
@@ -7253,7 +7259,7 @@ func (h *Handler) dnsInstructions(d *model.CustomDomain) map[string]any {
         }
     }
     // A covered name needs no TXT record.
-    if d.ParentID != nil {
+    if d.VerifyToken == "" {
         return map[string]any{"routing": routing}
     }
     return map[string]any{
@@ -7437,9 +7443,26 @@ func (h *Handler) loadOwnedDomain(w http.ResponseWriter, r *http.Request) (*mode
     return domain, true
 }
 
+// ownToken gives a covered name whose covering was switched off the token it now needs.
+func (h *Handler) ownToken(w http.ResponseWriter, r *http.Request, d *model.CustomDomain) bool {
+    if d.VerifyToken != "" || d.ParentID == nil || d.SuspendedReason != "covering_off" {
+        return true
+    }
+    token, err := model.NewSessionID()
+    if err == nil {
+        err = h.DB.SetDomainToken(r.Context(), d.ID, token)
+    }
+    if err != nil {
+        writeInternal(w)
+        return false
+    }
+    d.VerifyToken = token
+    return true
+}
+
 // DomainDNS handles GET {base}/{domain}/dns.
 func (h *Handler) DomainDNS(w http.ResponseWriter, r *http.Request) {
-    if domain, ok := h.loadOwnedDomain(w, r); ok {
+    if domain, ok := h.loadOwnedDomain(w, r); ok && h.ownToken(w, r, domain) {
         writeOK(w, http.StatusOK, h.dnsInstructions(domain))
     }
 }
@@ -7473,8 +7496,11 @@ func (h *Handler) VerifyDomain(w http.ResponseWriter, r *http.Request) {
     if !ok {
         return
     }
+    if !h.ownToken(w, r, domain) {
+        return
+    }
     // A covered name has no token: an empty TXT record must never verify anything.
-    if domain.ParentID != nil || domain.VerifyToken == "" {
+    if domain.VerifyToken == "" {
         writeOK(w, http.StatusOK, domainView(domain))
         return
     }

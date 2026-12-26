@@ -7162,7 +7162,9 @@ project declares domain-targetable. `AppState` carries `targets: Option<Arc<dyn 
 `set_domain_target(id, "", None)`. Routing by `Host` is the project's, reading
 `target_type`/`target_id` from active, web-enabled rows.
 With web use off the name answers `404` for web, gets no certificate renewal and is never a
-canonical domain.
+canonical domain. A name with a row of its own is decided by that row alone (status and web use);
+covering applies only where there is no row. Switching covering back on restores only the names
+suspended for that reason, and such a name verified with its own TXT record stops being covered.
 
 ```rust
 use crate::handlers::response::Page;
@@ -7237,7 +7239,7 @@ fn dns_instructions(state: &AppState, d: &CustomDomain) -> Value {
         json!({"target": target, "instructions": format!("Add a CNAME record pointing to {target}.")})
     };
     // A covered name needs no TXT record.
-    if d.parent_id.is_some() {
+    if d.verify_token.is_empty() {
         return json!({ "routing": routing });
     }
     json!({
@@ -7540,14 +7542,29 @@ pub async fn get_domain(
     ok(domain_view(&record))
 }
 
+// Gives a covered name whose covering was switched off the token it now needs.
+async fn own_token(state: &AppState, d: &mut CustomDomain) -> Result<(), Response> {
+    if !d.verify_token.is_empty() || d.parent_id.is_none() || d.suspended_reason != "covering_off" {
+        return Ok(());
+    }
+    let token = new_session_id().map_err(|_| server_error())?;
+    state.db.set_domain_token(d.id, &token).await.map_err(|_| server_error())?;
+    d.verify_token = token;
+    Ok(())
+}
+
 // GET {base}/{domain}/dns
 pub async fn domain_dns(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     params: RawPathParams,
 ) -> Response {
-    match owned_domain(&state, &params, user_id).await {
-        Ok(record) => ok(dns_instructions(&state, &record)),
+    let mut record = match owned_domain(&state, &params, user_id).await {
+        Ok(record) => record,
+        Err(res) => return res,
+    };
+    match own_token(&state, &mut record).await {
+        Ok(()) => ok(dns_instructions(&state, &record)),
         Err(res) => res,
     }
 }
@@ -7574,12 +7591,15 @@ pub async fn verify_domain(
     Extension(UserId(user_id)): Extension<UserId>,
     params: RawPathParams,
 ) -> Response {
-    let record = match owned_domain(&state, &params, user_id).await {
+    let mut record = match owned_domain(&state, &params, user_id).await {
         Ok(record) => record,
         Err(res) => return res,
     };
+    if let Err(res) = own_token(&state, &mut record).await {
+        return res;
+    }
     // A covered name has no token: an empty TXT record must never verify anything.
-    if record.parent_id.is_some() || record.verify_token.is_empty() {
+    if record.verify_token.is_empty() {
         return ok(domain_view(&record));
     }
     let resolver = match TokioAsyncResolver::tokio_from_system_conf() {
@@ -8029,10 +8049,13 @@ pub trait HandlerDb: Send + Sync {
     async fn set_domain_web(&self, id: i64, enabled: bool) -> sqlx::Result<()>;
     // What the domain serves; "" and None are the main namespace.
     async fn set_domain_target(&self, id: i64, target_type: &str, target_id: Option<&str>) -> sqlx::Result<()>;
-    // Stores cover_subdomains and, on the covered names, sets suspended_reason 'covering_off' when
-    // off and clears it when on, in one transaction.
+    // Stores cover_subdomains and, on the covered names, in one transaction: off sets
+    // suspended_reason 'covering_off' where it is empty; on clears it only where it is 'covering_off'.
     async fn set_domain_covering(&self, id: i64, cover: bool) -> sqlx::Result<()>;
+    // set_domain_verified also clears parent_id and a 'covering_off' suspension: a name verified
+    // with its own TXT record is no longer covered.
     async fn set_domain_verified(&self, id: i64, verified: bool, now: i64) -> sqlx::Result<()>;
+    async fn set_domain_token(&self, id: i64, token: &str) -> sqlx::Result<()>;
     // Writes the ssl_* columns of the domain.
     async fn save_domain_ssl(&self, domain: &crate::models::domain::CustomDomain) -> sqlx::Result<()>;
     // Verified, SSL-enabled, web-enabled domains expiring before the time.
