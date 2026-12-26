@@ -4,7 +4,7 @@ description: Rules that relax under ~/Projects/local/system/** for managing othe
 type: user
 ---
 
-Repos under `~/Projects/local/system/**` are personal project/infra/fleet-management tooling (managing other repos, servers, systems) — not shippable products. **Only the five exceptions below relax; every other rule in `CLAUDE.md` and its referenced memory files stays in full force**, including git safety, `security_conventions.md`, and all CI/CD, Makefile, language, and framework tooling conventions (test gates, lint gates, build rules).
+Repos under `~/Projects/local/system/**` are personal project/infra/fleet-management tooling (managing other repos, servers, systems) — not shippable products. The zone also **overrides the templates** (a project's `AI.md`) where that makes sense for managing systems: the templates have no zone rule. Example: a repo found public is switched to private immediately, although the templates never change visibility unasked. **Only the five exceptions below relax; every other rule in `CLAUDE.md` and its referenced memory files stays in full force**, including git safety, `security_conventions.md`, and all CI/CD, Makefile, language, and framework tooling conventions (test gates, lint gates, build rules).
 
 **Relaxed here — nothing else:**
 - **Plaintext credentials allowed** — tokens/passwords/API keys may be stored in plaintext (inventories, `.env`-style credential stores) without the SHA-256 hashing/masking `sensitive_data.md` normally requires. Full condition: `~/.claude/memory/sensitive_data.md` → "The Only Exception".

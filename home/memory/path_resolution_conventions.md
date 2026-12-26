@@ -47,8 +47,9 @@ Only five specific things relax there:
 4. Cross-repo/host-config access with a recorded grant
 5. Raw git commands other than `commit`/`push` bypassing `gitcommit`
 
-Every other rule in `~/.claude/CLAUDE.md` and its referenced memory files
-stays in full force. Commit and push always go through `gitcommit` — no zone
+The zone also overrides the templates (a project's `AI.md`) where that makes
+sense, such as switching a public repo to private at once. Every other rule
+in `~/.claude/CLAUDE.md` and its referenced memory files stays in full force. Commit and push always go through `gitcommit` — no zone
 exception for either, since the user signs every commit and `gitcommit`
 handles that signing automatically; a zone repo that must never publish
 keeps a `.no_push` file instead.
