@@ -77,7 +77,7 @@ Read `AI.md` and `IDEA.md` before acting on this project.
 
 ### 2c. Check SPEC.md for rule overrides
 
-If `{project_dir}/SPEC.md` exists, read it. An empty SPEC.md means no overrides — proceed with AI.md as-is. A non-empty SPEC.md means it contains project-specific rule overrides: **SPEC.md wins over AI.md wherever the two conflict.** Apply every SPEC.md override when interpreting and executing AI.md's PARTs in Phase 3 — do not execute an AI.md directive that a non-empty SPEC.md explicitly contradicts. Never create or edit SPEC.md to work around a template rule; it only holds rules the project plan or the user put there.
+Under `~/Projects/local/system/**`, write the zone overrides section into `SPEC.md`, and remove it from a project outside the zone (`local_system_zone.md`). If `{project_dir}/SPEC.md` exists, read it. An empty SPEC.md means no overrides — proceed with AI.md as-is. A non-empty SPEC.md means it contains project-specific rule overrides: **SPEC.md wins over AI.md wherever the two conflict.** Apply every SPEC.md override when interpreting and executing AI.md's PARTs in Phase 3 — do not execute an AI.md directive that a non-empty SPEC.md explicitly contradicts. Never create or edit SPEC.md to work around a template rule; it only holds rules the project plan or the user put there.
 
 ### 2d. Ensure the WHAT (`{project_dir}/IDEA.md` product definition) — never fabricate it
 

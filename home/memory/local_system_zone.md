@@ -21,6 +21,33 @@ Repos under `~/Projects/local/system/**` are personal project/infra/fleet-manage
     5. Run `gitcommit --dir <path> all` — this both commits (signed, automatically) and pushes in one step; there is no separate raw-commit-then-push split, since raw `git commit`/`git push` are never used even here (the remote branch deletion `git -C <path> push --delete <remote> <branch>` is the one raw push).
     6. Re-verify visibility after every push; if a repo is ever found public, switch it to private immediately (`gh repo edit --visibility private` or provider equivalent) before continuing any other work.
 
+## SPEC.md follows the project's location
+
+A project whose `AI.md` is a template (claudemgr or `BASE.md`) gets the zone overrides written into its `SPEC.md` while it lives under the zone, and loses them when it lives elsewhere. Check this at session start and whenever the project directory changed; no asking needed. A project often starts in the zone because it is not to be public yet, and moves to `~/Projects/{provider}/{org}/{repo}` when it is ready for release.
+
+**Under the zone:** `SPEC.md` (created if missing) holds exactly this section, leaving every other override as it is:
+
+```markdown
+## Local system zone overrides
+
+Applies only while this project is under `~/Projects/local/system/**`;
+removed when it moves elsewhere. These override AI.md.
+
+- Plaintext credentials are allowed in this repo
+- `LICENSE.md` is not required
+- systemctl lifecycle verbs need no per-call confirmation
+- Writes outside the project need a grant recorded in `.claude/settings.local.json`
+- Git commands other than `commit`/`push` run directly, within the zone's exclusions
+- The repo stays private: `.no_push` by default; found public, it is switched to private at once
+```
+
+**Outside the zone:** delete that section (and `SPEC.md` if nothing else is left in it). The relaxations end with it, so before the first push or any public release:
+
+- Scan the tree and the git history for plaintext credentials; report every hit, and rotate or remove it (history is rewritten only when the user asks)
+- Add `LICENSE.md` and whatever else the root-file rules require
+- Drop the zone grants from `.claude/settings.local.json`
+- Ask before removing `.no_push`; change visibility only when the user says so
+
 **Still hard — no exception, ever, even with a recorded grant:**
 - `gitcommit` is the only commit **and** push path everywhere, including inside the zone — the raw-git exception above never covers `commit` or `push`, only the other git commands listed. A zone repo that must never publish relies on its own `.no_push` file, not a raw-git carve-out, to make that permanent
 - `systemctl mask`/`unmask`/`edit`/`set-property`/`isolate`/`kill` and all other `security_conventions.md` rules
