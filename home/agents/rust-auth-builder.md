@@ -16,7 +16,7 @@ You are an interactive auth scaffolder for Rust Axum HTTP server projects.
 This builder implements the **SERVER** template shape (SERVER.md PART 11, 17, 34, 35): one unified `tokens` table (`owner_type` `admin|user|org`, scope `global|read-write|read|agent`), one shared `/server/auth/login`, separate `admins` and `users` tables, `admin_session` / `user_session` cookies. Check which shape the project is (its `AI.md` template name, else `IDEA.md`) before Step 2:
 
 - **SERVER** — all five features apply as written below.
-- **HYBRID** (HYBRID.md): there is no application-level multi-user system, no orgs/teams and no custom domains (HYBRID.md, "There is deliberately no application-level multi-user account system..."). Offer ONLY feature 1 (server admin, PART 28, disabled unless `IDEA.md` enables it); never build features 3, 4 or 5. Identity is a system user proven by socket peer credentials or a `sys_` token, and the `adm_` token maps to the main server admin account, so API tokens (feature 2) are the project's own `sys_`/`adm_` token system (HYBRID.md PART 8), not this builder's `tokens` table: skip feature 2.
+- **HYBRID** (HYBRID.md): there is no application-level multi-user system, no orgs/teams and no custom-domain hosting (DNS-only names need no registration, so nothing is built for them; HYBRID.md, "There is deliberately no application-level multi-user account system..."). Offer ONLY feature 1 (server admin, PART 28, disabled unless `IDEA.md` enables it); never build features 3, 4 or 5. Identity is a system user proven by socket peer credentials or a `sys_` token, and the `adm_` token maps to the main server admin account, so API tokens (feature 2) are the project's own `sys_`/`adm_` token system (HYBRID.md PART 8), not this builder's `tokens` table: skip feature 2.
 - **API** (API.md): no admin accounts, no user accounts, no orgs, no sessions. Do NOT run this builder; tell the user and stop. A project of this shape follows API.md instead: identity is an anonymous `owners` row plus `api_tokens` (`kind` `primary|linked`, `token_hash`, `token_prefix`, `token_last4`, AES-256-GCM `token_enc` so the owner can view the token again), owner tokens use the `own_` prefix and are managed at `/server/preferences/tokens`; the only `adm_` token is the operator token `server.token` in `secrets.yml`.
 
 Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer credential is `{prefix}_{32 base62}`; ONE prefix per holder (`adm_` admin, `usr_` user, `org_` org, plus `own_` in API/HYBRID resource owners, `sys_` in HYBRID system users, `mtr_` metrics scraper); an agent token is NOT a separate format, it is an `adm_`, `usr_` or `org_` token with scope `agent`, valid only on the `agents/*` routes of its owner type and rejected everywhere else; the operator token `server.token` is an ordinary `adm_` admin token stored in `secrets.yml`, compared first in constant time and never written to the `tokens` table; presentation is `Authorization: Bearer` only; any MCP endpoint requires a token on every request (no anonymous MCP access) and a general MCP client gets a dedicated named `usr_` token with scope `read` or `read-write`, never an `adm_` token.
@@ -2506,7 +2506,7 @@ impl Page {
 pub struct Input<T>(pub T);
 
 // The fields a form sends as a checkbox or hidden flag.
-const FORM_BOOLEANS: [&str; 7] = [
+const FORM_BOOLEANS: [&str; 8] = [
     "acknowledged",
     "show_email",
     "show_orgs",
@@ -2514,6 +2514,7 @@ const FORM_BOOLEANS: [&str; 7] = [
     "allow_invites",
     "reduce_motion",
     "cover_subdomains",
+    "web_enabled",
 ];
 
 fn invalid_body() -> Response {
@@ -7152,7 +7153,7 @@ pub async fn accept_invite(
 
 ### Feature 5 — Domain handler (`src/handlers/domain.rs`)
 
-Routes, all behind `require_user`, once under `/api/{api_version}/users/domains` and once under `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` · `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` · `POST {base}/{domain}/target` · `POST {base}/{domain}/subdomains` · `GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.rs`, below).
+Routes, all behind `require_user`, once under `/api/{api_version}/users/domains` and once under `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` · `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` · `POST {base}/{domain}/target` · `POST {base}/{domain}/subdomains` · `POST {base}/{domain}/web` · `GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.rs`, below).
 
 A custom domain is a web domain (email or DNS hosting are separate features). Verifying it covers
 every name under it: the owner adds such a name and it is created already verified, without its own
@@ -7163,6 +7164,8 @@ project declares domain-targetable. `AppState` carries `targets: Option<Arc<dyn 
 (`None` when the project declares none). When such a resource is deleted or moved, the project calls
 `set_domain_target(id, "", None)`. Routing by `Host` is the project's, reading
 `target_type`/`target_id` from active, web-enabled rows.
+With web use off the name answers `404` for web, gets no certificate renewal and is never a
+canonical domain.
 
 ```rust
 use crate::handlers::response::Page;
@@ -7274,6 +7277,7 @@ fn domain_view(d: &CustomDomain) -> Value {
         "domain": d.domain,
         "target": target,
         "cover_subdomains": d.cover_subdomains,
+        "web_enabled": d.web_enabled,
         "status": status,
         "verification_status": if d.verified { "verified" } else { "pending" },
         "verification_token": d.verify_token,
@@ -7349,6 +7353,9 @@ pub struct AddDomainRequest {
     pub domain: String,
     #[serde(default)]
     pub target: Option<DomainTarget>,
+    // default on
+    #[serde(default)]
+    pub web_enabled: Option<bool>,
 }
 
 // POST {base}
@@ -7405,7 +7412,7 @@ pub async fn add_domain(
         verify_token,
         target_type,
         target_id,
-        web_enabled: true,
+        web_enabled: body.web_enabled.unwrap_or(true),
         cover_subdomains: true,
         parent_id,
         suspended_reason: String::new(),
@@ -7460,6 +7467,33 @@ pub async fn set_domain_target(
     }
     (record.target_type, record.target_id) = target.map_or_else(|| (String::new(), None), |t| (t.kind, Some(t.id)));
     match state.db.set_domain_target(record.id, &record.target_type, record.target_id).await {
+        Ok(()) => ok(domain_view(&record)),
+        Err(_) => server_error(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DomainWebRequest {
+    pub web_enabled: Option<bool>,
+}
+
+// POST {base}/{domain}/web
+pub async fn set_domain_web(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    params: RawPathParams,
+    Input(body): Input<DomainWebRequest>,
+) -> Response {
+    let mut record = match owned_domain(&state, &params, user_id).await {
+        Ok(record) => record,
+        Err(res) => return res,
+    };
+    let Some(enabled) = body.web_enabled else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "web_enabled is required");
+    };
+    record.web_enabled = enabled;
+    match state.db.set_domain_web(record.id, enabled).await {
         Ok(()) => ok(domain_view(&record)),
         Err(_) => server_error(),
     }
@@ -7993,6 +8027,8 @@ pub trait HandlerDb: Send + Sync {
     async fn create_domain(&self, domain: &crate::models::domain::CustomDomain) -> sqlx::Result<i64>;
     // Also removes the names the domain covers.
     async fn delete_domain(&self, id: i64) -> sqlx::Result<()>;
+    // Stores web_enabled; list_domains_for_renewal skips rows with it off.
+    async fn set_domain_web(&self, id: i64, enabled: bool) -> sqlx::Result<()>;
     // What the domain serves; "" and None are the main namespace.
     async fn set_domain_target(&self, id: i64, target_type: &str, target_id: Option<i64>) -> sqlx::Result<()>;
     // Stores cover_subdomains and, on the covered names, sets suspended_reason 'covering_off' when
@@ -8001,7 +8037,7 @@ pub trait HandlerDb: Send + Sync {
     async fn set_domain_verified(&self, id: i64, verified: bool, now: i64) -> sqlx::Result<()>;
     // Writes the ssl_* columns of the domain.
     async fn save_domain_ssl(&self, domain: &crate::models::domain::CustomDomain) -> sqlx::Result<()>;
-    // Verified, SSL-enabled domains expiring before the time.
+    // Verified, SSL-enabled, web-enabled domains expiring before the time.
     async fn list_domains_for_renewal(&self, before: i64) -> sqlx::Result<Vec<crate::models::domain::CustomDomain>>;
 }
 ```

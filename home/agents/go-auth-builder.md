@@ -16,7 +16,7 @@ You are an interactive auth scaffolder for Go HTTP server projects.
 This builder implements the **SERVER** template shape (SERVER.md PART 11, 17, 34, 35): one unified `tokens` table (`owner_type` `admin|user|org`, scope `global|read-write|read|agent`), one shared `/server/auth/login`, separate `admins` and `users` tables, `admin_session` / `user_session` cookies. Check which shape the project is (its `AI.md` template name, else `IDEA.md`) before Step 2:
 
 - **SERVER** — all five features apply as written below.
-- **HYBRID** (HYBRID.md): there is no application-level multi-user system, no orgs/teams and no custom domains (HYBRID.md, "There is deliberately no application-level multi-user account system..."). Offer ONLY feature 1 (server admin, PART 28, disabled unless `IDEA.md` enables it); never build features 3, 4 or 5. Identity is a system user proven by socket peer credentials or a `sys_` token, and the `adm_` token maps to the main server admin account, so API tokens (feature 2) are the project's own `sys_`/`adm_` token system (HYBRID.md PART 8), not this builder's `tokens` table: skip feature 2.
+- **HYBRID** (HYBRID.md): there is no application-level multi-user system, no orgs/teams and no custom-domain hosting (DNS-only names need no registration, so nothing is built for them; HYBRID.md, "There is deliberately no application-level multi-user account system..."). Offer ONLY feature 1 (server admin, PART 28, disabled unless `IDEA.md` enables it); never build features 3, 4 or 5. Identity is a system user proven by socket peer credentials or a `sys_` token, and the `adm_` token maps to the main server admin account, so API tokens (feature 2) are the project's own `sys_`/`adm_` token system (HYBRID.md PART 8), not this builder's `tokens` table: skip feature 2.
 - **API** (API.md): no admin accounts, no user accounts, no orgs, no sessions. Do NOT run this builder; tell the user and stop. A project of this shape follows API.md instead: identity is an anonymous `owners` row plus `api_tokens` (`kind` `primary|linked`, `token_hash`, `token_prefix`, `token_last4`, AES-256-GCM `token_enc` so the owner can view the token again), owner tokens use the `own_` prefix and are managed at `/server/preferences/tokens`; the only `adm_` token is the operator token `server.token` in `secrets.yml`.
 
 Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer credential is `{prefix}_{32 base62}`; ONE prefix per holder (`adm_` admin, `usr_` user, `org_` org, plus `own_` in API/HYBRID resource owners, `sys_` in HYBRID system users, `mtr_` metrics scraper); an agent token is NOT a separate format, it is an `adm_`, `usr_` or `org_` token with scope `agent`, valid only on the `agents/*` routes of its owner type and rejected everywhere else; the operator token `server.token` is an ordinary `adm_` admin token stored in `secrets.yml`, compared first in constant time and never written to the `tokens` table; presentation is `Authorization: Bearer` only; any MCP endpoint requires a token on every request (no anonymous MCP access) and a general MCP client gets a dedicated named `usr_` token with scope `read` or `read-write`, never an `adm_` token.
@@ -2345,7 +2345,7 @@ var (
 // formBooleans are the fields a form sends as a checkbox or hidden flag.
 var formBooleans = map[string]bool{
     "acknowledged": true, "show_email": true, "show_orgs": true, "org_visibility": true,
-    "allow_invites": true, "reduce_motion": true, "cover_subdomains": true,
+    "allow_invites": true, "reduce_motion": true, "cover_subdomains": true, "web_enabled": true,
 }
 
 func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -2779,6 +2779,8 @@ type Store interface {
     GetDomainByName(ctx context.Context, domain string) (*model.CustomDomain, error)
     // DeleteDomain also removes the names the domain covers.
     DeleteDomain(ctx context.Context, id int64) error
+    // SetDomainWeb stores web_enabled; ListDomainsForRenewal skips rows with it off.
+    SetDomainWeb(ctx context.Context, id int64, enabled bool) error
     // SetDomainTarget stores what the domain serves; "" and nil are the main namespace.
     SetDomainTarget(ctx context.Context, id int64, targetType string, targetID *int64) error
     // SetDomainCovering stores cover_subdomains and, on the covered names, sets suspended_reason
@@ -2787,7 +2789,7 @@ type Store interface {
     SetDomainVerified(ctx context.Context, id, at int64) error
     // SaveDomainSSL writes the ssl_* columns of d.
     SaveDomainSSL(ctx context.Context, d *model.CustomDomain) error
-    // ListDomainsForRenewal returns verified, SSL-enabled domains expiring before the time.
+    // ListDomainsForRenewal returns verified, SSL-enabled, web-enabled domains expiring before the time.
     ListDomainsForRenewal(ctx context.Context, before int64) ([]model.CustomDomain, error)
 }
 ```
@@ -7061,7 +7063,7 @@ func (h *Handler) AcceptOrgInvite(w http.ResponseWriter, r *http.Request) {
 Routes, all behind `RequireUser`, once under `/api/{api_version}/users/domains` and once under
 `/api/{api_version}/orgs/{slug}/domains` (org owner or admin): `GET|POST {base}` ·
 `GET|DELETE {base}/{domain}` · `POST {base}/{domain}/verify` · `GET {base}/{domain}/dns` ·
-`POST {base}/{domain}/target` · `POST {base}/{domain}/subdomains` ·
+`POST {base}/{domain}/target` · `POST {base}/{domain}/subdomains` · `POST {base}/{domain}/web` ·
 `GET|POST {base}/{domain}/ssl` · `POST {base}/{domain}/ssl/renew` (`domain_ssl.go`, below).
 
 A custom domain is a web domain (email or DNS hosting are separate features). Verifying it covers
@@ -7071,6 +7073,8 @@ verified domain wins. Each domain serves one target: the owner's main namespace,
 project declares domain-targetable (`DomainTargets`). When such a resource is deleted or moved, the
 project calls `SetDomainTarget(id, "", nil)`. Routing by `Host` is the project's, reading
 `target_type`/`target_id` from active, web-enabled rows.
+With web use off the name answers `404` for web, gets no certificate renewal and is never a
+canonical domain.
 
 ```go
 package handler
@@ -7133,6 +7137,8 @@ type domainTarget struct {
 type addDomainRequest struct {
     Domain string        `json:"domain"`
     Target *domainTarget `json:"target"`
+    // default on
+    WebEnabled *bool `json:"web_enabled"`
 }
 
 // domainView is the response shape of a domain.
@@ -7150,6 +7156,7 @@ func domainView(d *model.CustomDomain) map[string]any {
     }
     return map[string]any{
         "id": d.ID, "domain": d.Domain, "target": target, "cover_subdomains": d.CoverSubdomains,
+        "web_enabled": d.WebEnabled,
         "status": status, "verification_status": verification, "verification_token": d.VerifyToken,
         "ssl_enabled": d.SSLEnabled, "suspended_reason": d.SuspendedReason,
     }
@@ -7294,7 +7301,7 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
         Domain:          domain,
         OwnerType:       ownerType,
         OwnerID:         ownerID,
-        WebEnabled:      true,
+        WebEnabled:      req.WebEnabled == nil || *req.WebEnabled,
         CoverSubdomains: true,
         CreatedAt:       now,
         UpdatedAt:       now,
@@ -7355,6 +7362,32 @@ func (h *Handler) SetDomainTarget(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
+    writeOK(w, http.StatusOK, domainView(domain))
+}
+
+type domainWebRequest struct {
+    WebEnabled *bool `json:"web_enabled"`
+}
+
+// SetDomainWeb handles POST {base}/{domain}/web.
+func (h *Handler) SetDomainWeb(w http.ResponseWriter, r *http.Request) {
+    domain, ok := h.loadOwnedDomain(w, r)
+    if !ok {
+        return
+    }
+    var req domainWebRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.WebEnabled == nil {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "web_enabled is required")
+        return
+    }
+    if err := h.DB.SetDomainWeb(r.Context(), domain.ID, *req.WebEnabled); err != nil {
+        writeInternal(w)
+        return
+    }
+    domain.WebEnabled = *req.WebEnabled
     writeOK(w, http.StatusOK, domainView(domain))
 }
 
@@ -10290,7 +10323,7 @@ row per outcome:
 - `ListOrgs`, `CreateOrg`, `GetOrg`, `UpdateOrg`, `DeleteOrg`, `ListOrgMembers`,
   `AddOrgMember`, `ChangeOrgMemberRole`, `RemoveOrgMember`, `CreateOrgInvite`,
   `AcceptOrgInvite`
-- `ListDomains`, `AddDomain`, `GetDomain`, `DeleteDomain`, `VerifyDomain`, `SetDomainTarget`, `SetDomainSubdomains`
+- `ListDomains`, `AddDomain`, `GetDomain`, `DeleteDomain`, `VerifyDomain`, `SetDomainTarget`, `SetDomainSubdomains`, `SetDomainWeb`
 
 For handlers behind `RequireAdmin`/`RequireUser`, inject the identity the
 middleware would have set before calling the handler:
