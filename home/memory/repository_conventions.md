@@ -25,6 +25,6 @@ Keep the remote repository's description, website and topics true; the user neve
 
 - **When:** after the first push, whenever the source of a value changes, and whenever a placeholder or stale value is noticed
 - **How:** the provider's CLI or API (GitHub: `gh repo edit --description --homepage --add-topic`; `glab`, `tea` or their APIs elsewhere)
-- **Visibility:** never change it unless the user specifically says so ("make the repo public", or similar)
+- **Visibility:** never change it unless the user specifically says so ("make the repo public", or similar). Override: a zone repo found public is switched to private immediately (`local_system_zone.md`)
 - **Never:** change the name (except on a requested rename), default branch or any other setting; edit a repository the user does not own; put private or secret information in a value
 - A provider that cannot be reached or refuses is reported and does not block the work
