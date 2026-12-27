@@ -757,7 +757,7 @@ if [[ -n "${NO_COLOR}" ]]; then
 fi
 ```
 
-`--color no` sets the same state as `NO_COLOR` being present. Both must be checked; either disables color and emojis in output.
+`--color no` sets the same state as a non-empty `NO_COLOR`. Both must be checked; either disables color and emojis in output.
 
 All scripts and compiled binaries use `--color auto|on|off` (any truthy/falsey value such as `yes`/`no` is accepted). `--no-color` is not a valid flag anywhere — `--color off` covers it and is unambiguous.
 

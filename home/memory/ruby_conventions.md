@@ -206,7 +206,7 @@ def resolve_color(flag)
   return true if truthy?(flag)
   return false if falsey?(flag)
 
-  ENV["NO_COLOR"].nil? && $stdout.tty?
+  ENV["NO_COLOR"].to_s.empty? && $stdout.tty?
 end
 ```
 

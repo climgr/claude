@@ -225,7 +225,7 @@ function resolveColor(string $flag): bool
     if (is_falsey($flag)) {
         return false;
     }
-    return getenv('NO_COLOR') === false && stream_isatty(STDOUT);
+    return (string) getenv('NO_COLOR') === '' && stream_isatty(STDOUT);
 }
 ```
 

@@ -194,7 +194,7 @@ Never compound hyphenated flags (`--enable-tls`). Use `--enable tls`, `--disable
 // IsTruthy / IsFalsey: boolean_conventions.md
 static bool ResolveColor(string flag) =>
     IsTruthy(flag) || (!IsFalsey(flag)
-        && Environment.GetEnvironmentVariable("NO_COLOR") is null && !Console.IsOutputRedirected);
+        && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR")) && !Console.IsOutputRedirected);
 ```
 
 ## Build Info Variables

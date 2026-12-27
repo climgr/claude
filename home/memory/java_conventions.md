@@ -222,7 +222,7 @@ static boolean resolveColor(String flag) {
     // isTruthy / isFalsey: boolean_conventions.md
     if (isTruthy(flag)) return true;
     if (isFalsey(flag)) return false;
-    return System.getenv("NO_COLOR") == null && System.console() != null;
+    return (System.getenv("NO_COLOR") == null || System.getenv("NO_COLOR").isEmpty()) && System.console() != null;
 }
 ```
 

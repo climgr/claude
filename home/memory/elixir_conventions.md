@@ -215,7 +215,7 @@ def resolve_color(flag) do
   cond do
     truthy?(flag) -> true
     falsey?(flag) -> false
-    true -> is_nil(System.get_env("NO_COLOR")) and IO.ANSI.enabled?()
+    true -> System.get_env("NO_COLOR") in [nil, ""] and IO.ANSI.enabled?()
   end
 end
 ```

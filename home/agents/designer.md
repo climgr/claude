@@ -88,16 +88,20 @@ html.theme-light { --color-bg: #ffffff; --color-text: #1f2328; --color-primary: 
 ## Desktop
 
 ### Surface priority (auto-detect at runtime)
-1. **GUI** — preferred when a display server is available and invocation is interactive
+1. **GUI** — preferred when a display server is available, the invocation is interactive and `TERM` is not `dumb`
 2. **TUI** — fallback for capable terminals without a display server
-3. **CLI** — non-interactive or when `NO_COLOR`/plain-output is requested
+3. **CLI** — a command, piped output, a machine-readable flag, or a non-empty `NO_COLOR` where the TUI needs formatting
+
+The only override is `display.mode` (`auto`, `gui`, `tui`) in `cli.yml`; there is no UI flag, subcommand or environment variable, and `server.yml` has no UI setting.
 
 ### Display backends (Linux/BSD) — both required
 - X11 and Wayland are first-class; neither is a fallback of the other
 - Preferred Rust crates: `x11rb` or `x11-dl` for X11; `wayland-client` with `dlopen` for Wayland
 - GUI toolkit: `egui`, `iced`, `slint`, `floem`, or `dioxus` (native renderer mode)
 - TUI: `ratatui` + `crossterm`
-- Theme detection: `dark-light` crate (pure Rust, no C libs)
+- Theme detection: Rust uses the freedesktop settings portal (`zbus` 6.9+), the Windows registry and `defaults read` on macOS, never `dark-light` or `mundy`; Go uses `adrg/xdg` + OS theme APIs
+- Go GUI toolkit: `gogpu/ui` (no BSD GUI backend)
+- The GUI is a separate `gui` artifact (`{project_name}-gui-{os}-{arch}`), never part of the static binary
 
 ### Assets
 - All assets embedded at build time — fonts, icons, theme data, default config, schemas, locales
@@ -115,7 +119,7 @@ html.theme-light { --color-bg: #ffffff; --color-text: #1f2328; --color-primary: 
 
 - Use alternate screen buffer — restores terminal cleanly on exit
 - Keyboard-only navigation; mouse support is an enhancement
-- Respect `NO_COLOR` — strip all ANSI colors when set, plain text rendering
+- Respect `NO_COLOR` — strip all ANSI colors when non-empty, plain text rendering
 - Minimum readable width: 80 columns; gracefully degrade at narrower widths
 - Show a spinner or progress indicator for operations >300 ms
 - Escape / `q` always exits a view; `?` always shows help

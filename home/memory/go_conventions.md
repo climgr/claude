@@ -325,7 +325,9 @@ Never hardcode specific version numbers in spec or template files — they go st
 
 `src/main.go` holds only `main()`: it parses flags, builds the configuration (copying `Version`, `CommitID`, `BuildEpoch`, `OfficialSite` from `src/version.go`) and calls `run(ctx, cfg) error`. `run` (startup, signal handling, graceful shutdown) lives in a package under `src/` that unit tests reach and that never imports `main`; a test calls it with a cancelable context and a listener on `127.0.0.1:0`, makes one request, cancels, and asserts a clean return. Orchestration left in `main()` counts against the 60% unit gate while only the compiled binary can reach it.
 
-## Optional GUI client
+## GUI build separation
+
+A GUI loads system graphics libraries at run time, so no default build contains it; the GUI toolkit is `gogpu/ui` (pure Go). A standalone app releases `{project_name}-gui-{GOOS}-{GOARCH}` (`-tags gui`, `CGO_ENABLED=0`; Linux, macOS, Windows) beside the static binary, built by every release job and target; a forced GUI mode in the default build reports `gui_unavailable`.
 
 A GUI client (`src/client/gui/`) is a separate, dynamically linked artifact built only for Linux, macOS and Windows, never BSD: `go build -tags gui -o {project_name}-cli-gui-{GOOS}-{GOARCH}[.exe] ./src/client`, uploaded as its own artifact. The default `-cli` binary stays static and pure Go (`CGO_ENABLED=0`).
 
@@ -395,7 +397,7 @@ Every Go TUI/CLI binary must honor the `NO_COLOR` environment variable ([no-colo
 ```go
 // Color resolution order (highest precedence first):
 // 1. --color=off  or  --color=on (any truthy/falsey word)
-// 2. NO_COLOR env var present (any value) → disable color and emojis
+// 2. NO_COLOR env var non-empty → disable color and emojis
 // 3. --color=auto → check os.Stdout isatty
 func resolveColor(flag string) bool {
     switch {
@@ -405,7 +407,7 @@ func resolveColor(flag string) bool {
         return false
     // "auto"
     default:
-        if _, set := os.LookupEnv("NO_COLOR"); set {
+        if os.Getenv("NO_COLOR") != "" {
             return false
         }
         return isatty(os.Stdout.Fd())
@@ -489,7 +491,7 @@ Do not manually call `enterTUI`/`leaveTUI` when using bubbletea — it handles s
 
 ### NO_COLOR
 
-Suppress color, emojis and cursor sequences when `NO_COLOR` is set or `--color=no` is in effect. Use the `resolveColor` function from the CLI Flags section — do not emit any color or cursor sequence when color is disabled. Bold, underline and italic may remain.
+Suppress color, emojis and cursor sequences when `NO_COLOR` is non-empty or `--color=no` is in effect. Use the `resolveColor` function from the CLI Flags section — do not emit any color or cursor sequence when color is disabled. Bold, underline and italic may remain.
 
 ---
 

@@ -199,7 +199,7 @@ bool resolveColor(std::string_view flag) {
     // isTruthy / isFalsey: boolean_conventions.md
     if (isTruthy(flag)) return true;
     if (isFalsey(flag)) return false;
-    return std::getenv("NO_COLOR") == nullptr && isatty(fileno(stdout));
+    return (std::getenv("NO_COLOR") == nullptr || *std::getenv("NO_COLOR") == '\0') && isatty(fileno(stdout));
 }
 ```
 

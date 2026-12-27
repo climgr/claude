@@ -192,19 +192,20 @@ Uses unified Go OS/arch terms (not the full Rust target triple) for the output f
 
 | Rust target triple | Output binary | Notes |
 |-------------------|--------------|-------|
-| `x86_64-unknown-linux-gnu` | `{name}-linux-amd64` | Docker Linux/amd64 |
-| `aarch64-unknown-linux-gnu` | `{name}-linux-arm64` | Requires native ARM64 or QEMU |
-| `x86_64-pc-windows-gnu` | `{name}-windows-amd64.exe` | MinGW cross (GTK4 not supported via MinGW) |
-| `x86_64-apple-darwin` | `{name}-darwin-amd64` | macOS host required |
-| `aarch64-apple-darwin` | `{name}-darwin-arm64` | macOS host required |
-| `x86_64-unknown-freebsd` | `{name}-freebsd-amd64` | FreeBSD host required |
+| `x86_64-unknown-linux-musl` | `{name}-linux-amd64` | static |
+| `aarch64-unknown-linux-musl` | `{name}-linux-arm64` | static; `cargo zigbuild` when C is vendored |
+| `x86_64-pc-windows-gnu` | `{name}-windows-amd64.exe` | static CRT (MinGW) |
+| `aarch64-pc-windows-gnullvm` | `{name}-windows-arm64.exe` | static CRT |
+| `x86_64-apple-darwin` | `{name}-darwin-amd64` | stub frameworks in the image |
+| `aarch64-apple-darwin` | `{name}-darwin-arm64` | stub frameworks in the image |
+| `x86_64-unknown-freebsd` | `{name}-freebsd-amd64` | freebsd/arm64 is not a Rust target here |
 
 Schema: **`{project_name}-{os}-{arch}`** where:
 - OS: `linux` / `darwin` / `windows` / `freebsd` (Go terms — macOS is `darwin`, never `macos`)
 - Arch: `amd64` / `arm64` (Go terms — never `x86_64` or `aarch64` in artifact names)
 - Windows appends `.exe`
 
-macOS and FreeBSD cross-compilation from Linux is generally not supported — document as skipped with a note in the Makefile output.
+All seven targets cross-compile inside `casjaysdev/rust:latest`. A BSD artifact may link the base libc dynamically where the image has no static libraries for it; a BSD target the image cannot link is built and tested inside a QEMU/KVM guest of that BSD, never on the host.
 
 ## Test Target Pattern
 
@@ -331,7 +332,7 @@ Every Rust TUI/CLI binary must honor the `NO_COLOR` environment variable ([no-co
 ```rust
 // Color resolution order (highest precedence first):
 // 1. --color=off  or  --color=on (any truthy/falsey word)
-// 2. NO_COLOR env var present (any value) → disable color and emojis
+// 2. NO_COLOR env var non-empty → disable color and emojis
 // 3. --color=auto → check std::io::stdout().is_terminal()
 fn resolve_color(flag: &str) -> bool {
     if config::is_truthy(flag) {
@@ -341,7 +342,7 @@ fn resolve_color(flag: &str) -> bool {
         return false;
     }
     // "auto"
-    if std::env::var_os("NO_COLOR").is_some() {
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         return false;
     }
     std::io::IsTerminal::is_terminal(&std::io::stdout())
@@ -437,34 +438,44 @@ Do not manually call `enter_tui`/`leave_tui` when using ratatui — it manages s
 
 ### NO_COLOR
 
-Suppress color, emojis and cursor changes when `NO_COLOR` is set or `--color=no` is in effect. Check before emitting any `SetForegroundColor` or cursor style command; bold, underline and italic (`SetAttribute`) may remain. Use the `resolve_color` function from the CLI Flags section.
+Suppress color, emojis and cursor changes when `NO_COLOR` is non-empty or `--color=no` is in effect. Check before emitting any `SetForegroundColor` or cursor style command; bold, underline and italic (`SetAttribute`) may remain. Use the `resolve_color` function from the CLI Flags section.
 
 ---
 
 ## Dependency Rules
 
 - **Vendored or patched crates live in `src/vendor/`** (a `[patch.crates-io]` path), never a root `vendor/`
-- **No `*-sys` dynamic linkage** — vendored C deps must be statically linked; no `.so`/`.dylib`/`.dll` at runtime
+- **No `*-sys` dynamic linkage** — vendored C deps must be statically linked; no `.so`/`.dylib`/`.dll` at runtime (the separate `gui` artifact aside)
 - **Dependency licenses follow `~/.claude/memory/project_files.md § Licensing Policy`** — `cargo deny check licenses` allows exactly that list; `license = "MIT"` in Cargo.toml is the source license, binaries are GPL-3.0-or-later
+- **Reviewed advisory exception** — an advisory with no fixed release, reachable only through a crate the spec requires, is listed in `deny.toml` `[advisories] ignore` and `.cargo/audit.toml` with ID, reason, pulling crate and a review date at most 180 days ahead; an expired date fails the gate
 - **`CDLA-Permissive-2.0` only for `webpki-roots`** (certificate data `reqwest` embeds), as a per-crate exception in `deny.toml` (`exceptions`) and `about.toml`, never a blanket allow; `LICENSE.md` lists the crate and carries the full agreement text
 - **No `dlopen` or runtime extension loading** — unless `{project_dir}/IDEA.md` defines a hardened plugin contract
 - **No CDN/network fetch on first run** — all assets embedded at build time; binary works air-gapped
 - **`aws-lc-rs` is pre-granted as the `rustls` crypto provider** (the one C-vendored crypto exception: it builds static and every release target must still pass the static-binary check); `ring` is deprecated by `rustls`, has no ML-KEM and is not used — `cargo tree -i ring` prints nothing
-- Prefer `rustls` over OpenSSL: `reqwest = { ..., features = ["rustls-tls"], default-features = false }`
+- Prefer `rustls` over OpenSSL: `reqwest` 0.12 with `rustls-tls-webpki-roots-no-provider` and `default-features = false`, installing the `aws-lc-rs` provider once at start
 - **Database: `sqlx`, parameterized queries only** — the SQLite Concurrency Contract applies; see `database_conventions.md`
 
 ## GUI Rules
 
 GUI surfaces must support **both X11 and Wayland** as first-class backends — not one as fallback:
-- Linux: GTK4 + libadwaita (`gtk4`, `libadwaita` crates)
-- macOS: system frameworks (Cocoa/AppKit)
-- Windows: Win32 or WinUI
+- Toolkit: `egui`, `iced`, `slint`, `floem` or `dioxus` (native renderer) on `winit`; never `gtk-rs`, `qt-*`, `fltk-rs` or `tauri`
+- X11 through `x11rb` or `x11-dl`, Wayland through `wayland-client` with `dlopen`; nothing is linked at build time (Slint's `fontique` takes `fontconfig-dlopen`)
+- Theme: Linux/BSD the freedesktop settings portal through `zbus` 6.9+, Windows the registry (`windows-sys`), macOS `defaults read -g AppleInterfaceStyle`; never `dark-light` or `mundy`
+- Secrets: `secret-service` 6+, `security-framework`, `windows`/`windows-sys`; notifications: `notify-rust` on Linux/BSD/Windows, `osascript` on macOS (never a crate that compiles Objective-C)
+- `egui`'s `default_fonts` (`epaint_default_fonts`) may carry `OFL-1.1` and `Ubuntu-font-1.0`, a per-crate exception in `deny.toml` and `about.toml`, with both texts in `LICENSE.md`
+
+### GUI build separation
+
+A GUI loads system graphics libraries at run time, so it is never part of a static artifact — the one exception to the single static binary.
+- `{name}-{os}-{arch}`: built without the `gui` feature, static, CLI and TUI; a forced GUI mode reports `gui_unavailable` and never degrades
+- `{name}-gui-{os}-{arch}`: `--features gui`, for Linux (`*-unknown-linux-gnu` through `cargo zigbuild`, dynamically linked), macOS and Windows only, never BSD
+- Every release job and Makefile release target builds both when GUI code exists, with the same checksums; packages wrap the GUI artifact; an update never swaps one for the other
 
 ## Static Binary Rules
 
 - Linux: musl target for fully static binary (`x86_64-unknown-linux-musl`) where no native libs needed
 - Windows: static CRT via MinGW GNU targets (`x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`) — `casjaysdev/rust:latest` ships no MSVC toolchain, so `*-pc-windows-msvc` is not buildable in the standard image
-- macOS: link against system frameworks — no dylib vendoring. The build image ships no Apple SDK; it stubs `CoreFoundation`, `Foundation`, `IOKit`, `OpenDirectory`, `Security`, `SystemConfiguration` and `libobjc` under its `SDKROOT`. Another framework or symbol fails at link: add it to the image stubs or drop the crate
+- macOS: link against system frameworks — no dylib vendoring. The build image ships no Apple SDK; it stubs `AppKit`, `ApplicationServices`, `Carbon`, `CoreFoundation`, `CoreGraphics`, `CoreText`, `CoreVideo`, `Foundation`, `IOKit`, `Metal`, `OpenDirectory`, `OpenGL`, `QuartzCore`, `Security`, `SystemConfiguration` and `libobjc` under its `SDKROOT`. A crate that compiles Objective-C cannot build. Another framework or symbol fails at link: add it to the image stubs or drop the crate
 - `strip = true` in release profile handles symbol stripping
 
 ## Linting & Formatting
@@ -497,7 +508,7 @@ thiserror = "2"
 
 ## Directory Naming
 
-**Plural** — all directories use plural names (`handlers/`, `models/`, `routes/`, `utils/`). Tooling dirs are also plural (`scripts/`, `tests/`, `completions/`). Rust module names (inside `src/`) follow the same rule — `src/handlers/mod.rs` not `src/handler/mod.rs`.
+**Plural** — all directories use plural names (`handlers/`, `models/`, `routes/`, `utils/`). Tooling dirs are also plural (`scripts/`, `tests/`, `completions/`). A directory named for one subsystem or surface keeps its singular name (`app/`, `cli/`, `client/`, `config/`, `gui/`, `platform/`, `server/`, `tui/`, `ui/`, `vendor/` and the like). Rust module names (inside `src/`) follow the same rule — `src/handlers/mod.rs` not `src/handler/mod.rs`.
 
 ## Code Rules
 

@@ -184,7 +184,7 @@ func resolveColor(_ flag: String) -> Bool {
     // isTruthy / isFalsey: boolean_conventions.md
     if isTruthy(flag) { return true }
     if isFalsey(flag) { return false }
-    return ProcessInfo.processInfo.environment["NO_COLOR"] == nil && isatty(1) != 0
+    return (ProcessInfo.processInfo.environment["NO_COLOR"] ?? "").isEmpty && isatty(1) != 0
 }
 ```
 

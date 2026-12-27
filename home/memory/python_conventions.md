@@ -262,12 +262,12 @@ def resolve_color(flag: str) -> bool:
     if is_falsey(flag):
         return False
     # "auto"
-    if "NO_COLOR" in os.environ:
+    if os.environ.get("NO_COLOR"):
         return False
     return sys.stdout.isatty()
 ```
 
-Honor `NO_COLOR` — any value set (including empty string) means no color.
+Honor `NO_COLOR` — a non-empty value means no color; an empty one is ignored.
 
 ## Build Info Variables
 

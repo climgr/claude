@@ -63,7 +63,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 
 ### NO_COLOR and logging
 
-- Binary output must check `NO_COLOR` env var. When set, disable color escapes AND emojis in all output. Flag unconditional color or emoji output.
+- Binary output must check `NO_COLOR` env var. When non-empty, disable color escapes AND emojis in all output. Flag unconditional color or emoji output.
 - Log files must never contain ANSI escape codes or emojis. Flag any `fmt.Fprintf(logWriter, ...)` that includes `\033[`, `\x1b[`, or emoji literals.
 - Use `log/slog` with `NewTextHandler` for file logging — never write raw color-formatted strings to a file writer.
 

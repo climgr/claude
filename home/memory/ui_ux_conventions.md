@@ -29,7 +29,7 @@ Every UI must support three modes:
 
 **Rules:**
 - Ship dark mode first; light mode is not an afterthought
-- `auto` must react to live OS preference changes without reload (web: pure CSS `@media (prefers-color-scheme: …)` — no JS listener needed; desktop: `dark-light` crate or equivalent; mobile: system API)
+- `auto` must react to live OS preference changes without reload (web: pure CSS `@media (prefers-color-scheme: …)` — no JS listener needed; desktop: the OS theme interface; mobile: system API)
 - User override is always respected and persisted (theme cookie for web — the server reads it and renders the theme class on `<html>`, so the correct theme paints on first byte with no flash and no JS; config file or OS keystore for desktop/mobile)
 - Never hardcode colors inline — use CSS custom properties (web), a shared theme struct (desktop/TUI), or a design token system
 
@@ -190,7 +190,7 @@ Use one shared theme struct with the same roles (Background, Foreground, Primary
 - Form validation: HTML5 `required`/`pattern`/`type=` first; style invalid state with CSS `:user-invalid`; JS only mirrors `validationMessage` text as an enhancement — never blur-handler styling
 - A freshly loaded page shows no invalid styling (border or message) on a control nobody has touched
 - Every button or button row below a form control is at least `--space-4` from it
-- User-facing timestamps use the locale's `format.datetime` in the request's zone; only a live clock widget may use the locale's short form (APIs, logs and health endpoints use RFC 3339)
+- User-facing timestamps use the locale's `format.datetime` in the request's zone, and a signed-in account's `date_format`/`time_format` other than `auto` replaces that part; only a live clock widget may use the locale's short form (APIs, logs and health endpoints use RFC 3339)
 - The layout tests assert the three rules above
 
 ### Import/Export
@@ -287,16 +287,20 @@ Use the color block from the **Design Token System** section above in the root s
 ## Desktop UI (native)
 
 ### Surface priority (auto-detect at runtime)
-1. **GUI** — preferred when a display server is available and the invocation is interactive
+1. **GUI** — preferred when a display server is available, the invocation is interactive and `TERM` is not `dumb`
 2. **TUI** — fallback for capable terminals without a display server
-3. **CLI** — non-interactive or when `NO_COLOR`/plain-output is requested
+3. **CLI** — a command, piped output, a machine-readable flag, or a non-empty `NO_COLOR` where the TUI needs formatting
+
+The only override is `display.mode` (`auto`, `gui`, `tui`) in `cli.yml`; there is no UI flag, subcommand or environment variable, and `server.yml` has no UI setting.
 
 ### Display backends (Linux/BSD) — both required
 - X11 and Wayland are first-class; neither is a fallback of the other
 - Preferred Rust crates: `x11rb` or `x11-dl` for X11; `wayland-client` with `dlopen` for Wayland
 - GUI toolkit: `egui`, `iced`, `slint`, `floem`, or `dioxus` (native renderer mode) — all pure Rust
 - TUI: `ratatui` + `crossterm`
-- Theme detection: `dark-light` crate (pure Rust, no C libs)
+- Theme detection: Rust uses the freedesktop settings portal (`zbus` 6.9+), the Windows registry and `defaults read` on macOS, never `dark-light` or `mundy`; Go uses `adrg/xdg` + OS theme APIs
+- Go GUI toolkit: `gogpu/ui` (no BSD GUI backend)
+- The GUI is a separate `gui` artifact (`{project_name}-gui-{os}-{arch}`), never part of the static binary
 
 ### Assets
 - All assets embedded at build time — fonts, icons, theme data, default config, schemas, locales
@@ -310,10 +314,10 @@ Use the color block from the **Design Token System** section above in the root s
 - Screen reader compatibility where the toolkit exposes accessibility APIs
 
 ### Theme implementation (desktop/TUI)
-- Detect at startup via `dark-light` crate or OS API
+- Detect at startup via the OS theme interface
 - React to live changes without restart where the OS API supports it
 - User override stored in config file, takes precedence over detection
-- TUI: respect `NO_COLOR` — strip all ANSI color and emojis when set
+- TUI: respect `NO_COLOR` — strip all ANSI color and emojis when non-empty
 
 ---
 
@@ -343,7 +347,7 @@ Use the color block from the **Design Token System** section above in the root s
 
 - Use alternate screen buffer — restores terminal cleanly on exit
 - Keyboard-only navigation; mouse support is an enhancement
-- Respect `NO_COLOR` — if set, strip all ANSI colors and emojis; bold, underline and italic may remain
+- Respect `NO_COLOR` — if non-empty, strip all ANSI colors and emojis; bold, underline and italic may remain
 - Minimum readable width: 80 columns; gracefully degrade at narrower widths
 - Show a spinner or progress indicator for operations >300 ms
 - Escape / `q` always exits a view; `?` always shows help

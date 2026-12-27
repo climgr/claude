@@ -301,12 +301,12 @@ function resolveColor(flag: string): boolean {
   if (isTruthy(flag)) return true;
   if (isFalsey(flag)) return false;
   // "auto"
-  if (process.env["NO_COLOR"] !== undefined) return false;
+  if (process.env["NO_COLOR"]) return false;
   return process.stdout.isTTY === true;
 }
 ```
 
-Honor `NO_COLOR` — any value set (including empty string) means no color.
+Honor `NO_COLOR` — a non-empty value means no color; an empty one is ignored.
 
 ## Build Info Variables
 

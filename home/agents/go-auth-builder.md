@@ -8028,7 +8028,8 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
 ### User profile — `{TEMPLATE_DIR}/auth/profile.html`
 
 Register `formatDateTime` in the template `FuncMap`: it renders with the project's `FormatTimeInZone`, the locale's
-`format.datetime` in the request's zone, never a date-only layout.
+`format.datetime` in the request's zone, never a date-only layout; the account's
+`date_format`/`time_format`, when not `auto`, replaces the date or time part.
 
 ```html
 {{template "layout" .}}

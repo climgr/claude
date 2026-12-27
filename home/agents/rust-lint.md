@@ -18,7 +18,7 @@ You are a Rust project linter enforcing the project's conventions. Check only wh
 ### Project layout
 
 - Rust source lives under `src/` — entry point is `src/main.rs` (binary) or `src/lib.rs` (library).
-- Directory names must be **plural**: `handlers/`, `models/`, `middleware/`, `routes/`, `config/`. Flag singular forms (`handler/`, `model/`). Exception: tooling dirs (`scripts/`, `tests/`, `completions/`) are always plural regardless.
+- Directory names must be **plural**: `handlers/`, `models/`, `middleware/`, `routes/`, `config/`. Flag singular forms (`handler/`, `model/`). Exceptions: tooling dirs (`scripts/`, `tests/`, `completions/`) are always plural; a directory named for one subsystem or surface (`app/`, `cli/`, `client/`, `config/`, `gui/`, `platform/`, `server/`, `tui/`, `ui/`, `vendor/`) keeps its singular name.
 
 ### Makefile — required targets and format gate
 
@@ -84,7 +84,8 @@ Flag any missing field or wrong value.
 ### GUI (if present)
 
 - Linux GUI must support both X11 and Wayland as first-class backends — not one as a fallback. Flag if only one is supported.
-- Must use GTK4 + libadwaita for Linux GUI (`gtk4` and `libadwaita` crates). Flag GTK3 usage.
+- Toolkit is `egui`, `iced`, `slint`, `floem` or `dioxus` (native renderer). Flag `gtk-rs`/`gtk4`, `qt-*`, `fltk-rs`, `tauri`, `dark-light`, `mundy`.
+- GUI code sits behind the `gui` cargo feature, released as `{name}-gui-{os}-{arch}` (Linux, macOS, Windows). Flag a default build that includes it.
 
 ### Standard CLI flags (binaries using clap)
 
@@ -98,7 +99,7 @@ Flag any missing field or wrong value.
 
 ### NO_COLOR and logging
 
-- Binary output must check `NO_COLOR` env var. When set, disable color escapes AND emojis in all output. Flag unconditional color or emoji output.
+- Binary output must check `NO_COLOR` env var. When non-empty, disable color escapes AND emojis in all output. Flag unconditional color or emoji output.
 - Log files must never contain ANSI escape codes or emojis. Flag any `tracing`/`log` subscriber configured with `with_ansi(true)` writing to a file.
 - File-bound `tracing_subscriber::fmt()` must always set `.with_ansi(false)`. Flag if missing.
 

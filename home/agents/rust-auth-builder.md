@@ -8420,7 +8420,8 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
 ### User profile — `{TEMPLATE_DIR}/auth/profile.html`
 
 `format_datetime` is an askama filter the project provides beside `ProfileTemplate`: it renders with the locale's
-`format.datetime` in the request's zone, never a date-only layout.
+`format.datetime` in the request's zone, never a date-only layout; the account's
+`date_format`/`time_format`, when not `auto`, replaces the date or time part.
 
 ```html
 {% extends "layouts/public.html" %}

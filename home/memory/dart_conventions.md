@@ -194,7 +194,7 @@ bool resolveColor(String flag) {
   // isTruthy / isFalsey: boolean_conventions.md
   if (isTruthy(flag)) return true;
   if (isFalsey(flag)) return false;
-  return Platform.environment['NO_COLOR'] == null && stdout.hasTerminal;
+  return (Platform.environment['NO_COLOR'] ?? '').isEmpty && stdout.hasTerminal;
 }
 ```
 
