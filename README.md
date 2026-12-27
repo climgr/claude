@@ -231,6 +231,26 @@ Files in `home/memory/` are loaded on demand at session start via `MEMORY.md`. T
 | `external_contributions.md` | Rules for forks/PRs/fixes to third-party projects — upstream conventions win, task-scoped diffs only |
 | `version_conventions.md` | How version strings originate in `release.txt` and flow through build, binaries, images, releases |
 | `standards_reference.md` | HTTP status codes, RFC 7807, ISO 8601, semver, MIME, UUID, TLS, JWT, OAuth2, pagination |
+| `boolean_conventions.md` | Truthy/falsey word lists, helper names, `ask`; no literal boolean comparisons |
+| `repository_conventions.md` | Repository rename, description, website, topics, visibility |
+| `filesystem_conventions.md` | Path type checks, links, the one file-for-directory deletion |
+| `agent_usage_conventions.md` | model inheritance, the hard no-subagent-commit and no-subagent-gates rules, why a "no edits" instruction isn't enforcement, fork/subagent scope discipline, and preferring smaller scoped units of work |
+| `communication_conventions.md` | when asking is skippable (hardware/environment/build-default/toolchain exceptions), question-detection rules, and general communication posture |
+| `cpp_conventions.md` | Build system, project layout, CMake targets, and code rules for C and C++ projects |
+| `csharp_conventions.md` | Build system, project layout, dotnet CLI targets, and code rules for C#/.NET projects |
+| `dart_conventions.md` | Build system, project layout, pub/flutter targets, and code rules for Dart and Flutter projects |
+| `drift_prevention_conventions.md` | the pre-edit self-check checklist, post-compaction lazy re-verification, project_dir resolution from SessionStart/PostCompact context, and the /clear SessionStart-hook-bug workaround |
+| `elixir_conventions.md` | Build system, project layout, Mix targets, and code rules for Elixir projects |
+| `firewall_conventions.md` | firewalld/ufw auto-detection, default-allow-with-explicit-drops posture, and optional fail2ban-style abuse blocking |
+| `java_conventions.md` | Build system, project layout, Maven targets, and code rules for Java projects (non-Android) |
+| `kotlin_conventions.md` | Build system, project layout, Gradle targets, and code rules for Kotlin projects (non-Android; Android-specific layout stays in the claudemgr/android template repo) |
+| `local_system_zone.md` | Rules that relax under ~/Projects/local/system/** for managing other repos, servers, and systems |
+| `networking_conventions.md` | hostname/domain TLD rules — .internal for private-network names, .local reserved for mDNS/Avahi, .localdomain never used |
+| `path_resolution_conventions.md` | provider inference from git remote host, the ~/Projects/local space, and full Local System Management Zone conditions |
+| `php_conventions.md` | Build system, project layout, Composer targets, and code rules for PHP projects |
+| `reuse_conventions.md` | search-before-write rules for variables/constants, functions, UI components, and host-level system configuration entries |
+| `ruby_conventions.md` | Build system, project layout, Bundler/Rake targets, and code rules for Ruby projects |
+| `swift_conventions.md` | Build system, project layout, Swift Package Manager targets, and code rules for Swift projects |
 
 ---
 

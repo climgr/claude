@@ -120,6 +120,10 @@ type: user
 | `project_files.md` | Files/dirs that must never be created; README.md/LICENSE.md naming rules |
 | `external_contributions.md` | Rules for forks/PRs to third-party projects — upstream conventions win, task-scoped diffs only, no spec files created |
 | `standards_reference.md` | HTTP status codes, RFC 7807, ISO 8601, semver, MIME, UUID, TLS, JWT, OAuth2, pagination |
+| `boolean_conventions.md` | Truthy/falsey word lists, helper names, `ask`; no literal boolean comparisons |
+| `repository_conventions.md` | Repository rename, description, website, topics, visibility |
+| `filesystem_conventions.md` | Path type checks, links, the one file-for-directory deletion |
+| `networking_conventions.md` | hostname/domain TLD rules — .internal for private-network names, .local reserved for mDNS/Avahi, .localdomain never used |
 | `gitignore_conventions.md` | Header format, standard entries, project-type additions |
 | `dockerfile_conventions.md` | Two-stage builds, OCI labels, tini entrypoint, Docker Compose rules, .dockerignore |
 | `nginx_conventions.md` | TLS cert paths, post-renewal deploy hooks, reverse-proxy vhost templates |
