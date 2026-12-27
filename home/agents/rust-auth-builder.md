@@ -8419,6 +8419,9 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
 
 ### User profile — `{TEMPLATE_DIR}/auth/profile.html`
 
+`format_datetime` is an askama filter the project provides beside `ProfileTemplate`: it renders with the locale's
+`format.datetime` in the request's zone, never a date-only layout.
+
 ```html
 {% extends "layouts/public.html" %}
 {% block content %}
@@ -8437,7 +8440,7 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
         <span class="badge badge-warning">unverified</span>
         {% endif %}
       </dd>
-      <dt>Member since</dt><dd>{{ user.created_at|format_date }}</dd>
+      <dt>Member since</dt><dd>{{ user.created_at|format_datetime }}</dd>
     </dl>
   </section>
 
@@ -8470,8 +8473,8 @@ Rendered for both the admin-invite and direct-create private-mode flows (Step 4/
           <td>{{ token.name }}</td>
           <td><code>{{ token.token_prefix }}…</code></td>
           <td>{{ token.scope }}</td>
-          <td>{{ token.created_at|format_date }}</td>
-          <td>{% if let Some(last_used) = token.last_used_at %}{{ last_used|format_date }}{% else %}Never{% endif %}</td>
+          <td>{{ token.created_at|format_datetime }}</td>
+          <td>{% if let Some(last_used) = token.last_used_at %}{{ last_used|format_datetime }}{% else %}Never{% endif %}</td>
           <td>
             <form method="POST" action="/users/tokens/{{ token.id }}/delete"
                   data-confirm="revoke-token-{{ token.id }}">

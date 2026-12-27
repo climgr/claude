@@ -188,6 +188,10 @@ Use one shared theme struct with the same roles (Background, Foreground, Primary
 - No JavaScript `alert()` / `confirm()` — a destructive confirmation is a non-modal `[popover]`, and blocking flows use a native `<dialog>` with `<form method="dialog">` (close/cancel buttons need no JS); a dialog carries the class `modal` and is built from `<div class="modal-header">`, `<div class="modal-body">` and `<div class="modal-actions">`, never from `<header>`, `<main>` or `<footer>`; status messages use toast notifications
 - Prefer native elements over JS re-implementations: `<details>/<summary>` for accordions; `:hover`/`:focus-within`, `popover`, or `title` for dropdowns and tooltips; `loading="lazy"` for image lazy loading; CSS `scroll-behavior: smooth` (with a `prefers-reduced-motion` override) for smooth scroll and back-to-top `<a href="#top">` links; `position: sticky` for sticky headers; `<progress>` for progress bars; `<button type="reset">` for form reset
 - Form validation: HTML5 `required`/`pattern`/`type=` first; style invalid state with CSS `:user-invalid`; JS only mirrors `validationMessage` text as an enhancement — never blur-handler styling
+- A freshly loaded page shows no invalid styling (border or message) on a control nobody has touched
+- Every button or button row below a form control is at least `--space-4` from it
+- User-facing timestamps use the locale's `format.datetime` in the request's zone; only a live clock widget may use the locale's short form (APIs, logs and health endpoints use RFC 3339)
+- The layout tests assert the three rules above
 
 ### Import/Export
 Applies to every feature that exports or imports data (audit logs, data
