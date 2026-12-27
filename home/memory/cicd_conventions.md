@@ -629,7 +629,7 @@ Cache language dependencies between runs. Add to every build job:
     restore-keys: rust-${{ runner.os }}-
 ```
 
-**Gradle:** the cached directory is `GRADLE_USER_HOME`; the key changes when a Gradle build file or the wrapper version changes. GitHub/Gitea/Forgejo: cache action keyed on `hashFiles('**/*.gradle*', '**/gradle-wrapper.properties')`. GitLab: `cache:key:files` with `gradle/wrapper/gradle-wrapper.properties` and `gradle/libs.versions.toml`, `GRADLE_USER_HOME=$CI_PROJECT_DIR/.gradle-cache` (gitignored; the one cache allowed in the checkout). Jenkins: no cache step, a stable `GRADLE_USER_HOME` under `$PROJECT_TMP_DIR`.
+**Gradle:** the cached directory is `GRADLE_USER_HOME`; the key changes when a Gradle build file or the wrapper version changes. GitHub/Gitea/Forgejo: cache action keyed on `hashFiles('**/*.gradle*', '**/gradle-wrapper.properties')`. GitLab: `cache:key:files` with the patterns `**/*.gradle*` and `**/gradle-wrapper.properties`, `GRADLE_USER_HOME=$CI_PROJECT_DIR/.gradle-cache` (gitignored; the one cache allowed in the checkout). Jenkins: no cache step, a stable `GRADLE_USER_HOME` under `$PROJECT_TMP_DIR`.
 
 Always pin `actions/cache` to a full commit SHA per the third-party pinning rule.
 
