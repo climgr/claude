@@ -71,6 +71,7 @@ Drift = ignoring project-specific rules and reverting to global defaults or prio
 - **Directory naming is language-specific** — Go: singular (`handler/`, `model/`, `middleware/`); all other languages: plural. Tooling dirs always plural (`scripts/`, `tests/`, `completions/`)
 - **Reuse before creating** — search for an existing function, variable/constant, UI component, or system config entry before writing a new one; only create when nothing existing fits. Full rules (search-before-write for each category): `~/.claude/memory/reuse_conventions.md`
 - **Create parent directories before writing** (a missing directory below an app directory is created on demand, never a reason to fail) — `mkdir -p "$(dirname -- "$f")"` (shell) · `os.MkdirAll` (Go) · `fs::create_dir_all` (Rust) · `path.parent.mkdir(parents=True)` (Python) · `fs.mkdirSync(path.dirname(f), {recursive:true})` (Node)
+- **Path checks** — test a path's type, not just its name; a wrong type is an error naming it, never deleted or replaced (one narrow case: a regular file where the app's own directory belongs): `~/.claude/memory/filesystem_conventions.md`
 - **Every text file ends with a single trailing newline** — exceptions: `~/.claude/memory/file_ending_conventions.md`
 - **Indentation: spaces over tabs (2 default, 4 where the ecosystem standard — Python, Rust)** — tabs ONLY where the filetype requires them (Makefile recipes, Go via `gofmt`)
 
