@@ -109,7 +109,7 @@ TEST_LINT_MARK_IS_LINT=0
 TEST_LINT_MARK_IS_BASHN=0
 TEST_LINT_MARK_IS_MAKELINT=0
 TEST_LINT_MARK_TEST_RE="\\bmake${TEST_LINT_MARK_MAKE_OPTS}[[:space:]]+test\\b|\\bgo${TEST_LINT_MARK_GO_OPTS}[[:space:]]+test\\b"
-TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\bcargo${TEST_LINT_MARK_CARGO_OPTS}[[:space:]]+test\\b|\\bpytest\\b"
+TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\bcargo${TEST_LINT_MARK_CARGO_OPTS}[[:space:]]+test\\b|\\bpytest\\b|\\bblood[[:space:]]+test\\b"
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\bnpm[[:space:]]+(run[[:space:]]+)?test\b"
 TEST_LINT_MARK_TEST_RE="${TEST_LINT_MARK_TEST_RE}|\\bmake${TEST_LINT_MARK_MAKE_OPTS}[[:space:]]+check\\b"
 # Must stay in sync with enforce-test-lint-gate.sh's TEST_CMD_RE.
@@ -160,7 +160,7 @@ TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bdotnet[[:space:]]+format[[:s
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bmix[[:space:]]+credo\b|\bmix[[:space:]]+format[[:space:]]+--check-formatted\b"
 # The dockersrc go/rust images' go-workflow/rust-workflow pipelines (fmt, vet or
 # clippy, test, build) and the claudemgr template gate commands.
-TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bgo-workflow\b|\brust-workflow\b|\bgolangci-lint[[:space:]]+run\b|\bstaticcheck\b"
+TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bgo-workflow\b|\brust-workflow\b|\bgolangci-lint[[:space:]]+run\b|\bstaticcheck\b|\bblood[[:space:]]+(lint|check)\b"
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\\bgo${TEST_LINT_MARK_GO_OPTS}[[:space:]]+vet\\b|\\bgofmt[[:space:]]+-l\\b|\\bcargo${TEST_LINT_MARK_CARGO_OPTS}[[:space:]]+clippy\\b|\\bcargo\\b[^|;&]*\\bfmt\\b[^|;&]*--check\\b"
 TEST_LINT_MARK_LINT_RE="${TEST_LINT_MARK_LINT_RE}|\bshellcheck\b|\bshfmt[[:space:]]+-d\b|\bktlint\b|\bdetekt\b"
 # JS/TS, Python, Go, container/CI/docs/infra and remaining-language lint checks.

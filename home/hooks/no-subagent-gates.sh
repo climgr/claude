@@ -221,6 +221,8 @@ def is_gate(tokens):
         )
     if head == "go":
         return has_pair(tokens, "go", {"test"})
+    if head == "blood":
+        return has_pair(tokens, "blood", {"test", "lint", "check"})
     if head == "cargo":
         return has_pair(tokens, "cargo", {"test", "nextest", "clippy"})
     if head in JS_RUNNERS:

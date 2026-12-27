@@ -473,7 +473,7 @@ BLOCK_HOST_TOOLCHAIN_FIRST_NORM="${BLOCK_HOST_TOOLCHAIN_FIRST_NORM//\}/}"
 case "$BLOCK_HOST_TOOLCHAIN_FIRST_NORM" in
   ./binaries/*|binaries/*|*/binaries/*|./releases/*|releases/*|\$BUILD_DIR/*|\$TMPDIR*/*-??????/*|/tmp/*/*-??????/*|/var/tmp/*/*-??????/*|\
   \$PROJECT_TMP_DIR/*|\$BINDIR/*|\$RELDIR/*|*/*/*/go/bin/*|*/*/*/go/release/*|*/*/*/rust/bin/*|\
-  */*/*/rust/release/*)
+  */*/*/rust/release/*|*/*/*/blood/bin/*|*/*/*/blood/release/*)
     BLOCK_HOST_TOOLCHAIN_DOCKER_CMD="  timeout -k 30 ${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT} docker run --rm --no-healthcheck \\
     --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
     --memory=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM}\" --cpus=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS}\" --cpu-shares=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES}\" \\
@@ -503,7 +503,7 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
       BLOCK_HOST_TOOLCHAIN_ARG_NORM="${BLOCK_HOST_TOOLCHAIN_ARG_NORM//\{/}"
       BLOCK_HOST_TOOLCHAIN_ARG_NORM="${BLOCK_HOST_TOOLCHAIN_ARG_NORM//\}/}"
       case "$BLOCK_HOST_TOOLCHAIN_ARG_NORM" in
-        binaries/*|./binaries/*|*/binaries/*|\$BUILD_DIR/*|\$PROJECT_TMP_DIR/*|\$BINDIR/*|\$RELDIR/*|*/*/*/go/bin/*|*/*/*/go/release/*|*/*/*/rust/bin/*|*/*/*/rust/release/*)
+        binaries/*|./binaries/*|*/binaries/*|\$BUILD_DIR/*|\$PROJECT_TMP_DIR/*|\$BINDIR/*|\$RELDIR/*|*/*/*/go/bin/*|*/*/*/go/release/*|*/*/*/rust/bin/*|*/*/*/rust/release/*|*/*/*/blood/bin/*|*/*/*/blood/release/*)
           # for ln, any binaries/ argument; for cp/mv/install, the source (not the last argument)
           BLOCK_HOST_TOOLCHAIN_HIT=$BLOCK_HOST_TOOLCHAIN_NARGS
           BLOCK_HOST_TOOLCHAIN_HIT_ARG="$BLOCK_HOST_TOOLCHAIN_ARG"
@@ -512,7 +512,7 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
     done
     if [[ "$BLOCK_HOST_TOOLCHAIN_HIT" -gt 0 ]] \
       && { [[ "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" = "ln" ]] || [[ "$BLOCK_HOST_TOOLCHAIN_HIT" -lt "$BLOCK_HOST_TOOLCHAIN_NARGS" ]]; }; then
-      BLOCK_HOST_TOOLCHAIN_COPY_MSG="  Binaries are never copied, moved, installed or symlinked; they stay in \$PROJECT_TMP_DIR/{go,rust}/bin and release (build output)
+      BLOCK_HOST_TOOLCHAIN_COPY_MSG="  Binaries are never copied, moved, installed or symlinked; they stay in \$PROJECT_TMP_DIR/{go,rust,blood}/bin and release (build output)
   until CI/CD or make release stages them. Run the binary inside a container or use the Phase 2 scripts:
   ./tests/run_tests.sh, ./tests/incus.sh, ./tests/docker.sh"
       __block "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" "$BLOCK_HOST_TOOLCHAIN_COPY_MSG" "~/.claude/memory/testing_conventions.md (Binary Execution Rule)"
@@ -575,6 +575,20 @@ case "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" in
     $(__toolchain_image "casjaysdev/rust:latest" "$BLOCK_HOST_TOOLCHAIN_PROJECT_DIR") \\
     ${CMD}"
     __block "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" "$BLOCK_HOST_TOOLCHAIN_DOCKER_CMD" "~/.claude/memory/rust_conventions.md"
+    ;;
+
+  # ── Blood ─────────────────────────────────────────────────────────────────
+  blood)
+    BLOCK_HOST_TOOLCHAIN_DOCKER_CMD="  timeout -k 30 ${BLOCK_HOST_TOOLCHAIN_DOCKER_TIMEOUT} docker run --rm --no-healthcheck \\
+    --name \"${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}-\$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)\" \\
+    --memory=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_MEM}\" --cpus=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPUS}\" --cpu-shares=\"${BLOCK_HOST_TOOLCHAIN_DOCKER_CPU_SHARES}\" \\
+    -v \"\$PWD\":/app \\
+    -v \"\${BLOOD_PKG_CACHE:-\${TMPDIR:-\${HOME}/.local/tmp}/${BLOCK_HOST_TOOLCHAIN_PROJECT_ORG}/${BLOCK_HOST_TOOLCHAIN_PROJECT_NAME}/blood/cache}\":/blood-cache \\
+    -w /app \\
+    -e BLOOD_PKG_CACHE=/blood-cache \\
+    $(__toolchain_image "casjaysdev/blood:latest" "$BLOCK_HOST_TOOLCHAIN_PROJECT_DIR") \\
+    ${CMD}"
+    __block "$BLOCK_HOST_TOOLCHAIN_FIRST_BASE" "$BLOCK_HOST_TOOLCHAIN_DOCKER_CMD" "~/.claude/memory/blood_conventions.md"
     ;;
 
   # ── Node / JavaScript / TypeScript runtime & package managers ─────────────

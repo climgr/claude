@@ -107,6 +107,7 @@ Ask:
 2. **`AI.md`**:
    - **Go project**: copy the matching spec from `$HOME/Projects/github/claudemgr/go/` as `AI.md` — `SERVER.md` (full server), `API.md` (API-only service), `HYBRID.md`, or `APPLICATION.md` (CLI/desktop app)
    - **Rust project**: copy the matching spec from `$HOME/Projects/github/claudemgr/rust/` as `AI.md` — same spec types
+   - **Blood project**: copy the matching spec from `$HOME/Projects/github/claudemgr/blood/` as `AI.md` — same spec types (`~/.claude/memory/blood_conventions.md`)
    - **Android app**: copy `$HOME/Projects/github/claudemgr/android/APPLICATION.md`
    - **Other language**: generate a project-type-appropriate AI.md (see Generic AI.md template below)
 

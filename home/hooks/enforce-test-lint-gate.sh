@@ -211,7 +211,7 @@ LINT_SCRIPT_RE = (
     r"|(?:^|[\s'\"=])(?:\./)?lint\.sh\b"
 )
 TEST_CMD_RE = re.compile(
-    r"\bmake" + MAKE_OPTS + r"\s+test\b|\bgo" + GO_OPTS + r"\s+test\b|\bcargo" + CARGO_OPTS + r"\s+test\b|\bpytest\b|\bnpm\s+(run\s+)?test\b"
+    r"\bmake" + MAKE_OPTS + r"\s+test\b|\bgo" + GO_OPTS + r"\s+test\b|\bcargo" + CARGO_OPTS + r"\s+test\b|\bpytest\b|\bblood\s+test\b|\bnpm\s+(run\s+)?test\b"
     r"|\bmake" + MAKE_OPTS + r"\s+check\b"
     r"|\bgradle\s+test\b|\./gradlew\s+test\b|\bmvn\s+test\b"
     r"|\brspec\b|\bbundle\s+exec\s+rspec\b|\brake\s+test\b"
@@ -311,7 +311,7 @@ LINT_CMD_RE = re.compile(
     r"|\bclang-tidy\b|\bcppcheck\b"
     r"|\bdotnet\s+format\s+--verify-no-changes\b"
     r"|\bmix\s+credo\b|\bmix\s+format\s+--check-formatted\b"
-    r"|\bgo-workflow\b|\brust-workflow\b|\bgolangci-lint\s+run\b|\bstaticcheck\b"
+    r"|\bgo-workflow\b|\brust-workflow\b|\bgolangci-lint\s+run\b|\bstaticcheck\b|\bblood\s+(lint|check)\b"
     r"|\bgo" + GO_OPTS + r"\s+vet\b|\bgofmt\s+-l\b|\bcargo" + CARGO_OPTS + r"\s+clippy\b|\bcargo\b[^|;&]*\bfmt\b[^|;&]*--check\b"
     r"|\bshellcheck\b|\bshfmt\s+-d\b|\bktlint\b|\bdetekt\b"
     # JS/TS

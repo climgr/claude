@@ -6811,11 +6811,20 @@ pub async fn update_org(
     ok_empty()
 }
 
-// DELETE /api/{api_version}/orgs/{slug} — owner only.
+#[derive(Debug, Deserialize)]
+pub struct DeleteOrgRequest {
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub confirm: String,
+}
+
+// DELETE /api/{api_version}/orgs/{slug} — owner only, with the password and the typed slug.
 pub async fn delete_org(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
+    Input(body): Input<DeleteOrgRequest>,
 ) -> Response {
     let (org, role) = match load_org(&state, &slug, user_id).await {
         Ok(Some(pair)) => pair,
@@ -6824,6 +6833,16 @@ pub async fn delete_org(
     };
     if role != "owner" {
         return forbidden();
+    }
+    if body.confirm != org.slug {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "confirm must be the organization slug");
+    }
+    let owner = match state.db.get_user(user_id).await {
+        Ok(Some(owner)) => owner,
+        _ => return server_error(),
+    };
+    if !crate::models::auth::check_password(&owner.password_hash, &body.password) {
+        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
     }
     if state.db.delete_org(org.id).await.is_err() {
         return server_error();

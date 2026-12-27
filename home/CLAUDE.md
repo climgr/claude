@@ -155,6 +155,7 @@ Load the matching file on demand — only when actively working in that language
 - **Node / TypeScript:** `~/.claude/memory/node_typescript_conventions.md`
 - **Python:** `~/.claude/memory/python_conventions.md`
 - **Rust:** `~/.claude/memory/rust_conventions.md`
+- **Blood:** `~/.claude/memory/blood_conventions.md`
 - **Kotlin (non-Android):** `~/.claude/memory/kotlin_conventions.md`
 - **Java:** `~/.claude/memory/java_conventions.md`
 - **Ruby:** `~/.claude/memory/ruby_conventions.md`

@@ -6731,7 +6731,12 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
     writeOK(w, http.StatusOK, org)
 }
 
-// DeleteOrg handles DELETE /api/{api_version}/orgs/{slug} — owner only.
+type deleteOrgRequest struct {
+    Password string `json:"password"`
+    Confirm  string `json:"confirm"`
+}
+
+// DeleteOrg handles DELETE /api/{api_version}/orgs/{slug} — owner only, with the password and the typed slug.
 func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
     org, member, ok := h.orgContext(w, r)
     if !ok {
@@ -6739,6 +6744,23 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
     }
     if member.Role != "owner" {
         writeErr(w, http.StatusForbidden, "FORBIDDEN", "Only the owner can delete an organization")
+        return
+    }
+    var req deleteOrgRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.Confirm != org.Slug {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "confirm must be the organization slug")
+        return
+    }
+    owner, err := h.DB.GetUserByID(r.Context(), member.UserID)
+    if err != nil || owner == nil {
+        writeInternal(w)
+        return
+    }
+    if !model.CheckPassword(owner.PasswordHash, req.Password) {
+        writeInvalidCredentials(w)
         return
     }
     if err := h.DB.DeleteOrg(r.Context(), org.ID); err != nil {

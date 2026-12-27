@@ -451,7 +451,7 @@ Suppress color, emojis and cursor changes when `NO_COLOR` is non-empty or `--col
 - **`CDLA-Permissive-2.0` only for `webpki-roots`** (certificate data `reqwest` embeds), as a per-crate exception in `deny.toml` (`exceptions`) and `about.toml`, never a blanket allow; `LICENSE.md` lists the crate and carries the full agreement text
 - **No `dlopen` or runtime extension loading** — unless `{project_dir}/IDEA.md` defines a hardened plugin contract
 - **No CDN/network fetch on first run** — all assets embedded at build time; binary works air-gapped
-- **`aws-lc-rs` is pre-granted as the `rustls` crypto provider** (the one C-vendored crypto exception: it builds static and every release target must still pass the static-binary check); `ring` is deprecated by `rustls`, has no ML-KEM and is not used — `cargo tree -i ring` prints nothing
+- **`aws-lc-rs` is pre-granted as the `rustls` crypto provider** (a pre-granted C-vendored exception, like the bundled SQLite of `sqlx`'s `sqlite` feature, which is the required SQLite driver and is attributed in `LICENSE.md`: it builds static and every release target must still pass the static-binary check); `ring` is deprecated by `rustls`, has no ML-KEM and is not used — `cargo tree -i ring` prints nothing
 - Prefer `rustls` over OpenSSL: `reqwest` 0.12 with `rustls-tls-webpki-roots-no-provider` and `default-features = false`, installing the `aws-lc-rs` provider once at start
 - **Database: `sqlx`, parameterized queries only** — the SQLite Concurrency Contract applies; see `database_conventions.md`
 

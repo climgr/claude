@@ -232,6 +232,7 @@ Files in `home/memory/` are loaded on demand at session start via `MEMORY.md`. T
 | `version_conventions.md` | How version strings originate in `release.txt` and flow through build, binaries, images, releases |
 | `standards_reference.md` | HTTP status codes, RFC 7807, ISO 8601, semver, MIME, UUID, TLS, JWT, OAuth2, pagination |
 | `boolean_conventions.md` | Truthy/falsey word lists, helper names, `ask`; no literal boolean comparisons |
+| `blood_conventions.md` | Blood language: templates, image, commands, layout, targets, tests, security status |
 | `repository_conventions.md` | Repository rename, description, website, topics, visibility |
 | `filesystem_conventions.md` | Path type checks, links, the one file-for-directory deletion |
 | `agent_usage_conventions.md` | model inheritance, the hard no-subagent-commit and no-subagent-gates rules, why a "no edits" instruction isn't enforcement, fork/subagent scope discipline, and preferring smaller scoped units of work |

@@ -87,7 +87,7 @@ security assumptions, and any exceptions.)
 - This is not a suggestion document
 - There are no silent exceptions
 - If the spec says X, do X — not "improved X"
-- If something seems wrong, follow it and flag it; do not silently rewrite intent
+- If a requirement is clear but seems suboptimal, follow it and flag it; if it stays ambiguous or contradictory after reading its owning section and IDEA.md/SPEC.md, stop the affected work and ask; never silently rewrite intent
 
 ## ⚠️ CRITICAL: File Paths and Project Root
 
