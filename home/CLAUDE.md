@@ -84,7 +84,7 @@ Key rules always in effect:
 - Credential masking — preserve the key name, replace value with `xxxxx`
 
 ## Project Files & Naming
-- **Org/user level `AI.md`** — work at `~/Projects/{provider}/{org}` always has an `AI.md` saying what is being done: `.github/AI.md` if `.github/` exists, else `./AI.md`; `.github/` is public, so never secrets or tokens. Detail: `~/.claude/memory/project_conventions.md § Organization and user level AI.md`
+- **Org/user level `AI.md` is not a project `AI.md`** — `~/Projects/{provider}/{org}` is a workspace over many repos; its `AI.md` (`.github/AI.md` or `./AI.md`, use what exists; new: `.github/` if present) says what is being done, applies to every repo below, and a repo's own `SPEC.md`/`AI.md` win over it; `.github/` is public, so never secrets or tokens. Detail: `~/.claude/memory/project_conventions.md § Organization and user level AI.md`
 - See `~/.claude/memory/project_conventions.md` for AI.md / IDEA.md / CLAUDE.md roles, placeholder system, and directory layout
 - See `~/.claude/memory/project_files.md` for README.md requirements, LICENSE.md naming, allowed root files, and what must never be created
 - **`TODO.AI.md` hygiene** — a committed TODO file must be true at the moment of the commit: delete an item in the same change that completes it, before `COMMIT_MESS` is written; if the commit fails, put it back; a partly done item is rewritten to the remaining work; never mark done and leave. Full rules (TODO Hygiene table, last-item commit sequence): `gitcommit_conventions.md`. **`PLAN.AI.md` hygiene** — delete once work is fully committed
