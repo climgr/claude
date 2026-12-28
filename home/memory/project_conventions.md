@@ -18,6 +18,18 @@ All relative file references (`AI.md`, `./src`, `./`) resolve from `$PWD`. Absol
 
 ---
 
+## Organization and user level `AI.md`
+
+A project at organization or user level (`~/Projects/{provider}/{org}` itself, e.g. `~/Projects/github/casapps`) always has its own `AI.md` saying what is being done there: what the org or user is for, what its repos are, and the current work.
+
+- **Location:** `{org_dir}/.github/AI.md` when `{org_dir}/.github/` exists, otherwise `{org_dir}/AI.md`; never both
+- **Create it** when it is missing, and **keep it true** in the same task that changes what it describes
+- **Read it first** when working at that level; inside a repo, that repo's `AI.md`/`SPEC.md`/`IDEA.md` win
+- **`.github/` is public:** never a secret, token, password, key, private address or other sensitive value in it (`sensitive_data.md`); treat `{org_dir}/AI.md` the same way, since it may move there
+- It is written for that org or user, not copied from a language template
+
+---
+
 ## File roles
 
 | File | Role | Mutable during work? |
