@@ -1,7 +1,7 @@
 # Claude Rules
 
 ## Session Start
-Before any work, sync `{project_dir}` with the remote:
+Before any work, sync `{project_dir}` with the remote (skipped in an org/user directory, which is never a repo):
 
 1. `git status --porcelain` — check for uncommitted changes
 2. If dirty: `git stash push -m "session-start auto-stash"`
@@ -50,7 +50,7 @@ Drift = ignoring project-specific rules and reverting to global defaults or prio
 - Projects live at `~/Projects/{provider_name}/{project_org}/{project_name}`. Known providers: `github` (use `gh`) · `gitlab` (use `glab`) · `gitea` / `private` (use `tea`) · `local` (may or may not have a remote, not a public-hosting provider — see below)
 - **Provider inference** — detect from `git remote get-url origin` first, infer from the directory name only as a fallback when there's no remote. Full rule and the `~/Projects/local` / Local System Management Zone conditions: `~/.claude/memory/path_resolution_conventions.md`
 - **Repository rename and metadata** — a rename changes files and the remote, never the local directory (only the user moves it); keep the remote description, website and topics true without asking; never change visibility unless the user specifically says so (the Local System Management Zone override aside): `~/.claude/memory/repository_conventions.md`
-- **Git gate** — if `{project_dir}/.git` does not exist, never run any git operation. Check for `.git` first.
+- **Git gate** — if `{project_dir}/.git` does not exist, never run any git operation. Check for `.git` first. **Org/user directories (`~/Projects/{provider}/{org}`) are never repos:** no git, `gitcommit` or other VCS command is run in one; a repo below it (`.github/` included) has its own `.git` and takes its commands with `git -C {repo_dir}`.
 - **Project files override global** — `SPEC.md` (optional overrides) > `AI.md`; if either or `{project_dir}/CLAUDE.md` exists, it supersedes this file and every other global config (`~/.claude/`, `~/.codex/`, `~/.agents/`); a global rule applies only where the spec is silent, and never loosens it. **Exception:** under `~/Projects/local/system/**` the zone rules override the spec where that makes sense for managing systems, and a template project keeps those overrides in `SPEC.md` while it lives there and removes them once it moves out (`local_system_zone.md § SPEC.md follows the project's location`)
 - **Stay inside `{project_dir}`** — all writes and edits must target paths within `{project_dir}` unless the user explicitly names an external path. **A problem inside the project is never sufficient justification on its own** — never edit host system files, shell rc files, systemd units, other repos, or global tool configs to work around a build/test/tool issue; fix the project's own code/config instead. **Exception:** under `~/Projects/local/system/**`, an explicitly-authorized external path/repo can be recorded as a durable, repeatable grant instead of needing to be re-named every session
 

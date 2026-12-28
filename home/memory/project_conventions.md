@@ -20,7 +20,7 @@ All relative file references (`AI.md`, `./src`, `./`) resolve from `$PWD`. Absol
 
 ## Organization and user level `AI.md`
 
-An org or user directory (`~/Projects/{provider}/{org}`, usually not a git repo) is a workspace for fixing many repos, some with their own `AI.md` and some without. Its `AI.md` is **not** a project `AI.md`: it describes the workspace and what is being done across its repos (what they are, rules shared by all of them, where the tooling lives, work in flight and its status), so the work can be continued.
+An org or user directory (`~/Projects/{provider}/{org}`, never a repo) is a workspace for fixing many repos, some with their own `AI.md` and some without. Its `AI.md` is **not** a project `AI.md`: it describes the workspace and what is being done across its repos (what they are, rules shared by all of them, where the tooling lives, work in flight and its status), so the work can be continued.
 
 | | Org/user `AI.md` | Project `AI.md` |
 |---|---|---|
@@ -31,6 +31,7 @@ An org or user directory (`~/Projects/{provider}/{org}`, usually not a git repo)
 
 - **Read it** before any work at that level, whether started in the org directory or in a repo below it; then read each repo's own spec before touching that repo
 - **Working from the org directory,** the repos below it are in scope; each is its own git repo, committed on its own
+- **No VCS in the org directory:** never run a git, `gitcommit` or other VCS command there (no session-start sync, status, pull, stash, commit or `init`); run them against the repo below it, `.github/` included (`git -C {repo_dir}`, `gitcommit --dir {repo_dir}`), after checking it has `.git`. Files that belong to no repo, `{org_dir}/AI.md` included, are not committed
 - **Location:** a new one goes to `{org_dir}/.github/AI.md` when `{org_dir}/.github/` exists, otherwise `{org_dir}/AI.md`. Where files already exist, use them as they are (an org may have both, a public `.github/AI.md` and a local `./AI.md`); never move, merge or delete one without being asked
 - **Create it** when neither exists, and **keep it true** in the same task that changes what it describes
 - **Never copy it into a repo** as that repo's `AI.md`, unless the file itself says it is that template
