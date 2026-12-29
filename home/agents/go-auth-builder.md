@@ -3115,6 +3115,8 @@ func (h *Handler) adminSelf(w http.ResponseWriter, r *http.Request) (*model.Admi
 type passwordChangeRequest struct {
     CurrentPassword string `json:"current_password"`
     NewPassword     string `json:"new_password"`
+    // sent by the web form only
+    ConfirmPassword string `json:"confirm_password"`
 }
 
 // AdminPasswordChange handles POST /server/{admin_path}/{admin_username}/profile/password
@@ -3126,6 +3128,10 @@ func (h *Handler) AdminPasswordChange(w http.ResponseWriter, r *http.Request) {
     }
     var req passwordChangeRequest
     if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.ConfirmPassword != "" && req.ConfirmPassword != req.NewPassword {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "The passwords do not match")
         return
     }
     if err := model.ValidatePassword(req.NewPassword); err != nil {
@@ -4861,6 +4867,10 @@ func (h *Handler) UserUpdateMe(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) UserPasswordChange(w http.ResponseWriter, r *http.Request) {
     var req passwordChangeRequest
     if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.ConfirmPassword != "" && req.ConfirmPassword != req.NewPassword {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "The passwords do not match")
         return
     }
     if err := model.ValidatePassword(req.NewPassword); err != nil {

@@ -2954,6 +2954,8 @@ async fn admin_self(state: &AppState, admin_id: i64, username: &str) -> Result<A
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
+    // sent by the web form only
+    pub confirm_password: Option<String>,
 }
 
 // POST /server/{admin_path}/{admin_username}/profile/password and its
@@ -2970,6 +2972,9 @@ pub async fn change_password(
     };
     if !check_password(&admin.password_hash, &body.current_password) {
         return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
+    }
+    if body.confirm_password.as_deref().is_some_and(|c| c != body.new_password) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "The passwords do not match");
     }
     if let Err(e) = validate_password(&body.new_password) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
@@ -4843,6 +4848,8 @@ pub async fn update_me(
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
+    // sent by the web form only
+    pub confirm_password: Option<String>,
 }
 
 // POST /api/{api_version}/users/security/password
@@ -4860,6 +4867,9 @@ pub async fn change_password(
         || !check_password(&user.password_hash, &body.current_password)
     {
         return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
+    }
+    if body.confirm_password.as_deref().is_some_and(|c| c != body.new_password) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "The passwords do not match");
     }
     if let Err(e) = validate_password(&body.new_password) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
