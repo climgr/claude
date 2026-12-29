@@ -63,6 +63,8 @@ No bare `@` handles and no AI attribution trailers (see above). In a GitLab or J
 
 **A unit of work is done only when it is committed and pushed.** Edited files are not done, and neither is a clean diff left in the working tree.
 
+**Never skip, weaken or delete a test or gate to make it pass:** fix the code, or a demonstrated defect in the test or spec while keeping the coverage. A project from a template is complete only when every applicable requirement, gate and final checklist item passes.
+
 **No Git metadata** (no `.git`): nothing can be committed or pushed, so the work is done when the same review, gates and `TODO.AI.md` update pass, and the report says nothing was committed because the directory is not a Git checkout. No git command, `git init` included, is run there.
 
 | Step | Requirement |

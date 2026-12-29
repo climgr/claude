@@ -228,7 +228,9 @@ CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expi
 CREATE TABLE IF NOT EXISTS passkeys (
     -- opaque UUID used by routes; never the WebAuthn credential ID
     id                 TEXT PRIMARY KEY,
-    credential_id      TEXT NOT NULL UNIQUE,
+    credential_id      TEXT NOT NULL,
+    -- lowercase SHA-256 hex of the decoded credential ID: the unique key; the value itself is never indexed
+    credential_id_hash CHAR(64) NOT NULL UNIQUE,
     user_type          TEXT NOT NULL,
     user_id            INTEGER NOT NULL,
     name               TEXT NOT NULL,
@@ -784,6 +786,7 @@ pub const CHALLENGE_REAUTH: &str = "reauth";
 pub struct Passkey {
     pub id: String,
     pub credential_id: String,
+    pub credential_id_hash: String,
     pub user_type: String,
     pub user_id: i64,
     pub name: String,
@@ -3918,6 +3921,7 @@ async fn passkey_register(state: &AppState, headers: &HeaderMap, a: MfaAccount, 
     let passkey = Passkey {
         id: id.clone(),
         credential_id: URL_SAFE_NO_PAD.encode(credential.cred_id()),
+        credential_id_hash: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(credential.cred_id())),
         user_type: a.user_type.to_string(),
         user_id: a.id,
         name,
@@ -5226,8 +5230,8 @@ pub async fn admin_invite_create(
         },
     };
     let max_uses = body.max_uses.unwrap_or(1);
-    if max_uses < 0 {
-        return invalid("max_uses must be 0 or more");
+    if !(0..=100).contains(&max_uses) {
+        return invalid("max_uses must be 1 to 100, or 0 for unlimited");
     }
     let (Ok(raw), Ok(id)) = (new_session_id(), new_session_id()) else {
         return server_error();
@@ -7923,6 +7927,7 @@ pub trait HandlerDb: Send + Sync {
     async fn count_recovery_keys(&self, user_type: &str, user_id: i64) -> sqlx::Result<i64>;
     // Passkeys (passkeys, webauthn_users, webauthn_challenges)
     async fn list_passkeys(&self, user_type: &str, user_id: i64) -> sqlx::Result<Vec<crate::models::mfa::Passkey>>;
+    // Selects by credential_id_hash (SHA-256 of the decoded ID), then compares the stored credential_id.
     async fn get_passkey_by_credential_id(&self, credential_id: &str) -> sqlx::Result<Option<crate::models::mfa::Passkey>>;
     // Drops the account's earlier pending enrollment (TOTP or passkey) first; false when the credential ID is taken.
     async fn create_pending_passkey(&self, passkey: &crate::models::mfa::Passkey) -> sqlx::Result<bool>;

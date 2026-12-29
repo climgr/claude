@@ -464,6 +464,11 @@ GUI surfaces must support **both X11 and Wayland** as first-class backends — n
 - Secrets: `secret-service` 6+, `security-framework`, `windows`/`windows-sys`; notifications: `notify-rust` on Linux/BSD/Windows, `osascript` on macOS (never a crate that compiles Objective-C)
 - `egui`'s `default_fonts` (`epaint_default_fonts`) may carry `OFL-1.1` and `Ubuntu-font-1.0`, a per-crate exception in `deny.toml` and `about.toml`, with both texts in `LICENSE.md`
 
+### Binaries by project shape
+
+- **Application**: `{name}` only; CLI/TUI are surfaces of it, never a `-cli` artifact
+- **Hybrid**: server `{name}` and client `{name}-cli` (both required), plus `{name}-agent` and `{name}-cli-gui` only when IDEA.md declares them
+
 ### GUI build separation
 
 A GUI loads system graphics libraries at run time, so it is never part of a static artifact — the one exception to the single static binary.
@@ -477,6 +482,7 @@ A GUI loads system graphics libraries at run time, so it is never part of a stat
 - Windows: static CRT via MinGW GNU targets (`x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`) — `casjaysdev/rust:latest` ships no MSVC toolchain, so `*-pc-windows-msvc` is not buildable in the standard image
 - macOS: link against system frameworks — no dylib vendoring. The build image ships no Apple SDK; it stubs `AppKit`, `ApplicationServices`, `Carbon`, `CoreFoundation`, `CoreGraphics`, `CoreText`, `CoreVideo`, `Foundation`, `IOKit`, `Metal`, `OpenDirectory`, `OpenGL`, `QuartzCore`, `Security`, `SystemConfiguration` and `libobjc` under its `SDKROOT`. A crate that compiles Objective-C cannot build. Another framework or symbol fails at link: add it to the image stubs or drop the crate
 - `strip = true` in release profile handles symbol stripping
+- **Static check per release target** (tools of the build image): Linux musl `llvm23-readobj --program-headers --dynamic-table` shows no `PT_INTERP` and no `DT_NEEDED`; macOS `llvm23-otool -L` lists only Apple frameworks; Windows `llvm23-objdump -p` only system DLLs
 
 ## Linting & Formatting
 

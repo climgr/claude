@@ -99,14 +99,20 @@ Always run with `fetch-depth: 0` (GitHub/Gitea/Forgejo) or `GIT_DEPTH: 0` (GitLa
 ```yaml
 - name: Scope
   id: scope
+  env:
+    CONTEXT_EVENT_NAME: ${{ github.event_name }}
+    CONTEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    CONTEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    CONTEXT_EVENT_BEFORE: ${{ github.event.before }}
+    CONTEXT_EVENT_AFTER: ${{ github.event.after }}
   run: |
-    if [ "${{ github.event_name }}" = "pull_request" ]; then
-      echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-      echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+    if [ "${CONTEXT_EVENT_NAME}" = "pull_request" ]; then
+      echo "base=${CONTEXT_PR_BASE_SHA}" >> "$GITHUB_OUTPUT"
+      echo "head=${CONTEXT_PR_HEAD_SHA}" >> "$GITHUB_OUTPUT"
       echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-    elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-      echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
-      echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
+    elif [ "${CONTEXT_EVENT_NAME}" = "push" ] && [ "${CONTEXT_EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+      echo "base=${CONTEXT_EVENT_BEFORE}" >> "$GITHUB_OUTPUT"
+      echo "head=${CONTEXT_EVENT_AFTER}" >> "$GITHUB_OUTPUT"
       echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
     else
       echo "base=" >> "$GITHUB_OUTPUT"
@@ -361,8 +367,11 @@ jobs:
 
       - id: pull
         name: Pull build image (fail fast if missing)
+        env:
+          CONTEXT_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          CONTEXT_REPOSITORY_NAME: ${{ github.event.repository.name }}
         run: |
-          IMAGE="ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}:build"
+          IMAGE="ghcr.io/${CONTEXT_REPOSITORY_OWNER}/${CONTEXT_REPOSITORY_NAME}:build"
           if ! docker pull "$IMAGE"; then
             echo "::error::Build image $IMAGE not found."
             echo "::error::Trigger the 'Build Toolchain Image' workflow (workflow_dispatch) to create it."
@@ -602,6 +611,12 @@ concurrency:
 
 Branch-push workflows (`main`) cancel older in-progress runs for the same ref; there are no `devel`/`dev`/`beta` branches. `beta.yml` and `release.yml` run on tags and need no cancel policy; `release.yml` must NOT cancel in progress — use `cancel-in-progress: false` to prevent a partial publish. `build-toolchain.yml` likewise uses `cancel-in-progress: false` — a toolchain push must not be interrupted mid-push.
 
+### Context values in shell
+
+Never interpolate a `${{ github.* }}` expression into a `run:` script (GitHub, Gitea, Forgejo): pass it through the step's `env:` map and use the shell variable. Expressions in YAML fields (`if:`, `with:`, `env:`) are fine.
+
+Release and container image workflows run the full test suite before producing anything.
+
 ### Caching
 
 Cache language dependencies between runs. Add to every build job:
@@ -819,8 +834,10 @@ The `release` job already has `contents: write` to push assets, which covers a t
     fetch-depth: 0
 
 - name: Ensure release tag
+  env:
+    CONTEXT_REF: ${{ github.ref }}
   run: |
-    ref="${{ github.ref }}"
+    ref="${CONTEXT_REF}"
     if [[ "$ref" != refs/tags/* ]]; then
       echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/v...)."
       exit 1

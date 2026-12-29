@@ -35,6 +35,10 @@ Gate: `blood check`, `blood lint`, `blood test`, all in the image (`make test`).
 - Directory names plural (`handlers/`, `models/`, `routes/`); a directory named for one subsystem or surface (`config/`, `gui/`, `tui/`, `ui/`) stays singular
 - Application, server and test logic is Blood; shell only orchestrates builds; native FFI only when declared and reviewed
 
+## Binaries by project shape
+
+Same roles as the templates' other languages: a hybrid ships server `{project_name}` and client `{project_name}-cli`, plus `{project_name}-agent` only when IDEA.md declares it.
+
 ## Targets and linkage
 
 Linux x64 and arm64 are required. Other documented targets (macOS, Windows experimental, WebAssembly, musl) are published only when CI built and smoke-tested them. Never promise static linkage the target guide does not support; record required runtime libraries and assets.

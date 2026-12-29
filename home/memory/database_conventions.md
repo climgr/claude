@@ -153,7 +153,7 @@ return tx.Commit()
 ## Data Safety Rules
 
 - `DELETE FROM` without a `WHERE` is forbidden — always filter by at least one column
-- `DROP TABLE` / `DROP COLUMN` in application code is forbidden — schema changes are additive only
+- `DROP TABLE` / `DROP COLUMN` in application code is forbidden — schema changes are additive only (Android/Room is the exception: a numbered migration that removes a column rebuilds the table in one transaction, copying every retained column; never a destructive fallback)
 - Never `SELECT *` in application code — list columns explicitly; `*` breaks when schema evolves
 - Index every foreign key column and every column used in a `WHERE` clause in hot queries
 - Never store raw passwords — Argon2id only (see `sensitive_data.md`)
@@ -213,7 +213,7 @@ Fixes `database is locked` (`SQLITE_BUSY`). Applies to every SQLite file the app
 
 The database and cache each accept ONE full URL: `server.database.url` and `server.cache.url`.
 
-- Remote drivers: `INTEGER` maps to `BIGINT`, never `INT` (year-2038 safe), and `TIMESTAMP` never maps to a MySQL `TIMESTAMP` column; test a 2040 and a 9999 value round-trip
+- Remote drivers: `INTEGER` maps to `BIGINT`, never `INT` (year-2038 safe), and `TIMESTAMP` never maps to a MySQL/MariaDB `TIMESTAMP` column (`DATETIME`); unit tests round-trip the 64-bit epoch values `2147483647`, `2147483648`, `2208988800` and `253402300799`, and `tests/database_compatibility.sh` checks each SQL driver quarterly and on a driver or schema change, on disposable local databases with no credentials, never from `run_tests.sh`
 - `DATABASE_URL`, `CACHE_URL`, the separate `DB_*` / `CACHE_*` variables (`DB_TYPE` replaces the deprecated `DATABASE_DRIVER`; `DB_TOKEN` is the libSQL auth token, saved to `secrets.yml`, used only by `libsql`) are first-run (init-only) seeds and are ignored afterwards; the URL wins over the separate variables
 - The URL scheme picks the driver: `sqlite` (file path) or `libsql`/`turso` (remote) for API and HYBRID projects (single-instance scope: no PostgreSQL, MySQL or MongoDB); SERVER projects add the remote SQL drivers their template lists; cache: `valkey`/`redis`
 - TLS is on only when the URL asks for it, then enabled automatically; the certificate is NOT verified by default (verification is opt-in)

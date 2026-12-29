@@ -358,7 +358,7 @@ The only override is `display.mode` (`auto`, `gui`, `tui`) in `cli.yml`; there i
 
 - **No placeholder content** — every page/screen ships with real, functional content; no "coming soon", "Feature 1", or empty states without a meaningful message
 - **Every state handled** — loading, empty, error, success each have a distinct, informative UI
-- **i18n-ready** — no hardcoded user-visible strings; use a translation key from the first commit
+- **i18n-ready** — no hardcoded user-visible strings; use a translation key from the first commit; template apps ship en, es, fr, de, it and ar, counted messages sit under `plurals.{name}` keyed by CLDR category, and a message changes in every locale in the same change
 - **No feature gating** — GUI, TUI, and CLI surfaces expose the same core capabilities
 - **Feedback for every action** — button press, form submit, background task — user always knows something happened
 - **Copy buttons MUST show visible "Copied!" feedback** — on success swap to a checkmark plus the translated "Copied!" label (i18n key `copied`, rendered server-side into `data-copied-label`) for 2 s via a `.copied` class; success colors come from CSS custom properties; announce via `aria-live="polite"`; icon-only buttons swap their own content and carry `aria-live="polite"` on the button itself

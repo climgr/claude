@@ -29,7 +29,11 @@ Example:
 192.168.1.1 - - [13/May/2026:10:58:00 -0400] "GET /server/healthz HTTP/1.1" 200 42 "-" "curl/8.5.0" "01HZ3X..."
 ```
 
-Default format is `apache` (Combined Log Format plus the request ID as a final quoted field); `nginx` and `json` are also available. Use this format for any HTTP-facing service. Keeps compatibility with `fail2ban`, `goaccess`, `awstats`, and standard log analysis tools.
+Default format is `apache` (Combined Log Format plus the request ID as a final quoted field); `apache_common` (Common Log Format plus the request ID), `nginx` and `json` are also available. Use this format for any HTTP-facing service. Keeps compatibility with `fail2ban`, `goaccess`, `awstats`, and standard log analysis tools.
+
+### Protocol service logs
+
+A non-HTTP protocol service (DNS, mail, FTP, ...) logs to its own files in the format its RFC or ecosystem defines, never labelled as `access.log`, configured by `log.protocol.{service_id}.{log_id}.file` (a plain name inside `log.dir`) and `.type`. Secrets and personal values are redacted while the record keeps its field order. A routine transaction failure is logged and follows the protocol's retry rules; it never sends an email, webhook or alert per request.
 
 ### security.log — Security and authentication events
 

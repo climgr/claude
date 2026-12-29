@@ -275,6 +275,8 @@ ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]
 - Internal port is always 80; host mapping is in `docker-compose.yml`
 - `docker/rootfs/` mirrors Linux FHS — files placed there are `COPY`'d into the image at `/`
 - `apk add --no-cache` — never without `--no-cache`
+- **Unattended installs** — `DEBIAN_FRONTEND=noninteractive apt-get -y install` (scoped to that `RUN`, never an image `ENV`; preseed non-default answers with `debconf-set-selections`), `dnf -y`, `yum -y`, `pacman --noconfirm -S --needed`, `apk add --no-cache`
+- **No package leftovers** — no `.rpmnew`, `.rpmsave`, `.dpkg-*`, `.ucf-*`, `.pacnew`, `.pacsave` or `.apk-new` file stays in the tree or image: merge what is needed into the repo's config, validate, remove
 - **Image contract** — EVERY image the project ships (release, `:devel`, the all-in-one Debian image, any variant) installs `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates` in its FINAL stage; the server template images also install `git`. HYBRID has no Tor or I2P: its images install `bash`, `curl`, `tini`, `tzdata` and `ca-certificates`, and never `tor` or `i2pd`. `tor` and `i2pd` are installed even though I2P is opt-in: a missing package is an image bug, never a runtime fallback. A project may ADD packages, never remove these
 - **Image check** — after every build, CI and `tests/docker.sh` run `docker run --rm --entrypoint sh {image} -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done'` (HYBRID: without `tor i2pd`) and fail on any missing command
 - No secrets, credentials, or `.env` values baked into the image

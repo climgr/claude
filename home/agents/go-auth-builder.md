@@ -222,7 +222,9 @@ CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expi
 CREATE TABLE IF NOT EXISTS passkeys (
     -- opaque UUID used by routes; never the WebAuthn credential ID
     id                 TEXT PRIMARY KEY,
-    credential_id      TEXT NOT NULL UNIQUE,
+    credential_id      TEXT NOT NULL,
+    -- lowercase SHA-256 hex of the decoded credential ID: the unique key; the value itself is never indexed
+    credential_id_hash CHAR(64) NOT NULL UNIQUE,
     user_type          TEXT NOT NULL,
     user_id            INTEGER NOT NULL,
     name               TEXT NOT NULL,
@@ -792,6 +794,7 @@ const (
 type Passkey struct {
     ID               string `db:"id"`
     CredentialID     string `db:"credential_id"`
+    CredentialIDHash string `db:"credential_id_hash"`
     UserType         string `db:"user_type"`
     UserID           int64  `db:"user_id"`
     Name             string `db:"name"`
@@ -2637,7 +2640,8 @@ type Store interface {
 
     // Passkeys (passkeys, webauthn_users, webauthn_challenges)
     ListPasskeys(ctx context.Context, userType string, userID int64) ([]model.Passkey, error)
-    // GetPasskeyByCredentialID returns ErrNotFound when no row has this credential ID.
+    // GetPasskeyByCredentialID returns ErrNotFound when no row has this credential ID. It selects by
+    // credential_id_hash (SHA-256 of the decoded ID) and then compares the stored credential_id.
     GetPasskeyByCredentialID(ctx context.Context, credentialID string) (*model.Passkey, error)
     // CreatePendingPasskey drops the account's earlier pending enrollment (TOTP or passkey) first;
     // ErrConflict when the credential ID is already registered.
@@ -4141,6 +4145,7 @@ func (h *Handler) passkeyRegister(w http.ResponseWriter, r *http.Request, a mfaA
     err = h.DB.CreatePendingPasskey(r.Context(), &model.Passkey{
         ID:               id,
         CredentialID:     base64.RawURLEncoding.EncodeToString(credential.ID),
+        CredentialIDHash: model.HashToken(string(credential.ID)),
         UserType:         a.userType,
         UserID:           a.id,
         Name:             req.Name,
@@ -5236,8 +5241,8 @@ func (h *Handler) AdminInviteCreate(w http.ResponseWriter, r *http.Request) {
     if req.MaxUses != nil {
         maxUses = *req.MaxUses
     }
-    if maxUses < 0 {
-        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "max_uses must be 0 or more")
+    if maxUses < 0 || maxUses > 100 {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "max_uses must be 1 to 100, or 0 for unlimited")
         return
     }
     raw, hash, err := model.NewTokenRaw("")

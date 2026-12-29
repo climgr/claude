@@ -45,7 +45,7 @@ Drift = ignoring project-specific rules and reverting to global defaults or prio
 ## Working Directory & Path Resolution
 
 - **CWD is `$PWD`** — all relative paths resolve from there
-- **`{project_dir}`** = `git rev-parse --show-toplevel` if inside a git repo; otherwise = `$PWD` at session start
+- **`{project_dir}`** = `git rev-parse --show-toplevel` if inside a git repo; otherwise the directory containing `AI.md`, else `$PWD` at session start
 - **`{project_name}`** = `basename {project_dir}` · **`{project_org}`** = `basename $(dirname {project_dir})` · **`{provider_name}`** = `basename $(dirname $(dirname {project_dir}))`
 - Projects live at `~/Projects/{provider_name}/{project_org}/{project_name}`. Known providers: `github` (use `gh`) · `gitlab` (use `glab`) · `gitea` / `private` (use `tea`) · `local` (may or may not have a remote, not a public-hosting provider — see below)
 - **Provider inference** — detect from `git remote get-url origin` first, infer from the directory name only as a fallback when there's no remote. Full rule and the `~/Projects/local` / Local System Management Zone conditions: `~/.claude/memory/path_resolution_conventions.md`

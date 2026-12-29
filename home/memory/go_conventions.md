@@ -325,6 +325,12 @@ Never hardcode specific version numbers in spec or template files — they go st
 
 `src/main.go` holds only `main()`: it parses flags, builds the configuration (copying `Version`, `CommitID`, `BuildEpoch`, `OfficialSite` from `src/version.go`) and calls `run(ctx, cfg) error`. `run` (startup, signal handling, graceful shutdown) lives in a package under `src/` that unit tests reach and that never imports `main`; a test calls it with a cancelable context and a listener on `127.0.0.1:0`, makes one request, cancels, and asserts a clean return. Orchestration left in `main()` counts against the 60% unit gate while only the compiled binary can reach it.
 
+## Binaries by project shape
+
+- **Application**: `{project_name}` only; CLI/TUI are surfaces of it, never a `-cli` artifact
+- **Hybrid**: server `{project_name}` and client `{project_name}-cli` (both required), plus `{project_name}-agent` and `{project_name}-cli-gui` only when IDEA.md declares them
+- An agent is its own `{project_name}-agent` executable, never a mode of another binary
+
 ## GUI build separation
 
 A GUI loads system graphics libraries at run time, so no default build contains it; the GUI toolkit is `gogpu/ui` (pure Go). A standalone app releases `{project_name}-gui-{GOOS}-{GOARCH}` (`-tags gui`, `CGO_ENABLED=0`; Linux, macOS, Windows) beside the static binary, built by every release job and target; a forced GUI mode in the default build reports `gui_unavailable`.

@@ -29,6 +29,7 @@ inactive noway never none
 ## Rules
 
 - Empty or unset takes the default.
+- `NO_COLOR` is not a boolean: any non-empty value disables color, so it never goes through these helpers.
 - An unrecognized configuration value is warned once and ignored, so the next lower layer applies; startup never stops.
 - Unrecognized input from a user is an error (HTTP: `422 VALIDATION_FAILED`).
 - `ask` is neither truthy nor falsey: it means prompt the user and read the reply with the same words. An empty reply takes the prompt's default, any other unrecognized reply asks again, and with no TTY (service, non-interactive run) the default applies. On a setting that does not offer it, `ask` is invalid.

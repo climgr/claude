@@ -8,7 +8,8 @@ type: user
 
 `{project_dir}` is resolved once at session start:
 - Inside a git repo → `git rev-parse --show-toplevel` (the git root)
-- Not a git repo → the directory Claude was launched from (`$PWD` at session start)
+- Not a git repo → the directory containing `AI.md`, else the directory Claude was launched from (`$PWD` at session start)
+- A project's spec governs only that project: a path outside `{project_dir}` is never held to its layout or naming rules
 
 All relative file references (`AI.md`, `./src`, `./`) resolve from `$PWD`. Absolute paths (`/…`, `~…`) are taken as-is.
 

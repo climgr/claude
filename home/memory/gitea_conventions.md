@@ -103,14 +103,20 @@ secret-scan:
         fetch-depth: 0
     - name: Scope
       id: scope
+      env:
+        CONTEXT_EVENT_NAME: ${{ github.event_name }}
+        CONTEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CONTEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CONTEXT_EVENT_BEFORE: ${{ github.event.before }}
+        CONTEXT_EVENT_AFTER: ${{ github.event.after }}
       run: |
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-          echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+        if [ "${CONTEXT_EVENT_NAME}" = "pull_request" ]; then
+          echo "base=${CONTEXT_PR_BASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "head=${CONTEXT_PR_HEAD_SHA}" >> "$GITHUB_OUTPUT"
           echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-        elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-          echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
-          echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
+        elif [ "${CONTEXT_EVENT_NAME}" = "push" ] && [ "${CONTEXT_EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+          echo "base=${CONTEXT_EVENT_BEFORE}" >> "$GITHUB_OUTPUT"
+          echo "head=${CONTEXT_EVENT_AFTER}" >> "$GITHUB_OUTPUT"
           echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
         else
           echo "base=" >> "$GITHUB_OUTPUT"
@@ -150,13 +156,20 @@ In CI the registry rejects the job token (`secrets.GITHUB_TOKEN`), so the login 
 
 ```yaml
 - name: Login to Gitea registry
+  env:
+    REGISTRY: ${{ vars.PKG_REGISTRY || replace(replace(github.server_url, 'https://', ''), 'http://', '') }}
+    REGISTRY_USER: ${{ vars.PKG_REGISTRY_USER || github.actor }}
   run: |
-    docker login "${{ vars.PKG_REGISTRY || replace(replace(github.server_url, 'https://', ''), 'http://', '') }}" \
-      -u "${{ vars.PKG_REGISTRY_USER || github.actor }}" \
+    docker login "${REGISTRY}" \
+      -u "${REGISTRY_USER}" \
       -p "${{ secrets.PKG_REGISTRY_TOKEN }}"
 - name: Build and push
+  env:
+    CONTEXT_SERVER_URL: ${{ github.server_url }}
+    CONTEXT_REPOSITORY: ${{ github.repository }}
+    CONTEXT_SHA: ${{ github.sha }}
   run: |
-    IMAGE="${{ github.server_url }}/${{ github.repository }}:${{ github.sha }}"
+    IMAGE="${CONTEXT_SERVER_URL}/${CONTEXT_REPOSITORY}:${CONTEXT_SHA}"
     docker build -t "$IMAGE" .
     docker push "$IMAGE"
 ```
@@ -272,23 +285,31 @@ release:
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
     - name: Validate tag
+      env:
+        CONTEXT_REF_NAME: ${{ github.ref_name }}
       run: |
-        tag="${{ github.ref_name }}"
+        tag="${CONTEXT_REF_NAME}"
         if ! printf '%s' "$tag" | grep -qE -- '^[vV]?[0-9]+\.[0-9]+\.[0-9]+$'; then
           echo "::error::Tag '$tag' is not a valid semver tag (expected MAJOR.MINOR.PATCH, optional leading v or V)"
           exit 1
         fi
     - name: Build release binaries
-      run: go build -o "binaries/${{ github.event.repository.name }}-${{ github.ref_name }}" ./...
+      env:
+        CONTEXT_REPOSITORY_NAME: ${{ github.event.repository.name }}
+        CONTEXT_REF_NAME: ${{ github.ref_name }}
+      run: go build -o "binaries/${CONTEXT_REPOSITORY_NAME}-${CONTEXT_REF_NAME}" ./...
     - name: Create Gitea release
       env:
+        CONTEXT_REF_NAME: ${{ github.ref_name }}
+        CONTEXT_SERVER_URL: ${{ github.server_url }}
+        CONTEXT_REPOSITORY: ${{ github.repository }}
         API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        tag="${{ github.ref_name }}"
+        tag="${CONTEXT_REF_NAME}"
         curl -qsSf -X POST \
           -H "Authorization: token $API_TOKEN" \
           -H "Content-Type: application/json" \
-          "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases" \
+          "${CONTEXT_SERVER_URL}/api/v1/repos/${CONTEXT_REPOSITORY}/releases" \
           -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\",\"body\":\"Release $tag\"}"
 ```
 
@@ -304,13 +325,16 @@ renovate:
   if: github.event_name == 'schedule'
   steps:
     - name: Self-hosted Renovate
+      env:
+        CONTEXT_SERVER_URL: ${{ github.server_url }}
+        CONTEXT_REPOSITORY: ${{ github.repository }}
       run: |
         docker run --rm \
           --name renovate-$RANDOM \
           -e RENOVATE_TOKEN="${{ secrets.RENOVATE_TOKEN }}" \
           -e RENOVATE_PLATFORM=gitea \
-          -e RENOVATE_ENDPOINT="${{ github.server_url }}" \
-          -e RENOVATE_REPOSITORIES="${{ github.repository }}" \
+          -e RENOVATE_ENDPOINT="${CONTEXT_SERVER_URL}" \
+          -e RENOVATE_REPOSITORIES="${CONTEXT_REPOSITORY}" \
           renovate/renovate:latest
 ```
 
