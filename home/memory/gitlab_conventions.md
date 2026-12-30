@@ -145,7 +145,7 @@ policy-check:
     - |
       fail=0
       # Verify no Docker image references are floating (no digest pinning check — add if images are pinned)
-      if grep -rE 'image:\s+\S+:latest' .gitlab-ci.yml 2>/dev/null | grep -v '#'; then
+      if grep -rE 'image:\s+\S+:latest' .gitlab-ci.yml 2>/dev/null | grep -vE '#|casjaysdev/'; then
         echo "ERROR: ':latest' tag in production CI image reference — pin to a specific version or digest"
         fail=1
       fi
@@ -164,7 +164,7 @@ Range scans block on `verified` and `unknown`; a full-history scan (schedule) us
 **Security rules specific to GitLab:**
 - Never use `CI_JOB_TOKEN` with write access (registry push, API write) in pipelines triggered by fork MRs
 - Use `rules: - if: $CI_PIPELINE_SOURCE == "merge_request_event"` not `pull_request_target` equivalent
-- Image pinning: prefer `image: alpine:3.21` over `image: alpine:latest` in production jobs; pin by digest for highest assurance
+- Image pinning: prefer `image: alpine:3.21` over `image: alpine:latest` in production jobs; pin by digest for highest assurance (`casjaysdev/{image}:latest`, `python:slim`, `node:slim` and `debian:stable-slim` stay unpinned)
 
 ---
 

@@ -14,7 +14,8 @@ physically impossible or meaningless given the environment:
 - **Inaccessible hardware** — adb/USB, serial ports, Bluetooth pairing,
   physical buttons: assume the emulator/simulator path or CI-safe alternative
 - **Environment-determined constraints** — no display server (headless), no
-  audio device, no GPU: detect and adapt silently
+  audio device, no GPU: detect and adapt silently; a missing desktop never
+  skips GUI verification (`project_type_conventions.md § GUI verification`)
 - **Known-safe build defaults** — target arch, min SDK, debug vs release when
   no flag is set: use the documented community default (e.g. Android
   `minSdk=24`); always reversible

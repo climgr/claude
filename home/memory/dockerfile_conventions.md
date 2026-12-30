@@ -234,8 +234,8 @@ This ensures workflows function correctly after a fork without editing any value
 ## Required Patterns
 
 ```dockerfile
-# Install packages
-RUN apk add --no-cache bash curl tini tor i2pd tzdata ca-certificates ...
+# Upgrade first: security fixes published after the base image was built (the image scan fails on them)
+RUN apk upgrade --no-cache && apk add --no-cache bash curl tini tor i2pd tzdata ca-certificates ...
 
 # No runtime directories: the binary creates them from the env vars, and volume mounts create the mount points
 

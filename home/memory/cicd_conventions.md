@@ -77,10 +77,10 @@ Every project must provide the equivalent of three gates on every provider:
 | Provider | Pinning requirement |
 |----------|-------------------|
 | GitHub | `uses: owner/action@{40-char-sha}` — never a tag or branch |
-| GitLab | Every third-party `image:`/`services:` entry pinned by digest (`name@sha256:{digest}`, kept current by Renovate `pinDigests`; the one deliberate floating tag is the maintained `casjaysdev/go:latest` toolchain image); template `include:` refs pinned to SHA |
+| GitLab | Every third-party `image:`/`services:` entry pinned by digest (`name@sha256:{digest}`, kept current by Renovate `pinDigests`); deliberately unpinned: the maintained `casjaysdev/{image}:latest` images and, for script jobs that need bash, `python:slim`, `node:slim` and `debian:stable-slim`; template `include:` refs pinned to SHA |
 | Gitea | Same as GitHub (act runner uses the same `uses:` syntax) |
 | Forgejo | Same as GitHub (act runner) |
-| Jenkins | Every agent image pinned by digest (same rule and `casjaysdev/go:latest` exception as GitLab); shared library versions locked in `Jenkinsfile` |
+| Jenkins | Every agent image pinned by digest (same rule and unpinned images as GitLab); shared library versions locked in `Jenkinsfile` |
 
 ### Secret Scanning Per Provider
 
@@ -553,7 +553,7 @@ ensure-build-image ──→ build ──→ release (needs: build)
 
 - `release` `needs: build` — never publish without a successful build + test
 - `build` job uses read-only permissions; `release` job has elevated permissions scoped to it only
-- `release.yml` always re-runs its own build inline — never relies on artifacts from a prior workflow run
+- `release.yml` always re-runs its own build inline — never relies on artifacts from a prior workflow run. In a HYBRID template project the `release` job (needs: `build`) packages the verified artifacts of the same run and does not rebuild them
 - Where the project has a `:build` image, `release.yml` owns its own `ensure-build-image` job — it does not depend on `ci.yml`
 
 ### Docker image ordering
@@ -892,6 +892,10 @@ Every push — a normal feature-branch push or an emergency direct push to the d
 - **Budget:** at most about 30 status calls for one run. Still going after that: report it as running with its URL and stop.
 - **Rate limit hit:** a `403` or `429` (or `gh api rate_limit` showing `remaining` near 0) ends the wait immediately: report the reset time and do not retry before it. Several repositories pushed in one task are checked one after another, once each, and only the latest push of a repository is checked.
 - **Result:** one final `gh run view {run-id} --json status,conclusion,url` after the watch returns; a failure is diagnosed from that run's failed-job log, fetched once.
+
+## Failed Run Cleanup
+
+After a successful run there is standing permission, without asking, to delete every older completed failed run and its logs for the same workflow and ref. No successful run for that workflow and ref: keep the failures for diagnosis. Running and successful runs, tags, releases and published artifacts are never touched; artifact retention is separate. Only the provider `git remote get-url origin` names, with the existing authenticated access; never add credentials, secrets or permissions.
 
 ## Workflow Creation Order
 

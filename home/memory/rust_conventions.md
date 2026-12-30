@@ -467,7 +467,8 @@ GUI surfaces must support **both X11 and Wayland** as first-class backends — n
 ### Binaries by project shape
 
 - **Application**: `{name}` only; CLI/TUI are surfaces of it, never a `-cli` artifact
-- **Hybrid**: server `{name}` and client `{name}-cli` (both required), plus `{name}-agent` and `{name}-cli-gui` only when IDEA.md declares them
+- **Server / API**: server `{name}` and client `{name}-cli` (both required), plus `{name}-agent` only when IDEA.md declares it
+- **Hybrid**: ONE program, `{name}` (CLI, TUI and the full server in one static binary and process); never a `-cli` client or a separate server build. The only second program is `{name}-agent` (a second `[[bin]]`, `src/agent/main.rs`), only when IDEA.md declares `Component: agent`; a declared GUI is an extra `{name}-gui-{os}-{arch}` build of the same program
 
 ### GUI build separation
 
@@ -482,7 +483,7 @@ A GUI loads system graphics libraries at run time, so it is never part of a stat
 - Windows: static CRT via MinGW GNU targets (`x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`) — `casjaysdev/rust:latest` ships no MSVC toolchain, so `*-pc-windows-msvc` is not buildable in the standard image
 - macOS: link against system frameworks — no dylib vendoring. The build image ships no Apple SDK; it stubs `AppKit`, `ApplicationServices`, `Carbon`, `CoreFoundation`, `CoreGraphics`, `CoreText`, `CoreVideo`, `Foundation`, `IOKit`, `Metal`, `OpenDirectory`, `OpenGL`, `QuartzCore`, `Security`, `SystemConfiguration` and `libobjc` under its `SDKROOT`. A crate that compiles Objective-C cannot build. Another framework or symbol fails at link: add it to the image stubs or drop the crate
 - `strip = true` in release profile handles symbol stripping
-- **Static check per release target** (tools of the build image): Linux musl `llvm23-readobj --program-headers --dynamic-table` shows no `PT_INTERP` and no `DT_NEEDED`; macOS `llvm23-otool -L` lists only Apple frameworks; Windows `llvm23-objdump -p` only system DLLs
+- **Static check per release target** (tools of the build image): Linux musl `llvm23-readobj --program-headers --dynamic-table` shows no `PT_INTERP` and no `DT_NEEDED`; macOS `llvm23-otool -L` lists only Apple frameworks and `/usr/lib` system dylibs; FreeBSD only `libm.so.5`, `libthr.so.3`, `libc.so.7`, `libutil.so.9` and the base libraries `sysinfo` links (`libgeom`, `libkvm`, `libmemstat`, `libprocstat`, `libdevstat`); Windows `llvm23-objdump -p` only system DLLs
 
 ## Linting & Formatting
 

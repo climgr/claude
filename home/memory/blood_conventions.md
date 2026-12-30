@@ -37,7 +37,8 @@ Gate: `blood check`, `blood lint`, `blood test`, all in the image (`make test`).
 
 ## Binaries by project shape
 
-Same roles as the templates' other languages: a hybrid ships server `{project_name}` and client `{project_name}-cli`, plus `{project_name}-agent` only when IDEA.md declares it.
+- **Server / API**: server `{project_name}` and client `{project_name}-cli`, plus `{project_name}-agent` only when IDEA.md declares it
+- **Hybrid**: ONE executable, `{project_name}` (CLI, TUI and the full server); never a `-cli` client. The only second program is `{project_name}-agent` (`src/agent/main.blood`), only when IDEA.md declares `Component: agent`; a declared GUI is a separate artifact of the same program
 
 ## Targets and linkage
 

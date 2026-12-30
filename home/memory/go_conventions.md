@@ -328,14 +328,15 @@ Never hardcode specific version numbers in spec or template files — they go st
 ## Binaries by project shape
 
 - **Application**: `{project_name}` only; CLI/TUI are surfaces of it, never a `-cli` artifact
-- **Hybrid**: server `{project_name}` and client `{project_name}-cli` (both required), plus `{project_name}-agent` and `{project_name}-cli-gui` only when IDEA.md declares them
+- **Server / API**: server `{project_name}` and client `{project_name}-cli` (both required), plus `{project_name}-agent` only when IDEA.md declares it
+- **Hybrid**: ONE program, `{project_name}` (CLI, TUI and the full server in one static binary and process); never a `-cli` client, a `src/client/` or a separate server build. The only second program is `{project_name}-agent` (`src/agent/`), only when IDEA.md declares `Component: agent`; a declared GUI is an extra `{project_name}-gui-{GOOS}-{GOARCH}` build of the same program
 - An agent is its own `{project_name}-agent` executable, never a mode of another binary
 
 ## GUI build separation
 
-A GUI loads system graphics libraries at run time, so no default build contains it; the GUI toolkit is `gogpu/ui` (pure Go). A standalone app releases `{project_name}-gui-{GOOS}-{GOARCH}` (`-tags gui`, `CGO_ENABLED=0`; Linux, macOS, Windows) beside the static binary, built by every release job and target; a forced GUI mode in the default build reports `gui_unavailable`.
+A GUI loads system graphics libraries at run time, so no default build contains it; the GUI toolkit is `gogpu/ui` (pure Go). A standalone app and a hybrid release `{project_name}-gui-{GOOS}-{GOARCH}` (`-tags gui`, `CGO_ENABLED=0`; Linux, macOS, Windows; code in `src/ui/gui/` for a hybrid) beside the static binary, built by every release job and target; a forced GUI mode in the default build reports `gui_unavailable`.
 
-A GUI client (`src/client/gui/`) is a separate, dynamically linked artifact built only for Linux, macOS and Windows, never BSD: `go build -tags gui -o {project_name}-cli-gui-{GOOS}-{GOARCH}[.exe] ./src/client`, uploaded as its own artifact. The default `-cli` binary stays static and pure Go (`CGO_ENABLED=0`).
+Server / API: the GUI is an optional build of the client (`src/client/gui/`), a separate, dynamically linked artifact built only for Linux, macOS and Windows, never BSD: `go build -tags gui -o {project_name}-cli-gui-{GOOS}-{GOARCH}[.exe] ./src/client`, uploaded as its own artifact. The default `-cli` binary stays static and pure Go (`CGO_ENABLED=0`).
 
 ## Exit Codes
 

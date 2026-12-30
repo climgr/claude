@@ -37,7 +37,7 @@ The one definition for this user's projects; a project spec's own "Licensing Pol
 - `distribution_license` (IDEA.md project variable) is the binary's license, unset = `GPL-3.0-or-later`; image labels, package metadata and release notes name it; source manifests and file headers keep `MIT`
 - **Dependencies allowed, with attribution:** MIT, BSD-2/3-Clause, Apache-2.0 (also `WITH LLVM-exception`), ISC, MPL-2.0, Zlib, BSL-1.0, Unicode-DFS-2016, Unicode-3.0, CC0-1.0, Unlicense, LGPL-2.1/3.0, GPL-2.0-or-later, GPL-3.0 (LGPL/GPL also need the license text and a source link)
 - **Only when IDEA.md names it:** AGPL-3.0
-- **Denied:** GPL-2.0-only, AGPL-1.0, SSPL-1.0, BUSL, Commons-Clause, Elastic-2.0, Confluent-Community, OpenSSL (old text), BSD-4-Clause, unknown or unclassified; a proprietary SDK cannot be part of a GPL APK
+- **Denied:** GPL-2.0-only (a `GPL-2.0-only` dataset is never embedded; it is only fetched at run time as a separate file with its license), AGPL-1.0, SSPL-1.0, BUSL, Commons-Clause, Elastic-2.0, Confluent-Community, OpenSSL (old text), BSD-4-Clause, unknown or unclassified; a proprietary SDK cannot be part of a GPL APK
 - A dual license is accepted when one alternative is allowed
 - Reviewed exceptions: Go `.github/license-exceptions.txt` (and `license-overrides.txt` for unclassifiable modules); Rust `deny.toml`. The `licenses.yml` workflow is recommended, not required
 - README badge: `license-MIT%20source%20%7C%20GPL--3.0%20binaries`; README License section: `Source: MIT. Binaries: GPL-3.0-or-later. See [LICENSE.md](LICENSE.md)`

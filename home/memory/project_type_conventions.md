@@ -89,8 +89,15 @@ Applies to: native windowed applications on Linux, macOS, Windows.
 ### Display backend (Linux/BSD)
 - **Both X11 and Wayland are required as first-class backends** — not one as fallback of the other.
 - Auto-detect at runtime: prefer Wayland when `$WAYLAND_DISPLAY` is set; fall back to X11 when `$DISPLAY` is set; exit with a clear error if neither is available.
-- **Never auto-launch a GUI in SSH/MOSH/headless contexts** — check `$DISPLAY` / `$WAYLAND_DISPLAY` before initializing any display backend. Fall back to TUI or CLI when no display is available.
+- **Never auto-launch a GUI in SSH/MOSH/headless contexts** — check `$DISPLAY` / `$WAYLAND_DISPLAY` before initializing any display backend. Fall back to TUI or CLI when no display is available. MOSH is detected from `MOSH`, `MOSH_IP` or `MOSH_KEY`, SSH from `SSH_CLIENT`, `SSH_TTY` or `SSH_CONNECTION`.
 - No link-time hard dependency on a specific display library; use `dlopen`-style or pure-Rust display crates so the binary works on systems with either display server.
+
+### GUI verification
+Never left open for lack of a desktop: start, layout, resize, input and theme are verified in a container (or Incus VM) on a virtual display, on both backends.
+- **X11:** `Xvfb`; resize with `xdotool windowsize`, read with `xdotool getwindowgeometry`, capture with ImageMagick `import -window root`
+- **Wayland:** `sway` with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`, `WLR_LIBINPUT_NO_DEVICES=1` in a `--cap-add SYS_NICE` container; resize with `swaymsg resize set`, read `swaymsg -t get_tree`, capture with `grim`
+- Rendering is software (`mesa-dri-gallium`, `mesa-vulkan-swrast`); a missing tool is installed in the disposable test container
+- Assert the window geometry after each resize and look at the screenshots; real GPU drivers and macOS/Windows window systems are reported as outside this, never kept as an open task
 
 ### Platform behavior
 | Platform | Expected |
