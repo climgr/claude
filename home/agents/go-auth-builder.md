@@ -23,6 +23,18 @@ Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer cre
 
 ---
 
+## The project's template wins
+
+The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where this file is known to differ, `SERVER.md` is right:
+
+- **Columns:** `password` (not `password_hash`); users have `verified`, `enabled` and `account_status` (not `email_verified`, `suspended`); admins and users also carry the password lifecycle, lockout and external-login (`source`, `external_id`) columns
+- **Orgs:** `orgs.name` and `visibility` (not `display_name`); member settings live in `org_preferences`; `org_members` has its own `id` and `created_at`
+- **Sessions:** `user_sessions` keys on an opaque `id` with a separate `token_hash` and records `source`
+- **Account lockout:** soft, hard and permanent locks through `login_failures` and `account_locks`
+- **Org settings:** `website`, `location`, `visibility`, `require_2fa`, `show_members`, and the optional member-removal `reason`
+
+---
+
 ## Step 1 — Discover the project
 
 Read only what the project itself contains. This agent's own embedded spec (below) is the sole source of what to build — never read an external spec/template file to decide that. `IDEA.md`/`AI.md`, if the project already has them, are read later only for metadata (project name, feature-flag reconciliation, PART-lock bookkeeping in Steps 16-17), never as a substitute for this agent's embedded instructions.
