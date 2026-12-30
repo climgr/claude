@@ -25,9 +25,7 @@ Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer cre
 
 ## The project's template wins
 
-The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where this file is known to differ, `SERVER.md` is right:
-
-- **Password lifecycle:** `must_change_password` and password expiry are not implemented
+The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where they differ, `SERVER.md` is right.
 
 ---
 
@@ -501,6 +499,16 @@ CREATE TABLE IF NOT EXISTS account_locks (
     PRIMARY KEY (account_kind, account_id)
 );
 
+CREATE TABLE IF NOT EXISTS password_history (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_kind TEXT NOT NULL,
+    account_id   INTEGER NOT NULL,
+    hash         TEXT NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_history_owner ON password_history(account_kind, account_id, created_at DESC); -- account_kind is validated as `admin` or `user` by the store layer
+
 CREATE TABLE IF NOT EXISTS password_resets (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     -- SHA256 of token
@@ -572,13 +580,18 @@ CREATE TABLE IF NOT EXISTS user_preferences (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_preferences_user ON user_preferences(user_id);
 
-CREATE TABLE IF NOT EXISTS login_events (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    at      INTEGER NOT NULL,
-    success INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS user_activity (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- users.id; a failed login for an identifier that matches no account has no row
+    user_id     INTEGER NOT NULL,
+    -- login (the only event type this template writes)
+    event_type  TEXT NOT NULL,
+    -- success or failure; never a reason, a credential, request content or an IP
+    result      TEXT NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, at);
+
+CREATE INDEX IF NOT EXISTS idx_user_activity_user ON user_activity(user_id, event_type, created_at DESC);
 
 -- one row per user and UTC day, counted from that user's API tokens
 CREATE TABLE IF NOT EXISTS api_usage (
@@ -1341,6 +1354,10 @@ pub struct Admin {
     pub last_login: Option<i64>,
     // None = general mail goes to email
     pub notification_email: Option<String>,
+    // None = unknown, which counts as expired when max_age_days is set
+    pub password_changed_at: Option<i64>,
+    // the restriction lives on the account: every session and token of it is restricted
+    pub must_change_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -1527,10 +1544,12 @@ pub struct Role {
 // The canonical regular-user permission catalogue.
 pub const PERMISSIONS: [&str; 4] = ["read", "write", "delete", "moderate"];
 
-// Maps `login_events`.
+// Maps `user_activity` rows of event_type login.
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct LoginEvent {
+    #[sqlx(rename = "created_at")]
     pub at: i64,
+    // the store selects (result = 'success') AS success
     pub success: bool,
 }
 
@@ -1598,6 +1617,10 @@ pub struct User {
     pub role: String,
     // true when the account has an active TOTP secret or passkey, computed by the store
     pub two_factor_enabled: bool,
+    // None = unknown, which counts as expired when max_age_days is set
+    pub password_changed_at: Option<i64>,
+    // the restriction lives on the account: every session and token of it is restricted
+    pub must_change_password: bool,
 }
 
 // One entry of the locked-accounts list; locked_until is None for a permanent lock.
@@ -2092,6 +2115,54 @@ pub fn or_default(value: i64, default: i64) -> i64 {
 }
 
 // require_admin validates the admin_session cookie. Returns 401 if absent/expired.
+// The one route, web and API, a restricted account may still use (logout needs no auth).
+const CHANGE_REQUIRED_PATH: &str = "/server/auth/password/change-required";
+
+// Answers for an account that must set a new password first. It reads the request before the
+// future starts, so the middleware stays Send (a request body is not Sync).
+fn password_change_due<'a>(
+    state: &'a crate::state::AppState,
+    req: &Request<Body>,
+    kind: &'a str,
+    id: i64,
+) -> impl std::future::Future<Output = Option<Response>> + Send + use<'a> {
+    let path = req
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| req.uri().path(), |uri| uri.0.path())
+        .to_string();
+    let page = !path.starts_with("/api/") && matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+    async move {
+        if path.ends_with(CHANGE_REQUIRED_PATH) {
+            return None;
+        }
+        let body = |status: StatusCode, code: &str, message: &str| {
+            (status, axum::Json(serde_json::json!({"ok": false, "error": code, "message": message}))).into_response()
+        };
+        match state.db.must_change_password(kind, id).await {
+            Ok(false) => None,
+            Err(_) => Some(body(StatusCode::INTERNAL_SERVER_ERROR, "SERVER_ERROR", "Something went wrong")),
+            Ok(true) if page => Some(axum::response::Redirect::to(CHANGE_REQUIRED_PATH).into_response()),
+            Ok(true) => Some(body(StatusCode::FORBIDDEN, "PASSWORD_CHANGE_REQUIRED", "Set a new password first")),
+        }
+    }
+}
+
+// Admits an admin session, a user session or a token; it guards the change-required routes.
+pub async fn require_account(
+    state: State<Arc<crate::state::AppState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if bearer_token(&req).is_some() {
+        require_token(state, req, next).await
+    } else if session_cookie(&req, "admin_session").is_some() {
+        require_admin(state, req, next).await
+    } else {
+        require_user(state, req, next).await
+    }
+}
+
 pub async fn require_admin(
     State(state): State<Arc<crate::state::AppState>>,
     mut req: Request<Body>,
@@ -2114,6 +2185,11 @@ pub async fn require_admin(
         if !allowed {
             return with_challenge(forbidden("Insufficient scope"), bearer_challenge("", Some("insufficient_scope")));
         }
+        if let Some(id) = req.extensions().get::<AdminId>().map(|a| a.0) {
+            if let Some(res) = password_change_due(&state, &req, "admin", id).await {
+                return res;
+            }
+        }
         return next.run(req).await;
     }
     let Some(id) = session_cookie(&req, "admin_session") else {
@@ -2133,6 +2209,9 @@ pub async fn require_admin(
                 tokio::spawn(async move {
                     let _ = db.touch_admin_session(&sid).await;
                 });
+            }
+            if let Some(res) = password_change_due(&state, &req, "admin", admin_id).await {
+                return res;
             }
             req.extensions_mut().insert(AdminId(admin_id));
             next.run(req).await
@@ -2164,6 +2243,9 @@ pub async fn require_user(
                 tokio::spawn(async move {
                     let _ = db.touch_user_session(&sid).await;
                 });
+            }
+            if let Some(res) = password_change_due(&state, &req, "user", user_id).await {
+                return res;
             }
             req.extensions_mut().insert(UserId(user_id));
             next.run(req).await
@@ -2254,6 +2336,16 @@ pub async fn require_token(
 ) -> Response {
     if let Err(res) = authenticate_token(&state, &mut req).await {
         return res;
+    }
+    let owner = req
+        .extensions()
+        .get::<AdminId>()
+        .map(|a| ("admin", a.0))
+        .or_else(|| req.extensions().get::<UserId>().map(|u| ("user", u.0)));
+    if let Some((kind, id)) = owner {
+        if let Some(res) = password_change_due(&state, &req, kind, id).await {
+            return res;
+        }
     }
     next.run(req).await
 }
@@ -2454,6 +2546,8 @@ pub trait AuthDb: Send + Sync {
     async fn get_token(&self, hash: &str) -> sqlx::Result<Option<crate::models::token::Token>>;
     // touch_token sets last_used_at to now and counts the request in api_usage for a user token.
     async fn touch_token(&self, id: i64) -> sqlx::Result<()>;
+    // The account's must_change_password; kind is "admin" or "user".
+    async fn must_change_password(&self, kind: &str, id: i64) -> sqlx::Result<bool>;
 }
 ```
 
@@ -2958,6 +3052,7 @@ use crate::handlers::response::{
 use axum::extract::OriginalUri;
 
 use crate::handlers::lockout::{lock_message, record_login_failure};
+use crate::handlers::password::password_expired;
 use crate::handlers::user_auth::start_user_session;
 use crate::middlewares::auth::AdminId;
 use crate::models::admin::{Admin, AdminSession};
@@ -3106,6 +3201,11 @@ pub async fn login(
     }
     if let Some(admin) = admin {
         if admin_lock.is_none() && admin_ok && admin.enabled && !admin.password_hash.is_empty() {
+            if password_expired(&state, admin.password_changed_at)
+                && state.db.set_must_change_password(USER_TYPE_ADMIN, admin.id).await.is_err()
+            {
+                return server_error();
+            }
             if let Some(res) = require_second_factor(&state, api, USER_TYPE_ADMIN, admin.id).await {
                 return res;
             }
@@ -3115,6 +3215,11 @@ pub async fn login(
     if let Some(user) = user {
         // Not-yet-activated and disabled accounts get the same answer as a bad password.
         if user_lock.is_none() && user_ok && !user.password_hash.is_empty() && user.enabled && user.account_status != "deleted" && user.purge_after.is_none() {
+            if password_expired(&state, user.password_changed_at)
+                && state.db.set_must_change_password(USER_TYPE_USER, user.id).await.is_err()
+            {
+                return server_error();
+            }
             if let Some(res) = require_second_factor(&state, api, USER_TYPE_USER, user.id).await {
                 return res;
             }
@@ -3320,11 +3425,21 @@ pub async fn change_password(
     if let Err(e) = validate_password(&body.new_password) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
+    match crate::handlers::password::reused(&state, crate::models::mfa::USER_TYPE_ADMIN, admin.id, &admin.password_hash, &body.new_password).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", crate::handlers::password::PASSWORD_REUSED)
+        }
+        Err(_) => return server_error(),
+    }
     let Ok(hash) = hash_password(&body.new_password) else {
         return server_error();
     };
     let now = chrono::Utc::now().timestamp();
     if state.db.update_admin_password(admin.id, &hash, now).await.is_err() {
+        return server_error();
+    }
+    if crate::handlers::password::remember(&state, crate::models::mfa::USER_TYPE_ADMIN, admin.id, &hash).await.is_err() {
         return server_error();
     }
     ok_empty()
@@ -5219,11 +5334,21 @@ pub async fn change_password(
     if let Err(e) = validate_password(&body.new_password) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
+    match crate::handlers::password::reused(&state, crate::models::mfa::USER_TYPE_USER, user.id, &user.password_hash, &body.new_password).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", crate::handlers::password::PASSWORD_REUSED)
+        }
+        Err(_) => return server_error(),
+    }
     let Ok(hash) = hash_password(&body.new_password) else {
         return server_error();
     };
     let now = chrono::Utc::now().timestamp();
     if state.db.update_user_password(user.id, &hash, now).await.is_err() {
+        return server_error();
+    }
+    if crate::handlers::password::remember(&state, crate::models::mfa::USER_TYPE_USER, user.id, &hash).await.is_err() {
         return server_error();
     }
     ok_empty()
@@ -5316,10 +5441,20 @@ pub async fn confirm_password_reset(
     if let Err(e) = validate_password(&body.password) {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", &e.to_string());
     }
+    match crate::handlers::password::reused(&state, crate::models::mfa::USER_TYPE_USER, reset.user_id, "", &body.password).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", crate::handlers::password::PASSWORD_REUSED)
+        }
+        Err(_) => return server_error(),
+    }
     let Ok(hash) = hash_password(&body.password) else {
         return server_error();
     };
     if state.db.update_user_password(reset.user_id, &hash, now).await.is_err() {
+        return server_error();
+    }
+    if crate::handlers::password::remember(&state, crate::models::mfa::USER_TYPE_USER, reset.user_id, &hash).await.is_err() {
         return server_error();
     }
     if state.db.mark_password_reset_used(reset.id).await.is_err() {
@@ -5497,6 +5632,140 @@ pub async fn unlock_account(State(state): State<Arc<AppState>>, Path((kind, id))
         Ok(()) => ok_empty(),
         Err(_) => server_error(),
     }
+}
+```
+
+### Password lifecycle (`src/handlers/password.rs`)
+
+SERVER.md "Password lifecycle" and "Forced-change flow". `security.password.max_age_days` above 0:
+a password expires that many days after `password_changed_at` (unknown counts as expired); the next
+login sets `must_change_password`, and `require_admin` / `require_user` / `require_token` then
+refuse everything else. `security.password.history_count` above 0: the last N hashes are kept in
+`password_history` and may not be reused. An admin never sets another account's password.
+
+Routes: `GET|POST /server/auth/password/change-required` (web; the GET renders
+`auth/password_change_required.html` with a CSRF token) and
+`POST /api/{api_version}/server/auth/password/change-required` (`change_required_password`), all
+behind `require_account`.
+
+```rust
+use axum::{
+    extract::{OriginalUri, State},
+    http::StatusCode,
+    response::Response,
+    Extension,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+
+use crate::handlers::response::{err, ok, server_error, set_cookie, Input};
+use crate::middlewares::auth::{AdminId, UserId};
+use crate::models::user::validate_password;
+use crate::models::auth::{check_password, hash_password};
+use crate::models::mfa::{USER_TYPE_ADMIN, USER_TYPE_USER};
+use crate::state::AppState;
+
+pub(crate) const PASSWORD_REUSED: &str = "Password was used recently";
+
+// Whether max_age_days is over for a password set at changed_at.
+pub(crate) fn password_expired(state: &AppState, changed_at: Option<i64>) -> bool {
+    let days = state.cfg.server.auth.password.max_age_days;
+    days > 0 && changed_at.is_none_or(|at| chrono::Utc::now().timestamp() > at + days * 86400)
+}
+
+// Whether password matches the current hash or one of the last history_count hashes.
+pub(crate) async fn reused(state: &AppState, kind: &str, id: i64, current: &str, password: &str) -> sqlx::Result<bool> {
+    let n = state.cfg.server.auth.password.history_count;
+    if n <= 0 {
+        return Ok(false);
+    }
+    let mut hashes = state.db.list_password_history(kind, id, n).await?;
+    hashes.push(current.to_string());
+    Ok(hashes.iter().any(|hash| !hash.is_empty() && check_password(hash, password)))
+}
+
+// Keeps the new hash in the account's history.
+pub(crate) async fn remember(state: &AppState, kind: &str, id: i64, hash: &str) -> sqlx::Result<()> {
+    let n = state.cfg.server.auth.password.history_count;
+    if n > 0 {
+        state.db.add_password_history(kind, id, hash, n).await?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangeRequiredRequest {
+    pub new_password: String,
+    #[serde(default)]
+    pub confirm_password: String,
+}
+
+// POST of the forced-change flow. A cookie session gets a new session; a Bearer token keeps its
+// value and simply loses the restriction.
+pub async fn change_required_password(
+    State(state): State<Arc<AppState>>,
+    OriginalUri(uri): OriginalUri,
+    admin_id: Option<Extension<AdminId>>,
+    user_id: Option<Extension<UserId>>,
+    Input(body): Input<ChangeRequiredRequest>,
+) -> Response {
+    let invalid = |m: &str| err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", m);
+    if !body.confirm_password.is_empty() && body.confirm_password != body.new_password {
+        return invalid("The passwords do not match");
+    }
+    if let Err(e) = validate_password(&body.new_password) {
+        return invalid(&e.to_string());
+    }
+    let (kind, id, current) = match (admin_id, user_id) {
+        (Some(Extension(AdminId(id))), _) => match state.db.get_admin(id).await {
+            Ok(Some(admin)) => (USER_TYPE_ADMIN, id, admin.password_hash),
+            _ => return server_error(),
+        },
+        (None, Some(Extension(UserId(id)))) => match state.db.get_user(id).await {
+            Ok(Some(user)) => (USER_TYPE_USER, id, user.password_hash),
+            _ => return server_error(),
+        },
+        (None, None) => return err(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Authentication required"),
+    };
+    // The expired password is never accepted again here, whatever history_count says.
+    match reused(&state, kind, id, &current, &body.new_password).await {
+        Ok(false) if !check_password(&current, &body.new_password) => {}
+        Ok(_) => return invalid(PASSWORD_REUSED),
+        Err(_) => return server_error(),
+    }
+    let Ok(hash) = hash_password(&body.new_password) else {
+        return server_error();
+    };
+    let now = chrono::Utc::now().timestamp();
+    let updated = if kind == USER_TYPE_ADMIN {
+        state.db.update_admin_password(id, &hash, now).await
+    } else {
+        state.db.update_user_password(id, &hash, now).await
+    };
+    if updated.is_err() || remember(&state, kind, id, &hash).await.is_err() {
+        return server_error();
+    }
+    if uri.path().starts_with("/api/") {
+        return ok(json!({"changed": true}));
+    }
+    // A web session is rotated: the old ones end and the next login issues a fresh one.
+    let ended = if kind == USER_TYPE_ADMIN {
+        state.db.delete_admin_sessions_only(id).await
+    } else {
+        state.db.delete_user_sessions(id).await
+    };
+    if ended.is_err() {
+        return server_error();
+    }
+    let mut res = ok(json!({"changed": true, "redirect": "/server/auth/login"}));
+    let cleared = if kind == USER_TYPE_ADMIN {
+        crate::handlers::response::cleared_cookie("admin_session", "/server")
+    } else {
+        crate::handlers::response::cleared_cookie("user_session", "/")
+    };
+    set_cookie(&mut res, &cleared);
+    res
 }
 ```
 
@@ -8658,6 +8927,14 @@ pub trait HandlerDb: Send + Sync {
     async fn delete_user_session(&self, id: &str) -> sqlx::Result<()>;
     // Removes every session of one user.
     async fn delete_user_sessions(&self, user_id: i64) -> sqlx::Result<()>;
+    // update_admin_password and update_user_password also set password_changed_at and clear
+    // must_change_password.
+    async fn set_must_change_password(&self, kind: &str, id: i64) -> sqlx::Result<()>;
+    async fn list_password_history(&self, kind: &str, id: i64, limit: i64) -> sqlx::Result<Vec<String>>;
+    // Stores the hash and prunes the account's rows to keep.
+    async fn add_password_history(&self, kind: &str, id: i64, hash: &str, keep: i64) -> sqlx::Result<()>;
+    // Ends the admin's sessions and leaves tokens in place.
+    async fn delete_admin_sessions_only(&self, admin_id: i64) -> sqlx::Result<()>;
     // Account lockout; kind is "user" or "admin". account_lock returns (locked_until or 0,
     // permanent). lock_account writes the account row's locked_until, lock_account_permanently the
     // account_locks row, and clear_login_failures removes failures, the lock and locked_until.
@@ -9041,6 +9318,25 @@ The ONE login page for Server Admins and regular users: `GET /server/auth/login`
 {% endblock %}
 ```
 
+### Forced password change — `{TEMPLATE_DIR}/auth/password_change_required.html`
+
+```html
+{% extends "layouts/public.html" %}
+{% block content %}
+<h1>Set a new password</h1>
+<form method="POST" action="/server/auth/password/change-required">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="new_password">New password</label>
+  <input id="new_password" type="password" name="new_password" autocomplete="new-password" required>
+  <label for="confirm_password">Confirm password</label>
+  <input id="confirm_password" type="password" name="confirm_password" autocomplete="new-password" required>
+  <button type="submit" class="btn btn-primary">Save password</button>
+</form>
+{% endblock %}
+```
+
+Its `askama` struct carries `csrf_token: String`.
+
 ### Password reset request — `{TEMPLATE_DIR}/auth/password_reset_request.html`
 
 ```html
@@ -9412,6 +9708,17 @@ pub struct AuthConfig {
     pub domains: DomainsConfig,
     // security.account_lockout; a zero value takes the default
     pub lockout: LockoutConfig,
+    // security.password
+    pub password: PasswordConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PasswordConfig {
+    // 0 = never; 90 under a compliance standard
+    pub max_age_days: i64,
+    // 0 = none; 12 under a compliance standard
+    pub history_count: i64,
 }
 
 // Attempts and, in seconds, the windows and durations of account lockout (defaults: 5 in 900

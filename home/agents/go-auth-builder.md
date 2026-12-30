@@ -25,9 +25,7 @@ Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer cre
 
 ## The project's template wins
 
-The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where this file is known to differ, `SERVER.md` is right:
-
-- **Password lifecycle:** `must_change_password` and password expiry are not implemented
+The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where they differ, `SERVER.md` is right.
 
 ---
 
@@ -495,6 +493,16 @@ CREATE TABLE IF NOT EXISTS account_locks (
     PRIMARY KEY (account_kind, account_id)
 );
 
+CREATE TABLE IF NOT EXISTS password_history (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_kind TEXT NOT NULL,
+    account_id   INTEGER NOT NULL,
+    hash         TEXT NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_history_owner ON password_history(account_kind, account_id, created_at DESC); -- account_kind is validated as `admin` or `user` by the store layer
+
 CREATE TABLE IF NOT EXISTS password_resets (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     -- SHA256 of token
@@ -566,13 +574,18 @@ CREATE TABLE IF NOT EXISTS user_preferences (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_preferences_user ON user_preferences(user_id);
 
-CREATE TABLE IF NOT EXISTS login_events (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    at      INTEGER NOT NULL,
-    success INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS user_activity (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- users.id; a failed login for an identifier that matches no account has no row
+    user_id     INTEGER NOT NULL,
+    -- login (the only event type this template writes)
+    event_type  TEXT NOT NULL,
+    -- success or failure; never a reason, a credential, request content or an IP
+    result      TEXT NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, at);
+
+CREATE INDEX IF NOT EXISTS idx_user_activity_user ON user_activity(user_id, event_type, created_at DESC);
 
 -- one row per user and UTC day, counted from that user's API tokens
 CREATE TABLE IF NOT EXISTS api_usage (
@@ -1339,6 +1352,10 @@ type Admin struct {
     LastLogin    *int64 `db:"last_login"`
     // Empty = general mail goes to Email
     NotificationEmail string `db:"notification_email"`
+    // nil = unknown, which counts as expired when max_age_days is set
+    PasswordChangedAt  *int64 `db:"password_changed_at"`
+    // the restriction lives on the account: every session and token of it is restricted
+    MustChangePassword bool   `db:"must_change_password"`
 }
 
 type AdminSession struct {
@@ -1517,6 +1534,10 @@ type User struct {
     ShowEmail        bool   `db:"show_email"`
     ShowOrgs         bool   `db:"show_orgs"`
     OrgVisibility    bool   `db:"org_visibility"`
+    // nil = unknown, which counts as expired when max_age_days is set
+    PasswordChangedAt  *int64 `db:"password_changed_at"`
+    // the restriction lives on the account: every session and token of it is restricted
+    MustChangePassword bool   `db:"must_change_password"`
 }
 
 type UserSession struct {
@@ -1707,10 +1728,11 @@ type Role struct {
 // Permissions is the canonical regular-user permission catalogue.
 var Permissions = []string{"read", "write", "delete", "moderate"}
 
-// LoginEvent maps `login_events`.
+// LoginEvent maps `user_activity` rows of event_type login.
 type LoginEvent struct {
-    At      int64 `db:"at"`
-    Success bool  `db:"success"`
+    // the store maps result = "success" to Success
+    At      int64 `db:"created_at"`
+    Success bool  `db:"-"`
 }
 
 // UsageDay maps `api_usage`.
@@ -1837,6 +1859,48 @@ func sessionLive(expiresAt, lastSeen, idle int64) bool {
     return now <= expiresAt && now-lastSeen <= idle
 }
 
+// changeRequiredPath is the one route, web and API, a restricted account may still use (logout needs no auth).
+const changeRequiredPath = "/server/auth/password/change-required"
+
+// passwordChangeDue answers for an account that must set a new password first.
+func passwordChangeDue(db AuthDB, w http.ResponseWriter, r *http.Request, kind string, id int64) bool {
+    if strings.HasSuffix(r.URL.Path, changeRequiredPath) {
+        return false
+    }
+    due, err := db.MustChangePassword(r.Context(), kind, id)
+    if err != nil {
+        writeJSON(w, 500, `{"ok":false,"error":"SERVER_ERROR","message":"Something went wrong"}`)
+        return true
+    }
+    if !due {
+        return false
+    }
+    if !strings.HasPrefix(r.URL.Path, "/api/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+        http.Redirect(w, r, changeRequiredPath, http.StatusSeeOther)
+        return true
+    }
+    writeJSON(w, 403, `{"ok":false,"error":"PASSWORD_CHANGE_REQUIRED","message":"Set a new password first"}`)
+    return true
+}
+
+// RequireAccount admits an admin session, a user session or a token; it guards the change-required routes.
+func RequireAccount(db AuthDB) func(http.Handler) http.Handler {
+    return func(next http.Handler) http.Handler {
+        admin, user := RequireAdmin(db)(next), RequireUser(db)(next)
+        token := RequireToken(db, "{project_name}")(next)
+        return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+            switch {
+            case bearerToken(r) != "":
+                token.ServeHTTP(w, r)
+            case sessionCookie(r, "admin_session") != "":
+                admin.ServeHTTP(w, r)
+            default:
+                user.ServeHTTP(w, r)
+            }
+        })
+    }
+}
+
 // RequireAdmin validates the admin_session cookie, or on the /api/ mirrors an `adm_` Bearer
 // token (read scope for GET and HEAD, write scope otherwise). Returns 401 if absent/expired.
 func RequireAdmin(db AuthDB) func(http.Handler) http.Handler {
@@ -1861,6 +1925,9 @@ func RequireAdmin(db AuthDB) func(http.Handler) http.Handler {
             // HEAD and OPTIONS never extend a session.
             if r.Method != http.MethodHead && r.Method != http.MethodOptions {
                 go db.TouchAdminSession(context.Background(), key) //nolint:errcheck
+            }
+            if passwordChangeDue(db, w, r, "admin", adminID) {
+                return
             }
             next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), CtxAdminID, adminID)))
         })
@@ -1903,6 +1970,9 @@ func RequireUser(db AuthDB) func(http.Handler) http.Handler {
             // HEAD and OPTIONS never extend a session.
             if r.Method != http.MethodHead && r.Method != http.MethodOptions {
                 go db.TouchUserSession(context.Background(), key) //nolint:errcheck
+            }
+            if passwordChangeDue(db, w, r, "user", userID) {
+                return
             }
             next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), CtxUserID, userID)))
         })
@@ -2059,6 +2129,9 @@ func RequireToken(db AuthDB, realm string) func(http.Handler) http.Handler {
             if scope == "agent" {
                 bearerChallenge(w, "", "insufficient_scope")
                 writeJSON(w, 403, `{"ok":false,"error":"FORBIDDEN","message":"Insufficient scope"}`)
+                return
+            }
+            if ownerType != "org" && passwordChangeDue(db, w, r, ownerType, ownerID) {
                 return
             }
             go db.TouchToken(context.Background(), tokenID) //nolint:errcheck
@@ -2228,6 +2301,8 @@ type AuthDB interface {
     GetToken(ctx context.Context, hash string) (ownerType string, ownerID int64, tokenID int64, scope string, expiresAt *int64, err error)
     // TouchToken sets last_used_at to now and counts the request in api_usage for a user token.
     TouchToken(ctx context.Context, id int64) error
+    // MustChangePassword reports the account's must_change_password; kind is "admin" or "user".
+    MustChangePassword(ctx context.Context, kind string, id int64) (bool, error)
 }
 ```
 
@@ -3021,6 +3096,14 @@ type Store interface {
     UserPermissions(ctx context.Context, userID int64) ([]string, error)
     ListUserSessions(ctx context.Context, userID int64) ([]model.UserSession, error)
     RecordUserLogin(ctx context.Context, userID, at int64, success bool) error
+    // UpdateAdminPassword and UpdateUserPassword also set password_changed_at and clear
+    // must_change_password.
+    SetMustChangePassword(ctx context.Context, kind string, id int64) error
+    ListPasswordHistory(ctx context.Context, kind string, id int64, limit int) ([]string, error)
+    // AddPasswordHistory stores the hash and prunes the account's rows to keep.
+    AddPasswordHistory(ctx context.Context, kind string, id int64, hash string, keep int) error
+    // DeleteAdminSessionsOnly ends the admin's sessions and leaves tokens in place.
+    DeleteAdminSessionsOnly(ctx context.Context, adminID int64) error
     // Account lockout; kind is "user" or "admin". LockAccount writes the account row's
     // locked_until, LockAccountPermanently the account_locks row, and ClearLoginFailures
     // removes the failures, the permanent lock and locked_until.
@@ -3299,6 +3382,12 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 // loginAdmin handles a password that matched an admin account.
 func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *model.Admin) {
+    if h.passwordExpired(admin.PasswordChangedAt) {
+        if err := h.DB.SetMustChangePassword(r.Context(), model.UserTypeAdmin, admin.ID); err != nil {
+            writeInternal(w)
+            return
+        }
+    }
     if h.requireSecondFactor(w, r, model.UserTypeAdmin, admin.ID) {
         return
     }
@@ -3372,6 +3461,12 @@ func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.
     if user.Disabled || user.AccountStatus == "deleted" || user.PurgeAfter != nil {
         writeInvalidCredentials(w)
         return
+    }
+    if h.passwordExpired(user.PasswordChangedAt) {
+        if err := h.DB.SetMustChangePassword(r.Context(), model.UserTypeUser, user.ID); err != nil {
+            writeInternal(w)
+            return
+        }
     }
     if h.requireSecondFactor(w, r, model.UserTypeUser, user.ID) {
         return
@@ -3495,12 +3590,23 @@ func (h *Handler) AdminPasswordChange(w http.ResponseWriter, r *http.Request) {
         writeInvalidCredentials(w)
         return
     }
+    if used, err := h.reused(r, model.UserTypeAdmin, admin.ID, admin.PasswordHash, req.NewPassword); err != nil {
+        writeInternal(w)
+        return
+    } else if used {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", passwordReused)
+        return
+    }
     hash, err := model.HashPassword(req.NewPassword)
     if err != nil {
         writeInternal(w)
         return
     }
     if err := h.DB.UpdateAdminPassword(r.Context(), admin.ID, hash); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.remember(r, model.UserTypeAdmin, admin.ID, hash); err != nil {
         writeInternal(w)
         return
     }
@@ -5240,12 +5346,23 @@ func (h *Handler) UserPasswordChange(w http.ResponseWriter, r *http.Request) {
         writeInvalidCredentials(w)
         return
     }
+    if used, err := h.reused(r, model.UserTypeUser, user.ID, user.PasswordHash, req.NewPassword); err != nil {
+        writeInternal(w)
+        return
+    } else if used {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", passwordReused)
+        return
+    }
     hash, err := model.HashPassword(req.NewPassword)
     if err != nil {
         writeInternal(w)
         return
     }
     if err := h.DB.UpdateUserPassword(r.Context(), user.ID, hash, time.Now().Unix()); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.remember(r, model.UserTypeUser, user.ID, hash); err != nil {
         writeInternal(w)
         return
     }
@@ -5344,12 +5461,23 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
+    if used, err := h.reused(r, model.UserTypeUser, reset.UserID, "", req.Password); err != nil {
+        writeInternal(w)
+        return
+    } else if used {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", passwordReused)
+        return
+    }
     hash, err := model.HashPassword(req.Password)
     if err != nil {
         writeInternal(w)
         return
     }
     if err := h.DB.UpdateUserPassword(r.Context(), reset.UserID, hash, time.Now().Unix()); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.remember(r, model.UserTypeUser, reset.UserID, hash); err != nil {
         writeInternal(w)
         return
     }
@@ -5547,6 +5675,151 @@ func (h *Handler) LockedAccountUnlock(w http.ResponseWriter, r *http.Request) {
         return
     }
     writeOK(w, http.StatusOK, nil)
+}
+```
+
+### Password lifecycle (`src/handler/password.go`)
+
+SERVER.md "Password lifecycle" and "Forced-change flow". `security.password.max_age_days` above 0:
+a password expires that many days after `password_changed_at` (unknown counts as expired); the next
+login sets `must_change_password`, and `middleware.RequireAdmin` / `RequireUser` / `RequireToken`
+then refuse everything else. `security.password.history_count` above 0: the last N hashes are kept in
+`password_history` and may not be reused. An admin never sets another account's password.
+
+Routes: `GET|POST /server/auth/password/change-required` (web; the GET renders
+`auth/password_change_required.html` with a CSRF token) and
+`POST /api/{api_version}/server/auth/password/change-required` (`ChangeRequiredPassword`), all behind
+`middleware.RequireAccount`.
+
+```go
+package handler
+
+import (
+    "net/http"
+    "time"
+
+    "{MODULE}/src/model"
+)
+
+const passwordReused = "Password was used recently"
+
+// passwordExpired reports whether max_age_days is over for a password set at changedAt.
+func (h *Handler) passwordExpired(changedAt *int64) bool {
+    days := h.Auth.Password.MaxAgeDays
+    return days > 0 && (changedAt == nil || time.Now().Unix() > *changedAt+int64(days)*86400)
+}
+
+// reused reports whether password matches the current hash or one of the last history_count hashes.
+func (h *Handler) reused(r *http.Request, kind string, id int64, current, password string) (bool, error) {
+    n := h.Auth.Password.HistoryCount
+    if n <= 0 {
+        return false, nil
+    }
+    hashes, err := h.DB.ListPasswordHistory(r.Context(), kind, id, n)
+    if err != nil {
+        return false, err
+    }
+    for _, hash := range append(hashes, current) {
+        if hash != "" && model.CheckPassword(hash, password) {
+            return true, nil
+        }
+    }
+    return false, nil
+}
+
+// remember keeps the new hash in the account's history.
+func (h *Handler) remember(r *http.Request, kind string, id int64, hash string) error {
+    if n := h.Auth.Password.HistoryCount; n > 0 {
+        return h.DB.AddPasswordHistory(r.Context(), kind, id, hash, n)
+    }
+    return nil
+}
+
+type changeRequiredRequest struct {
+    NewPassword     string `json:"new_password"`
+    ConfirmPassword string `json:"confirm_password"`
+}
+
+// ChangeRequiredPassword handles the POST of the forced-change flow. A cookie session gets a new
+// session; a Bearer token keeps its value and simply loses the restriction.
+func (h *Handler) ChangeRequiredPassword(w http.ResponseWriter, r *http.Request) {
+    var req changeRequiredRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.ConfirmPassword != "" && req.ConfirmPassword != req.NewPassword {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "The passwords do not match")
+        return
+    }
+    if err := model.ValidatePassword(req.NewPassword); err != nil {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+        return
+    }
+    kind, id := model.UserTypeUser, userIDFrom(r)
+    var admin *model.Admin
+    var user *model.User
+    var current string
+    var err error
+    if adminID := adminIDFrom(r); adminID != 0 {
+        kind, id = model.UserTypeAdmin, adminID
+        if admin, err = h.DB.GetAdminByID(r.Context(), adminID); err == nil {
+            current = admin.PasswordHash
+        }
+    } else if user, err = h.DB.GetUserByID(r.Context(), id); err == nil {
+        current = user.PasswordHash
+    }
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    used, err := h.reused(r, kind, id, current, req.NewPassword)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    // The expired password is never accepted again here, whatever history_count says.
+    if used || model.CheckPassword(current, req.NewPassword) {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", passwordReused)
+        return
+    }
+    hash, err := model.HashPassword(req.NewPassword)
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if admin != nil {
+        err = h.DB.UpdateAdminPassword(r.Context(), id, hash)
+    } else {
+        err = h.DB.UpdateUserPassword(r.Context(), id, hash, time.Now().Unix())
+    }
+    if err != nil || h.remember(r, kind, id, hash) != nil {
+        writeInternal(w)
+        return
+    }
+    if isAPIRequest(r) {
+        writeOK(w, http.StatusOK, map[string]any{"changed": true})
+        return
+    }
+    // rotate the session id
+    redirect := "/users"
+    if admin != nil {
+        redirect = "/server/" + h.AdminPath
+        if err := h.DB.DeleteAdminSessionsOnly(r.Context(), id); err != nil {
+            writeInternal(w)
+            return
+        }
+        h.finishAdminLogin(w, r, admin, map[string]any{"redirect": redirect})
+        return
+    }
+    if err := h.DB.DeleteUserSessions(r.Context(), id); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.startUserSession(w, r, id); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{"changed": true, "redirect": redirect})
 }
 ```
 
@@ -8677,6 +8950,23 @@ button.addEventListener('click', async () => {
 });
 ```
 
+### Forced password change — `{TEMPLATE_DIR}/auth/password_change_required.html`
+
+```html
+{{template "layout" .}}
+{{define "content"}}
+<h1>Set a new password</h1>
+<form method="POST" action="/server/auth/password/change-required">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <label for="new_password">New password</label>
+  <input id="new_password" type="password" name="new_password" autocomplete="new-password" required>
+  <label for="confirm_password">Confirm password</label>
+  <input id="confirm_password" type="password" name="confirm_password" autocomplete="new-password" required>
+  <button type="submit" class="btn btn-primary">Save password</button>
+</form>
+{{end}}
+```
+
 ### Password reset request — `{TEMPLATE_DIR}/auth/password_reset_request.html`
 
 ```html
@@ -9044,6 +9334,15 @@ type AuthConfig struct {
     Domains           DomainsConfig
     // security.account_lockout; a zero value takes the default
     Lockout LockoutConfig
+    // security.password
+    Password PasswordConfig
+}
+
+type PasswordConfig struct {
+    // default: 0 (never); 90 under a compliance standard
+    MaxAgeDays int
+    // default: 0 (none); 12 under a compliance standard
+    HistoryCount int
 }
 
 // LockoutConfig holds attempts and, in seconds, the windows and durations.
@@ -9275,6 +9574,8 @@ func (s *stubStore) GetUserByEmail(ctx context.Context, email string) (*model.Us
 }
 
 func (s *stubStore) RecordUserLogin(context.Context, int64, int64, bool) error { return nil }
+
+func (s *stubStore) SetMustChangePassword(context.Context, string, int64) error { return nil }
 
 func (s *stubStore) AccountLock(context.Context, string, int64) (int64, bool, error) {
     return 0, false, nil
@@ -10725,6 +11026,24 @@ func (s *stubRateLimitDB) HitRateLimit(_ context.Context, _ string, now, _ int64
     return s.count, 0, now, s.countErr
 }
 
+func TestPasswordChangeRequired(t *testing.T) {
+    db := stubSessionDB{wantKey: sessionHash("raw"), lastSeen: time.Now().Unix(), mustChange: true}
+    ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+    for path, want := range map[string]int{
+        "/api/v1/server/x":                            http.StatusForbidden,
+        "/server/x":                                   http.StatusSeeOther,
+        "/api/v1/server/auth/password/change-required": http.StatusOK,
+    } {
+        r := httptest.NewRequest(http.MethodGet, path, nil)
+        r.AddCookie(&http.Cookie{Name: "admin_session", Value: "raw"})
+        w := httptest.NewRecorder()
+        RequireAdmin(db)(ok).ServeHTTP(w, r)
+        if w.Code != want {
+            t.Errorf("%s: status %d, want %d", path, w.Code, want)
+        }
+    }
+}
+
 func TestRateLimit(t *testing.T) {
     tests := []struct {
         name         string
@@ -10792,6 +11111,10 @@ type stubTokenDB struct {
     expiresAt *int64
     err       error
     lookups   int
+}
+
+func (s *stubTokenDB) MustChangePassword(context.Context, string, int64) (bool, error) {
+    return false, nil
 }
 
 func (s *stubTokenDB) GetToken(context.Context, string) (string, int64, int64, string, *int64, error) {
@@ -11015,6 +11338,11 @@ type stubSessionDB struct {
     AuthDB
     wantKey  string
     lastSeen int64
+    mustChange bool
+}
+
+func (s stubSessionDB) MustChangePassword(context.Context, string, int64) (bool, error) {
+    return s.mustChange, nil
 }
 
 func (s stubSessionDB) GetAdminSession(_ context.Context, key string) (int64, int64, int64, error) {
