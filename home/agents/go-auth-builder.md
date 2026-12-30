@@ -27,9 +27,8 @@ Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer cre
 
 The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where this file is known to differ, `SERVER.md` is right:
 
-- **Columns:** `password` (not `password_hash`); users have `verified`, `enabled` and `account_status` (not `email_verified`, `suspended`); admins and users also carry the password lifecycle, lockout and external-login (`source`, `external_id`) columns
-- **Orgs:** `orgs.name` and `visibility` (not `display_name`); member settings live in `org_preferences`; `org_members` has its own `id` and `created_at`
-- **Sessions:** `user_sessions` keys on an opaque `id` with a separate `token_hash` and records `source`
+- **Tables:** `rate_limits`, `password_resets`, `email_verifications`, the invite tables and `custom_domains` are shaped differently
+- **Password lifecycle:** `must_change_password` and password expiry are not implemented
 - **Account lockout:** soft, hard and permanent locks through `login_failures` and `account_locks`
 - **Org settings:** `website`, `location`, `visibility`, `require_2fa`, `show_members`, and the optional member-removal `reason`
 
@@ -139,35 +138,73 @@ CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket_hit ON rate_limits(bucket, hit
 
 ```sql
 CREATE TABLE IF NOT EXISTS admins (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    username        TEXT UNIQUE NOT NULL,
-    email           TEXT UNIQUE NOT NULL,
-    -- argon2id encoded string
-    password_hash   TEXT NOT NULL,
-    -- 'superadmin' is the primary admin (created at setup)
-    role            TEXT NOT NULL DEFAULT 'admin',
-    -- 0 = disabled: no login, sessions and tokens revoked
-    enabled         INTEGER NOT NULL DEFAULT 1,
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL,
-    last_login      INTEGER,
-    last_login_ip   TEXT,
-    -- general mail; NULL = use the account email
-    notification_email TEXT
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    username    TEXT NOT NULL UNIQUE,
+    -- Argon2id hash
+    password    TEXT NOT NULL,
+    -- Unix time of the last password change; NULL = unknown (the password lifecycle of "Password lifecycle")
+    password_changed_at INTEGER,
+    -- 1 while the account must change its password (expired password or an admin required it): every session and token of the account is then restricted ("Forced-change flow")
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    -- Account email (security mail: reset, 2FA recovery, alerts); unique across admins, case-insensitive
+    email       TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    -- Notification email (general mail); NULL means use the account email; not unique (a shared mailbox is allowed)
+    notification_email TEXT,
+    notification_email_verified INTEGER NOT NULL DEFAULT 0,
+    -- superadmin, admin, readonly
+    role        TEXT NOT NULL DEFAULT 'admin',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    last_login  INTEGER,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    -- Account lockout timestamp
+    locked_until INTEGER,
+    -- OIDC/LDAP/SAML sync fields (null for local accounts)
+    -- local, oidc:{provider}, ldap:{provider}, saml:{provider}
+    source      TEXT NOT NULL DEFAULT 'local',
+    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Schema Migration"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
+    external_id TEXT,
+    -- JSON array of group memberships
+    groups      TEXT,
+    -- Last OIDC/LDAP/SAML sync timestamp
+    last_sync   INTEGER,
+    -- Set when the admin permanently dismisses the MFA reminder (NULL = reminders continue)
+    mfa_reminder_dismissed_at INTEGER
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username ON admins(username);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_email ON admins(lower(email)) WHERE email IS NOT NULL;
+-- The exact (source, external_id) match of an external admin login, UNIQUE over the non-NULL pairs (every local admin has a NULL external_id; MySQL/MariaDB takes the form without WHERE, "Matching rule")
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_source_external ON admins(source, external_id) WHERE external_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS admin_sessions (
-    -- SHA-256 hex of the session cookie value
+    -- Opaque, non-secret session id (random; shown in the session list and used to revoke it); never the cookie value
     id          TEXT PRIMARY KEY,
-    admin_id    INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
-    ip          TEXT NOT NULL,
-    user_agent  TEXT NOT NULL,
-    created_at  INTEGER NOT NULL,
+    -- SHA-256 of the session token the cookie carries; the raw token is never stored and a lookup hashes the presented value
+    token_hash  TEXT NOT NULL UNIQUE,
+    -- Logical FK to admins.id in users.db
+    admin_id    INTEGER NOT NULL,
+    -- How the session was authenticated: local (password or server token) or oidc:{provider} / saml:{provider} / ldap:{provider}; provider deletion revokes by this value
+    source      TEXT NOT NULL DEFAULT 'local',
+    -- The IdP session id (`sid` claim of the id_token) and subject (`sub`) of an oidc:{provider} session; NULL for every other session. Back-channel logout matches on these
+    idp_sid     TEXT,
+    idp_sub     TEXT,
+    -- password, server_token or passkey (a session whose only proof was a verified passkey assertion; a passkey used as the second factor after a password leaves `password`); distinguishes operator-token sessions for targeted revocation
+    auth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token', 'passkey')),
+    ip_address  TEXT NOT NULL,
+    user_agent  TEXT,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    -- Unix timestamp: the absolute expiry, created_at plus the role's max_age (admin 30 days); the idle timeout (`session.admin.idle_timeout` or `session.user.idle_timeout`) is enforced from last_active
     expires_at  INTEGER NOT NULL,
-    last_seen   INTEGER NOT NULL
+    last_active INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_id ON admin_sessions(admin_id);
-CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires  ON admin_sessions(expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions(admin_id);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_source ON admin_sessions(source);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_idp ON admin_sessions(source, idp_sid, idp_sub);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 
 CREATE TABLE IF NOT EXISTS admin_invites (
     id          TEXT PRIMARY KEY,
@@ -337,47 +374,95 @@ INSERT OR IGNORE INTO server_roles (id, name, permissions_json, builtin) VALUES
     (3,'user','["read"]',1);
 
 CREATE TABLE IF NOT EXISTS users (
-    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    username            TEXT UNIQUE NOT NULL,
-    email               TEXT UNIQUE NOT NULL,
-    email_verified      INTEGER NOT NULL DEFAULT 0,
-    password_hash       TEXT NOT NULL,
-    display_name        TEXT NOT NULL DEFAULT '',
-    avatar_url          TEXT NOT NULL DEFAULT '',
-    bio                 TEXT NOT NULL DEFAULT '',
-    created_at          INTEGER NOT NULL,
-    updated_at          INTEGER NOT NULL,
-    last_login          INTEGER,
-    last_login_ip       TEXT,
-    suspended           INTEGER NOT NULL DEFAULT 0,
-    suspension_reason   TEXT,
-    -- set by a soft delete; the daily cleanup purges the account after this time
-    purge_after         INTEGER,
-    location            TEXT NOT NULL DEFAULT '',
-    website             TEXT NOT NULL DEFAULT '',
-    -- IANA name; NULL = auto-detect
-    timezone            TEXT,
-    visibility          TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),
-    show_email          INTEGER NOT NULL DEFAULT 0,
-    show_orgs           INTEGER NOT NULL DEFAULT 1,
-    org_visibility      INTEGER NOT NULL DEFAULT 1,
-    role_id             INTEGER NOT NULL DEFAULT 3 REFERENCES server_roles(id)
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    username    TEXT NOT NULL UNIQUE,
+    email       TEXT UNIQUE,
+    -- Argon2id hash; NULL only while account_status is pending_activation
+    password    TEXT,
+    -- Unix time of the last password change; NULL = unknown (the password lifecycle of "Password lifecycle")
+    password_changed_at INTEGER,
+    -- 1 while the account must change its password (expired password or an admin required it): every session and token of the account is then restricted ("Forced-change flow")
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    -- active, pending_activation (admin-created, activation link not used yet) or deleted (moderation soft delete)
+    account_status TEXT NOT NULL DEFAULT 'active',
+    -- Set only with account_status deleted: when the daily cleanup purges the account
+    purge_after INTEGER,
+    display_name TEXT,
+    -- Short biography (max 500 chars)
+    bio         TEXT,
+    -- Location (free text)
+    location    TEXT,
+    -- Personal website URL
+    website     TEXT,
+    -- gravatar, upload
+    avatar_type TEXT NOT NULL DEFAULT 'gravatar',
+    -- the uploaded image's own URL path for the upload type (never an external URL), null for gravatar
+    avatar_url  TEXT,
+    -- public, private
+    visibility  TEXT NOT NULL DEFAULT 'public',
+    -- 1=show basic info in orgs, 0=username only
+    org_visibility INTEGER NOT NULL DEFAULT 1,
+    -- IANA timezone (e.g., America/New_York)
+    timezone    TEXT,
+    -- No language column: the interface language is the visitor's lang cookie ("Language Selection"), never an account field
+    -- FK to server_roles.id; built-in roles are admin, moderator and user, with project-defined custom roles stored in the same table
+    role_id     INTEGER NOT NULL REFERENCES server_roles(id),
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    -- Account email verified
+    verified    INTEGER NOT NULL DEFAULT 0,
+    -- Notification email (general mail); NULL means use the account email; not unique (a shared mailbox is allowed)
+    notification_email TEXT,
+    notification_email_verified INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    last_login  INTEGER,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    -- Account lockout timestamp
+    locked_until INTEGER,
+    -- OIDC/LDAP/SAML sync fields (null for local accounts)
+    -- local, oidc:{provider}, ldap:{provider}, saml:{provider}
+    source      TEXT NOT NULL DEFAULT 'local',
+    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Schema Migration"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
+    external_id TEXT,
+    -- JSON array of cached group memberships
+    groups      TEXT,
+    -- Last successful OIDC/LDAP/SAML sync timestamp
+    last_sync   INTEGER,
+    -- Set when the user permanently dismisses the MFA reminder (NULL = reminders continue)
+    mfa_reminder_dismissed_at INTEGER,
+    -- JSON for app-specific data
+    metadata    TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_users_email    ON users(email);
-CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email);
+-- The exact (source, external_id) match of an external user login (UNIQUE like idx_admins_source_external)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_source_external ON users(source, external_id) WHERE external_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS user_sessions (
-    -- SHA-256 hex of the session cookie value
+    -- Opaque, non-secret session id (random; shown in the session list and used to revoke it); never the cookie value
     id          TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    ip          TEXT NOT NULL,
-    user_agent  TEXT NOT NULL,
-    created_at  INTEGER NOT NULL,
+    -- SHA-256 of the session token the cookie carries; the raw token is never stored and a lookup hashes the presented value
+    token_hash  TEXT NOT NULL UNIQUE,
+    -- FK to users.id
+    user_id     INTEGER NOT NULL,
+    -- How the session was authenticated: local (password) or oidc:{provider} / saml:{provider} / ldap:{provider}; provider deletion revokes by this value
+    source      TEXT NOT NULL DEFAULT 'local',
+    -- The IdP session id (`sid` claim of the id_token) and subject (`sub`) of an oidc:{provider} session; NULL for every other session. Back-channel logout matches on these
+    idp_sid     TEXT,
+    idp_sub     TEXT,
+    ip_address  TEXT NOT NULL,
+    user_agent  TEXT,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    -- Unix timestamp (default: 7 days)
     expires_at  INTEGER NOT NULL,
-    last_seen   INTEGER NOT NULL
+    last_active INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
-CREATE INDEX IF NOT EXISTS idx_user_sessions_expires  ON user_sessions(expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_source ON user_sessions(source);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_idp ON user_sessions(source, idp_sid, idp_sub);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
 
 CREATE TABLE IF NOT EXISTS password_resets (
     id          TEXT PRIMARY KEY,
@@ -410,14 +495,42 @@ CREATE INDEX IF NOT EXISTS idx_email_verif_user  ON email_verifications(user_typ
 
 -- created on first save; a missing row means the defaults
 CREATE TABLE IF NOT EXISTS user_preferences (
-    user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    theme         TEXT NOT NULL DEFAULT 'dark',
-    font_size     TEXT NOT NULL DEFAULT 'medium',
-    date_format   TEXT NOT NULL DEFAULT 'auto',
-    time_format   TEXT NOT NULL DEFAULT 'auto',
-    reduce_motion INTEGER NOT NULL DEFAULT 0,
-    updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- FK to users.id (one row per user)
+    user_id     INTEGER NOT NULL UNIQUE,
+
+    -- Privacy Settings
+    -- Show email on public profile
+    show_email      INTEGER NOT NULL DEFAULT 0,
+    -- Show activity on public profile
+    show_activity   INTEGER NOT NULL DEFAULT 1,
+    -- Show org memberships on profile
+    show_orgs       INTEGER NOT NULL DEFAULT 1,
+    -- Appear in user search results
+    searchable      INTEGER NOT NULL DEFAULT 1,
+
+    -- Appearance Settings
+    -- dark (default), light, auto
+    theme           TEXT NOT NULL DEFAULT 'dark',
+    -- small, medium, large
+    font_size       TEXT NOT NULL DEFAULT 'medium',
+    -- Minimize animations
+    reduce_motion   INTEGER NOT NULL DEFAULT 0,
+
+    -- Display Settings
+    -- auto (the language's own layout), YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY
+    date_format     TEXT NOT NULL DEFAULT 'auto',
+    -- auto (the language's own layout), 12h, 24h
+    time_format     TEXT NOT NULL DEFAULT 'auto',
+
+    -- Timestamps
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    -- JSON channel preferences keyed by event (webui, email, web_push)
+    notifications TEXT NOT NULL DEFAULT '{}',
+    updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_preferences_user ON user_preferences(user_id);
 
 CREATE TABLE IF NOT EXISTS login_events (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -460,30 +573,85 @@ CREATE INDEX IF NOT EXISTS idx_user_invites_username ON user_invites(username);
 
 ```sql
 CREATE TABLE IF NOT EXISTS orgs (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- lowercase, 2-39 chars, alphanumeric + hyphens
-    slug            TEXT UNIQUE NOT NULL,
-    display_name    TEXT NOT NULL,
-    description     TEXT NOT NULL DEFAULT '',
-    avatar_url      TEXT NOT NULL DEFAULT '',
-    owner_id        INTEGER NOT NULL REFERENCES users(id),
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL,
-    suspended       INTEGER NOT NULL DEFAULT 0,
-    default_member_role TEXT NOT NULL DEFAULT 'member',
-    allow_invites       INTEGER NOT NULL DEFAULT 1
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- URL-safe identifier
+    slug        TEXT NOT NULL UNIQUE,
+    -- Display name
+    name        TEXT NOT NULL,
+    description TEXT,
+    -- gravatar, upload
+    avatar_type TEXT NOT NULL DEFAULT 'gravatar',
+    -- the uploaded image's own URL path for the upload type (never an external URL), null for gravatar
+    avatar_url  TEXT,
+    -- public, private
+    visibility  TEXT NOT NULL DEFAULT 'public',
+    -- FK to users.id (creator)
+    owner_id    INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    -- JSON for app-specific data
+    metadata    TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_orgs_slug  ON orgs(slug);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orgs_slug ON orgs(slug);
 CREATE INDEX IF NOT EXISTS idx_orgs_owner ON orgs(owner_id);
 
 CREATE TABLE IF NOT EXISTS org_members (
-    org_id      INTEGER NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    role        TEXT NOT NULL CHECK(role IN ('owner','admin','member')),
-    joined_at   INTEGER NOT NULL,
-    PRIMARY KEY (org_id, user_id)
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- FK to orgs.id
+    org_id      INTEGER NOT NULL,
+    -- FK to users.id
+    user_id     INTEGER NOT NULL,
+    -- owner, admin, member
+    role        TEXT NOT NULL DEFAULT 'member',
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    UNIQUE(org_id, user_id)
 );
+
+CREATE INDEX IF NOT EXISTS idx_org_members_org ON org_members(org_id);
 CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id);
+
+CREATE TABLE IF NOT EXISTS org_preferences (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- FK to orgs.id (one row per org)
+    org_id      INTEGER NOT NULL UNIQUE,
+
+    -- Member Settings
+    -- Role for new members
+    default_member_role TEXT NOT NULL DEFAULT 'member',
+    -- Require 2FA for all members
+    require_2fa     INTEGER NOT NULL DEFAULT 0,
+    -- Allow admins to invite members
+    allow_invites   INTEGER NOT NULL DEFAULT 1,
+
+    -- Visibility Settings
+    -- Show member list publicly
+    show_members    INTEGER NOT NULL DEFAULT 1,
+    -- Show org activity publicly (only when IDEA.md defines organization activity)
+    show_activity   INTEGER NOT NULL DEFAULT 1,
+
+    -- Notification Settings
+    -- Notify admins of new members
+    notify_new_member   INTEGER NOT NULL DEFAULT 1,
+    -- Notify admins when members leave
+    notify_member_leave INTEGER NOT NULL DEFAULT 1,
+    -- Notify admins when a member's role changes
+    notify_role_change  INTEGER NOT NULL DEFAULT 1,
+    -- Notify admins when an organization API token is created or revoked
+    notify_token_activity INTEGER NOT NULL DEFAULT 1,
+    -- Weekly activity summary (off by default)
+    notify_activity_summary INTEGER NOT NULL DEFAULT 0,
+    -- Payment and subscription notices (used only when the project defines organization billing)
+    notify_billing      INTEGER NOT NULL DEFAULT 1,
+    -- Send org notifications to the owner's account email instead of the organization email
+    use_owner_email     INTEGER NOT NULL DEFAULT 0,
+
+    -- Timestamps
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_org_preferences_org ON org_preferences(org_id);
 
 CREATE TABLE IF NOT EXISTS org_invites (
     id          TEXT PRIMARY KEY,
@@ -1088,26 +1256,30 @@ type Admin struct {
     ID           int64  `db:"id"`
     Username     string `db:"username"`
     Email        string `db:"email"`
-    PasswordHash string `db:"password_hash"`
+    PasswordHash string `db:"password"`
     Role         string `db:"role"`
     // The store maps `enabled = 0` to Disabled.
     Disabled     bool   `db:"-"`
     CreatedAt    int64  `db:"created_at"`
     UpdatedAt    int64  `db:"updated_at"`
     LastLogin    *int64 `db:"last_login"`
-    LastLoginIP  string `db:"last_login_ip"`
     // Empty = general mail goes to Email
     NotificationEmail string `db:"notification_email"`
 }
 
 type AdminSession struct {
+    // opaque id shown in session lists and used to revoke; never the cookie value
     ID        string `db:"id"`
+    // SHA-256 of the session cookie value; lookups hash the presented value
+    TokenHash string `db:"token_hash"`
+    // "local" or oidc:{provider}, saml:{provider}, ldap:{provider}
+    Source    string `db:"source"`
     AdminID   int64  `db:"admin_id"`
-    IP        string `db:"ip"`
+    IP        string `db:"ip_address"`
     UserAgent string `db:"user_agent"`
     CreatedAt int64  `db:"created_at"`
     ExpiresAt int64  `db:"expires_at"`
-    LastSeen  int64  `db:"last_seen"`
+    LastSeen  int64  `db:"last_active"`
 }
 
 func (s *AdminSession) Expired() bool { return time.Now().Unix() > s.ExpiresAt }
@@ -1237,17 +1409,19 @@ type User struct {
     ID               int64  `db:"id"`
     Username         string `db:"username"`
     Email            string `db:"email"`
-    EmailVerified    bool   `db:"email_verified"`
-    PasswordHash     string `db:"password_hash"`
+    EmailVerified    bool   `db:"verified"`
+    // empty = NULL, only while AccountStatus is pending_activation
+    PasswordHash     string `db:"password"`
     DisplayName      string `db:"display_name"`
     AvatarURL        string `db:"avatar_url"`
     Bio              string `db:"bio"`
     CreatedAt        int64  `db:"created_at"`
     UpdatedAt        int64  `db:"updated_at"`
     LastLogin        *int64 `db:"last_login"`
-    LastLoginIP      string `db:"last_login_ip"`
-    Suspended        bool   `db:"suspended"`
-    SuspensionReason string `db:"suspension_reason"`
+    // The store maps `enabled = 0` to Disabled.
+    Disabled         bool   `db:"-"`
+    // "active" (or empty) | "pending_activation" | "deleted"
+    AccountStatus    string `db:"account_status"`
     PurgeAfter       *int64 `db:"purge_after"`
     // server_roles.name, joined by the store; CreateUser resolves it ("" = user)
     Role string `db:"role"`
@@ -1258,19 +1432,25 @@ type User struct {
     Timezone         *string `db:"timezone"`
     // "public" (or empty) | "private"
     Visibility       string `db:"visibility"`
+    // ShowEmail and ShowOrgs live in user_preferences; the store joins them
     ShowEmail        bool   `db:"show_email"`
     ShowOrgs         bool   `db:"show_orgs"`
     OrgVisibility    bool   `db:"org_visibility"`
 }
 
 type UserSession struct {
+    // opaque id shown in session lists and used to revoke; never the cookie value
     ID        string `db:"id"`
+    // SHA-256 of the session cookie value; lookups hash the presented value
+    TokenHash string `db:"token_hash"`
+    // "local" or oidc:{provider}, saml:{provider}, ldap:{provider}
+    Source    string `db:"source"`
     UserID    int64  `db:"user_id"`
-    IP        string `db:"ip"`
+    IP        string `db:"ip_address"`
     UserAgent string `db:"user_agent"`
     CreatedAt int64  `db:"created_at"`
     ExpiresAt int64  `db:"expires_at"`
-    LastSeen  int64  `db:"last_seen"`
+    LastSeen  int64  `db:"last_active"`
 }
 
 func (s *UserSession) Expired() bool { return time.Now().Unix() > s.ExpiresAt }
@@ -1358,24 +1538,25 @@ var orgSlugRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 type Org struct {
     ID          int64  `db:"id"`
     Slug        string `db:"slug"`
-    DisplayName string `db:"display_name"`
+    Name        string `db:"name"`
     Description string `db:"description"`
     AvatarURL   string `db:"avatar_url"`
     OwnerID     int64  `db:"owner_id"`
     CreatedAt   int64  `db:"created_at"`
     UpdatedAt   int64  `db:"updated_at"`
-    Suspended   bool   `db:"suspended"`
+    // The member settings live in org_preferences; the store joins them.
     DefaultMemberRole string `db:"default_member_role"`
     // The store maps `allow_invites = 0` to InvitesDisabled.
     InvitesDisabled bool `db:"-"`
 }
 
 type OrgMember struct {
+    ID       int64  `db:"id"`
     OrgID    int64  `db:"org_id"`
     UserID   int64  `db:"user_id"`
     // "owner" | "admin" | "member"
     Role     string `db:"role"`
-    JoinedAt int64  `db:"joined_at"`
+    JoinedAt int64  `db:"created_at"`
 }
 
 type OrgInvite struct {
@@ -2627,6 +2808,7 @@ type Store interface {
     // Feature 1 — admins
     GetAdminByID(ctx context.Context, id int64) (*model.Admin, error)
     GetAdminByUsername(ctx context.Context, username string) (*model.Admin, error)
+    // Session lookups and deletes take the token hash and match token_hash, never id.
     CreateAdminSession(ctx context.Context, s *model.AdminSession) error
     GetAdminSessionByID(ctx context.Context, id string) (*model.AdminSession, error)
     DeleteAdminSession(ctx context.Context, id string) error
@@ -2696,7 +2878,8 @@ type Store interface {
 
     // User moderation
     ListUsers(ctx context.Context) ([]model.User, error)
-    SetUserSuspended(ctx context.Context, id int64, suspended bool, reason string) error
+    // SetUserEnabled stores users.enabled.
+    SetUserEnabled(ctx context.Context, id int64, enabled bool) error
     SoftDeleteUser(ctx context.Context, id, purgeAfter int64) error
     // RevokeUserSessions ends every session of the user and returns how many.
     RevokeUserSessions(ctx context.Context, userID int64) (int, error)
@@ -3002,8 +3185,15 @@ func (h *Handler) finishAdminLogin(w http.ResponseWriter, r *http.Request, admin
     }
     now := time.Now().Unix()
     ttl := orDefault(h.Auth.Admin.SessionTimeout, defaultAdminSessionTimeout)
+    rowID, err := model.NewSessionID()
+    if err != nil {
+        writeInternal(w)
+        return
+    }
     session := &model.AdminSession{
-        ID:        model.HashToken(sid),
+        ID:        rowID,
+        TokenHash: model.HashToken(sid),
+        Source:    "local",
         AdminID:   admin.ID,
         IP:        clientIP(r),
         UserAgent: r.UserAgent(),
@@ -3031,8 +3221,8 @@ func (h *Handler) finishAdminLogin(w http.ResponseWriter, r *http.Request, admin
 
 // loginUser handles a password that matched a user account.
 func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.User) {
-    // A suspended account answers exactly like a wrong password.
-    if user.Suspended || user.PurgeAfter != nil {
+    // A disabled or deleted account answers exactly like a wrong password.
+    if user.Disabled || user.AccountStatus == "deleted" || user.PurgeAfter != nil {
         writeInvalidCredentials(w)
         return
     }
@@ -3529,7 +3719,7 @@ func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, hash, us
         writeInternal(w)
         return
     }
-    if user.Suspended {
+    if user.Disabled {
         writeInvalidCredentials(w)
         return
     }
@@ -4304,7 +4494,7 @@ func (h *Handler) PasskeyLogin(w http.ResponseWriter, r *http.Request) {
         return
     }
     user, err := h.DB.GetUserByID(r.Context(), key.UserID)
-    if err != nil || user.Suspended || user.PurgeAfter != nil {
+    if err != nil || user.Disabled || user.PurgeAfter != nil {
         writeInvalidCredentials(w)
         return
     }
@@ -4451,8 +4641,14 @@ func (h *Handler) startUserSession(w http.ResponseWriter, r *http.Request, userI
     }
     now := time.Now().Unix()
     ttl := orDefault(h.Auth.Users.SessionTimeout, defaultUserSessionTimeout)
+    rowID, err := model.NewSessionID()
+    if err != nil {
+        return err
+    }
     if err := h.DB.CreateUserSession(r.Context(), &model.UserSession{
-        ID:        model.HashToken(sid),
+        ID:        rowID,
+        TokenHash: model.HashToken(sid),
+        Source:    "local",
         UserID:    userID,
         IP:        clientIP(r),
         UserAgent: r.UserAgent(),
@@ -4700,7 +4896,9 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
         Username:     req.Username,
         Email:        req.Email,
         PasswordHash: "",
-        Role:         req.Role,
+        // activation sets the account active
+        AccountStatus: "pending_activation",
+        Role:          req.Role,
         CreatedAt:    now,
         UpdatedAt:    now,
     })
@@ -5406,11 +5604,11 @@ func (h *Handler) AdminInviteAccept(w http.ResponseWriter, r *http.Request) {
 func moderatedUser(u *model.User) map[string]any {
     status := "active"
     switch {
-    case u.PurgeAfter != nil:
+    case u.AccountStatus == "deleted" || u.PurgeAfter != nil:
         status = "deleted"
-    case u.Suspended:
+    case u.Disabled:
         status = "disabled"
-    case !u.EmailVerified:
+    case u.AccountStatus == "pending_activation" || !u.EmailVerified:
         status = "pending_verification"
     }
     role := u.Role
@@ -5584,7 +5782,7 @@ func (h *Handler) UserDisable(w http.ResponseWriter, r *http.Request) {
     if !ok {
         return
     }
-    if err := h.DB.SetUserSuspended(r.Context(), user.ID, true, ""); err != nil {
+    if err := h.DB.SetUserEnabled(r.Context(), user.ID, false); err != nil {
         writeInternal(w)
         return
     }
@@ -5596,7 +5794,7 @@ func (h *Handler) UserDisable(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    user.Suspended = true
+    user.Disabled = true
     writeOK(w, http.StatusOK, moderatedUser(user))
 }
 
@@ -5606,11 +5804,11 @@ func (h *Handler) UserEnable(w http.ResponseWriter, r *http.Request) {
     if !ok {
         return
     }
-    if err := h.DB.SetUserSuspended(r.Context(), user.ID, false, ""); err != nil {
+    if err := h.DB.SetUserEnabled(r.Context(), user.ID, true); err != nil {
         writeInternal(w)
         return
     }
-    user.Suspended = false
+    user.Disabled = false
     writeOK(w, http.StatusOK, moderatedUser(user))
 }
 
@@ -6070,7 +6268,7 @@ func (h *Handler) UserPrivacyUpdate(w http.ResponseWriter, r *http.Request) {
 // 404 exactly like an unknown one.
 func (h *Handler) PublicProfile(w http.ResponseWriter, r *http.Request) {
     user, err := h.DB.GetUserByUsername(r.Context(), model.NormalizeName(pathParam(r, "username")))
-    if err != nil || user == nil || user.Visibility == "private" || user.Suspended || user.PurgeAfter != nil {
+    if err != nil || user == nil || user.Visibility == "private" || user.Disabled || user.PurgeAfter != nil {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
@@ -6663,7 +6861,7 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 
 type createOrgRequest struct {
     Slug        string `json:"slug"`
-    DisplayName string `json:"display_name"`
+    Name string `json:"name"`
     Description string `json:"description"`
 }
 
@@ -6678,8 +6876,8 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
         writeOrgSlugInvalid(w, err)
         return
     }
-    if req.DisplayName == "" {
-        req.DisplayName = slug
+    if req.Name == "" {
+        req.Name = slug
     }
     existing, err := h.DB.GetOrgBySlug(r.Context(), slug)
     if err != nil && !errors.Is(err, ErrNotFound) {
@@ -6694,7 +6892,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
     userID := userIDFrom(r)
     orgID, err := h.DB.CreateOrg(r.Context(), &model.Org{
         Slug:        slug,
-        DisplayName: req.DisplayName,
+        Name: req.Name,
         Description: req.Description,
         OwnerID:     userID,
         CreatedAt:   now,
@@ -6726,7 +6924,7 @@ func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateOrgRequest struct {
-    DisplayName string `json:"display_name"`
+    Name string `json:"name"`
     Description string `json:"description"`
     AvatarURL   string `json:"avatar_url"`
 }
@@ -6745,8 +6943,8 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
-    if req.DisplayName != "" {
-        org.DisplayName = req.DisplayName
+    if req.Name != "" {
+        org.Name = req.Name
     }
     org.Description = req.Description
     org.AvatarURL = req.AvatarURL
@@ -6835,7 +7033,7 @@ func (h *Handler) AddOrgMember(w http.ResponseWriter, r *http.Request) {
         return
     }
     user, err := h.DB.GetUserByID(r.Context(), req.UserID)
-    if err != nil || user == nil || user.Suspended || user.PurgeAfter != nil {
+    if err != nil || user == nil || user.Disabled || user.PurgeAfter != nil {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
         return
     }
@@ -7044,7 +7242,7 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
     }
     link := h.BaseURL + "/orgs/invite/accept/" + raw
     if err := h.Mail.Send(r.Context(), req.Email,
-        "You have been invited to "+org.DisplayName, "Accept the invite: "+link); err != nil {
+        "You have been invited to "+org.Name, "Accept the invite: "+link); err != nil {
         writeErr(w, http.StatusServiceUnavailable, "INVITE_DELIVERY_UNAVAILABLE", "Email is not available")
         return
     }
@@ -8201,9 +8399,9 @@ Register `formatDateTime` in the template `FuncMap`: it renders with the project
         <span class="field-hint">2-39 lowercase letters, digits, or hyphens</span>
       </div>
       <div class="field">
-        <label for="display_name">Display name</label>
-        <input id="display_name" type="text" name="display_name"
-               value="{{.DisplayName}}" required>
+        <label for="name">Name</label>
+        <input id="name" type="text" name="name"
+               value="{{.Name}}" required>
       </div>
       <div class="field">
         <label for="description">Description <span class="optional">(optional)</span></label>
@@ -9577,7 +9775,7 @@ func TestUserLogin(t *testing.T) {
     const password = "correct-horse-battery-staple"
     active := &model.User{ID: 7, Username: "alice", Email: "alice@example.test", PasswordHash: mustHash(t, password)}
     invited := &model.User{ID: 8, Username: "bob", Email: "bob@example.test", PasswordHash: ""}
-    banned := &model.User{ID: 9, Username: "mallory", Email: "m@example.test", PasswordHash: mustHash(t, password), Suspended: true}
+    banned := &model.User{ID: 9, Username: "mallory", Email: "m@example.test", PasswordHash: mustHash(t, password), Disabled: true}
 
     tests := []struct {
         name       string
@@ -9630,7 +9828,7 @@ func TestUserLogin(t *testing.T) {
             wantCode:   "INVALID_CREDENTIALS",
         },
         {
-            name:       "suspended account is indistinguishable",
+            name:       "disabled account is indistinguishable",
             body:       `{"login":"mallory","password":"` + password + `"}`,
             lookup:     func(context.Context, string) (*model.User, error) { return banned, nil },
             wantStatus: http.StatusUnauthorized,
