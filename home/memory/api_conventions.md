@@ -31,7 +31,7 @@ Use `{api_version}` (project variable, default `v1`) — never hardcode the vers
 
 ### Unversioned aliases (exhaustive)
 
-The ONLY unversioned API-class paths are: `/api/swagger`, `/api/graphql`, `/api/healthz`, `/api/metrics`, `/api/mcp`, `/api/debug/*`, `/mcp` and `/api/autodiscover`. Any other unversioned `/api/...` route is a defect.
+The ONLY unversioned API-class paths are: `/api/swagger`, `/api/graphql`, `/api/healthz`, `/api/metrics`, `/api/mcp`, `/api/debug/*`, `/mcp` and `/api/autodiscover`. Any other unversioned `/api/...` route is a defect. A HYBRID template project has ONE API form, REST with MCP over it: no OpenAPI/Swagger or GraphQL document, UI or alias anywhere in it.
 
 - Aliases mount the SAME handler as the canonical versioned route — never a redirect
 - Each alias has one parity test asserting the same status, headers and body as its canonical route
@@ -185,14 +185,28 @@ Exceptions (API-only by design):
 
 ---
 
+## Request Timeouts Follow the Class
+
+Every route declares a class (`standard` when none). No whole-server read or write timeout: each request's deadline comes from its class. `limit.read_timeout`, `limit.write_timeout` and `limit.max_body_size` apply to `standard` only; `limit.read_header_timeout` (10s) applies to all.
+
+| Class | For | Deadline |
+|---|---|---|
+| `standard` | pages, forms, API calls | read and write timeout |
+| `upload` | file uploads | none; `408` after `limit.stall_timeout` (60s) without bytes |
+| `download` | large files, exports | none; closed after `limit.stall_timeout` without progress |
+| `stream` | SSE, WebSocket, tailing | none; heartbeat or ping |
+| `job` | longer than a request | `202` with a status URL |
+
+Uploads stream to disk with the route's own size limit. One client holds at most `limit.max_transfers_per_client` (8) concurrent `upload`/`download`/`stream` requests (then `429` with `Retry-After`; allowlisted exempt), and a reverse proxy must not buffer or time them out. Outbound API calls have a total deadline (30s); downloads use a stall timeout and size cap. A CLI's `server.timeout` bounds ordinary calls only.
+
 ## Committed API Snapshots
 
-`openapi.json` and `schema.graphql` snapshots are generated sources, never edited by hand. Builds, tests and workflows generate candidates under `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` and only compare them; drift fails without touching the checkout. Promotion is manual: a failed comparison keeps its run directory and prints the candidate paths, the diff is reviewed, and each accepted candidate is copied over its committed snapshot and committed with the change. No Makefile target, script or workflow writes a committed snapshot.
+In projects that serve Swagger/GraphQL (not HYBRID), `openapi.json` and `schema.graphql` snapshots are generated sources, never edited by hand. Builds, tests and workflows generate candidates under `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` and only compare them; drift fails without touching the checkout. Promotion is manual: a failed comparison keeps its run directory and prints the candidate paths, the diff is reviewed, and each accepted candidate is copied over its committed snapshot and committed with the change. No Makefile target, script or workflow writes a committed snapshot.
 
 ## What Not to Do
 
 - Never keep legacy/deprecated endpoint code "for backward compatibility" — delete old routes when they change
-- Never add new routes without updating Swagger/OpenAPI annotations or GraphQL schema
+- Never add new routes without updating the API description the project serves (Swagger/OpenAPI and GraphQL; the route inventory in a HYBRID)
 - Never return `200 OK` for an error — use the correct 4xx/5xx status
 - Never omit `Content-Type` — set it on every response
 - Never reflect the `Origin` header directly as `Access-Control-Allow-Origin` without allowlist validation
