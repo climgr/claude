@@ -29,7 +29,6 @@ The schema and code below are a starting implementation, not a contract. In a pr
 
 - **Tables:** `rate_limits`, `password_resets`, `email_verifications`, the invite tables and `custom_domains` are shaped differently
 - **Password lifecycle:** `must_change_password` and password expiry are not implemented
-- **Org settings:** `website`, `location`, `visibility`, `require_2fa`, `show_members`, and the optional member-removal `reason`
 
 ---
 
@@ -608,6 +607,9 @@ CREATE TABLE IF NOT EXISTS orgs (
     avatar_url  TEXT,
     -- public, private
     visibility  TEXT NOT NULL DEFAULT 'public',
+    -- general settings ("Org Settings": stored in orgs)
+    website     TEXT,
+    location    TEXT,
     -- FK to users.id (creator)
     owner_id    INTEGER NOT NULL,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -1723,6 +1725,10 @@ pub struct Org {
     pub slug: String,
     pub name: String,
     pub description: String,
+    pub website: String,
+    pub location: String,
+    // "public" | "private"
+    pub visibility: String,
     pub avatar_url: String,
     pub owner_id: i64,
     pub created_at: i64,
@@ -1730,6 +1736,8 @@ pub struct Org {
     // the member settings live in org_preferences; the store joins them
     pub default_member_role: String,
     pub allow_invites: bool,
+    pub require_2fa: bool,
+    pub show_members: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -2737,12 +2745,14 @@ impl Page {
 pub struct Input<T>(pub T);
 
 // The fields a form sends as a checkbox or hidden flag.
-const FORM_BOOLEANS: [&str; 8] = [
+const FORM_BOOLEANS: [&str; 10] = [
     "acknowledged",
     "show_email",
     "show_orgs",
     "org_visibility",
     "allow_invites",
+    "require_2fa",
+    "show_members",
     "reduce_motion",
     "cover_subdomains",
     "web_enabled",
@@ -2764,7 +2774,7 @@ fn decode_form<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
             }
             continue;
         }
-        let value = if key == "replacement_role_id" {
+        let value = if key == "replacement_role_id" || key == "member_id" {
             serde_json::Value::from(value.parse::<i64>().unwrap_or_default())
         } else if FORM_BOOLEANS.contains(&key.as_ref()) {
             let Ok(on) = crate::config::parse_bool(&value, false) else {
@@ -6303,7 +6313,7 @@ pub struct SettingsRequest {
     pub timezone: Option<String>,
 }
 
-fn valid_website(value: &str) -> bool {
+pub(crate) fn valid_website(value: &str) -> bool {
     value.is_empty() || url::Url::parse(value).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some())
 }
 
@@ -7027,22 +7037,23 @@ pub async fn rotate_org_token(
 
 ### Feature 4 — Org handler (`src/handlers/org.rs`)
 
-Routes: `GET|POST /api/{api_version}/orgs` · `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` · `GET|POST /api/{api_version}/orgs/{slug}/members` · `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) · `DELETE /api/{api_version}/orgs/{slug}/members/me` (`leave_org`; web `POST /orgs/{slug}/members/leave`) · `POST /api/{api_version}/orgs/{slug}/invites` · `POST /api/{api_version}/orgs/invite/accept/{token}` (web `GET|POST /orgs/invite/accept/{token}`; the GET needs no session and only renders the confirmation). All other routes are behind `require_user`. Token rotation: `POST .../tokens/{token_id}/rotate` beside each token route group (`rotate_token`, `rotate_org_token`).
+Routes: `GET|POST /api/{api_version}/orgs` · `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` · `GET|PATCH /api/{api_version}/orgs/{slug}/settings` (`org_preferences_get`, `org_preferences_save`; web form `POST /orgs/{slug}/settings`) · `POST /api/{api_version}/orgs/{slug}/transfer` (`transfer_org`; web `POST /orgs/{slug}/transfer`) · `GET|POST /api/{api_version}/orgs/{slug}/members` · `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) · `DELETE /api/{api_version}/orgs/{slug}/members/me` (`leave_org`; web `POST /orgs/{slug}/members/leave`) · `POST /api/{api_version}/orgs/{slug}/invites` · `POST /api/{api_version}/orgs/invite/accept/{token}` (web `GET|POST /orgs/invite/accept/{token}`; the GET needs no session and only renders the confirmation). All other routes are behind `require_user`. Token rotation: `POST .../tokens/{token_id}/rotate` beside each token route group (`rotate_token`, `rotate_org_token`).
 
 ```rust
 use crate::handlers::response::Page;
 use crate::handlers::response::Input;
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::Response,
-    Extension,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
 use crate::handlers::response::{created, err, ok, ok_empty, server_error};
+use crate::handlers::settings::valid_website;
 use crate::middlewares::auth::UserId;
 use crate::models::auth::{hash_token, new_session_id, new_token_raw};
 use crate::models::org::{validate_org_slug, Org, OrgInvite, ValidationError};
@@ -7077,6 +7088,61 @@ pub(crate) async fn load_org(state: &AppState, slug: &str, user_id: i64) -> Resu
     };
     let role = member.role.clone();
     Ok(Some((org, role)))
+}
+
+// require_org_2fa refuses a member without a second factor where the organization demands one.
+async fn require_org_2fa(state: &AppState, org: &Org, user_id: i64) -> Result<(), Response> {
+    if !org.require_2fa {
+        return Ok(());
+    }
+    match state.db.get_user(user_id).await {
+        Ok(Some(user)) if user.two_factor_enabled => Ok(()),
+        Ok(Some(_)) => Err(err(
+            StatusCode::FORBIDDEN,
+            "ORG_2FA_REQUIRED",
+            "This organization requires two-factor authentication: enable it on your security page",
+        )),
+        _ => Err(server_error()),
+    }
+}
+
+// member_org is load_org for a member route: the two-factor requirement applies.
+async fn member_org(state: &AppState, slug: &str, user_id: i64) -> Result<(Org, String), Response> {
+    let (org, role) = match load_org(state, slug, user_id).await {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return Err(not_found()),
+        Err(_) => return Err(server_error()),
+    };
+    require_org_2fa(state, &org, user_id).await?;
+    Ok((org, role))
+}
+
+// What a signed-in non-member sees of a public organization: no numeric ids.
+async fn public_org(state: &AppState, slug: &str) -> Response {
+    let org = match state.db.get_org_by_slug(slug).await {
+        Ok(Some(org)) if org.visibility != "private" => org,
+        Ok(_) => return not_found(),
+        Err(_) => return server_error(),
+    };
+    let mut view = json!({
+        "slug": org.slug, "name": org.name, "description": org.description,
+        "website": org.website, "location": org.location, "avatar_url": org.avatar_url,
+    });
+    if org.show_members {
+        let Ok(members) = state.db.list_org_members(org.id).await else {
+            return server_error();
+        };
+        let mut names = Vec::new();
+        for member in members {
+            if let Ok(Some(user)) = state.db.get_user(member.user_id).await {
+                if user.visibility != "private" && user.enabled && user.purge_after.is_none() {
+                    names.push(user.username);
+                }
+            }
+        }
+        view["members"] = json!(names);
+    }
+    ok(view)
 }
 
 // GET /api/{api_version}/orgs
@@ -7141,30 +7207,61 @@ pub async fn create_org(
     created(json!({"id": org_id, "slug": slug, "name": name}))
 }
 
-// GET /api/{api_version}/orgs/{slug}
+// GET /api/{api_version}/orgs/{slug} — members see the organization, anyone else only a public one.
 pub async fn get_org(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path(slug): Path<String>,
 ) -> Response {
     match load_org(&state, &slug, user_id).await {
-        Ok(Some((org, role))) => match serde_json::to_value(&org) {
-            Ok(value) => ok(json!({"org": value, "role": role})),
-            Err(_) => server_error(),
-        },
-        Ok(None) => not_found(),
+        Ok(Some((org, role))) => {
+            if let Err(res) = require_org_2fa(&state, &org, user_id).await {
+                return res;
+            }
+            match serde_json::to_value(&org) {
+                Ok(value) => ok(json!({"org": value, "role": role})),
+                Err(_) => server_error(),
+            }
+        }
+        Ok(None) => public_org(&state, &slug).await,
         Err(_) => server_error(),
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct UpdateOrgRequest {
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub avatar_url: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub website: Option<String>,
+    pub location: Option<String>,
+    pub visibility: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+// Copies the sent general settings onto org.
+fn apply_general(org: &mut Org, body: UpdateOrgRequest) -> Result<(), Response> {
+    let invalid = |m: &str| Err(err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", m));
+    if body.visibility.as_deref().is_some_and(|v| v != "public" && v != "private") {
+        return invalid("visibility must be public or private");
+    }
+    for (target, value) in [
+        (&mut org.name, body.name),
+        (&mut org.description, body.description),
+        (&mut org.website, body.website),
+        (&mut org.location, body.location),
+        (&mut org.visibility, body.visibility),
+        (&mut org.avatar_url, body.avatar_url),
+    ] {
+        if let Some(value) = value {
+            *target = value.trim().to_string();
+        }
+    }
+    if org.name.is_empty() || !valid_website(&org.website) {
+        return invalid("name is required; website must be https");
+    }
+    org.updated_at = chrono::Utc::now().timestamp();
+    Ok(())
 }
 
 // PATCH /api/{api_version}/orgs/{slug} — owner or org-admin only.
@@ -7174,24 +7271,157 @@ pub async fn update_org(
     Path(slug): Path<String>,
     Input(body): Input<UpdateOrgRequest>,
 ) -> Response {
-    let (org, role) = match load_org(&state, &slug, user_id).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let (mut org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
     };
     if !can_manage(&role) {
         return forbidden();
     }
-    let now = chrono::Utc::now().timestamp();
-    if state
-        .db
-        .update_org(org.id, &body.name, &body.description, &body.avatar_url, now)
-        .await
-        .is_err()
-    {
+    if let Err(res) = apply_general(&mut org, body) {
+        return res;
+    }
+    if state.db.update_org(&org).await.is_err() {
         return server_error();
     }
     ok_empty()
+}
+
+fn preferences_view(org: &Org) -> serde_json::Value {
+    json!({
+        "name": org.name, "description": org.description, "website": org.website,
+        "location": org.location, "visibility": org.visibility,
+        "default_member_role": org.default_member_role, "require_2fa": org.require_2fa,
+        "allow_invites": org.allow_invites, "show_members": org.show_members,
+    })
+}
+
+// GET /api/{api_version}/orgs/{slug}/settings
+pub async fn org_preferences_get(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path(slug): Path<String>,
+) -> Response {
+    let (org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
+    };
+    if !can_manage(&role) {
+        return forbidden();
+    }
+    ok(preferences_view(&org))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct OrgPreferencesRequest {
+    #[serde(flatten)]
+    pub general: UpdateOrgRequest,
+    pub default_member_role: Option<String>,
+    pub require_2fa: Option<bool>,
+    pub allow_invites: Option<bool>,
+    pub show_members: Option<bool>,
+}
+
+// PATCH /api/{api_version}/orgs/{slug}/settings and the web form POST /orgs/{slug}/settings.
+pub async fn org_preferences_save(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    Input(mut body): Input<OrgPreferencesRequest>,
+) -> Response {
+    let (mut org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
+    };
+    if !can_manage(&role) {
+        return forbidden();
+    }
+    // A form omits an unchecked box, which means off.
+    let form = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
+    if form {
+        body.require_2fa.get_or_insert(false);
+        body.allow_invites.get_or_insert(false);
+        body.show_members.get_or_insert(false);
+    }
+    if let Err(res) = apply_general(&mut org, body.general) {
+        return res;
+    }
+    if let Some(value) = body.default_member_role {
+        if value != "member" && value != "admin" {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "default_member_role must be member or admin");
+        }
+        org.default_member_role = value;
+    }
+    if body.require_2fa == Some(true) && !org.require_2fa {
+        match state.db.get_user(org.owner_id).await {
+            Ok(Some(owner)) if owner.two_factor_enabled => {}
+            Ok(Some(_)) => {
+                return err(StatusCode::CONFLICT, "OWNER_2FA_REQUIRED", "The owner must enable two-factor authentication first")
+            }
+            _ => return server_error(),
+        }
+    }
+    org.require_2fa = body.require_2fa.unwrap_or(org.require_2fa);
+    org.allow_invites = body.allow_invites.unwrap_or(org.allow_invites);
+    org.show_members = body.show_members.unwrap_or(org.show_members);
+    if state.db.update_org(&org).await.is_err() || state.db.save_org_preferences(&org).await.is_err() {
+        return server_error();
+    }
+    ok(preferences_view(&org))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransferOrgRequest {
+    pub member_id: i64,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub confirm: String,
+}
+
+// POST .../orgs/{slug}/transfer — owner only, with the password and the typed slug.
+pub async fn transfer_org(
+    State(state): State<Arc<AppState>>,
+    Extension(UserId(user_id)): Extension<UserId>,
+    Path(slug): Path<String>,
+    Input(body): Input<TransferOrgRequest>,
+) -> Response {
+    let (org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
+    };
+    if role != "owner" {
+        return forbidden();
+    }
+    if body.confirm != org.slug {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "confirm must be the organization slug");
+    }
+    let owner = match state.db.get_user(user_id).await {
+        Ok(Some(owner)) => owner,
+        _ => return server_error(),
+    };
+    if !crate::models::auth::check_password(&owner.password_hash, &body.password) {
+        return err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
+    }
+    let target = match state.db.get_user(body.member_id).await {
+        Ok(Some(user)) if user.id != owner.id => user,
+        Ok(_) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
+        Err(_) => return server_error(),
+    };
+    match state.db.get_org_member(org.id, target.id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Member not found"),
+        Err(_) => return server_error(),
+    }
+    if state.db.transfer_org(org.id, owner.id, target.id).await.is_err() {
+        return server_error();
+    }
+    ok(json!({"owner": {"member_id": target.id, "username": target.username}}))
 }
 
 #[derive(Debug, Deserialize)]
@@ -7209,10 +7439,9 @@ pub async fn delete_org(
     Path(slug): Path<String>,
     Input(body): Input<DeleteOrgRequest>,
 ) -> Response {
-    let (org, role) = match load_org(&state, &slug, user_id).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let (org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
     };
     if role != "owner" {
         return forbidden();
@@ -7240,10 +7469,9 @@ pub async fn list_members(
     Path(slug): Path<String>,
     page: Page,
 ) -> Response {
-    let (org, _role) = match load_org(&state, &slug, user_id).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let (org, _role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
     };
     let members = match state.db.list_org_members(org.id).await {
         Ok(members) => members,
@@ -7273,6 +7501,12 @@ pub struct AddMemberRequest {
     pub role: String,
 }
 
+// The organization's default_member_role when the caller may grant it.
+fn default_role(org: &Org, caller: &str) -> String {
+    let admin = org.default_member_role == "admin" && caller == "owner";
+    if admin { "admin" } else { "member" }.to_string()
+}
+
 // Defaults the role to `member` and checks the caller may grant it: admins only `member`.
 fn grantable_role(caller: &str, role: &mut String) -> Result<(), Response> {
     if role.is_empty() {
@@ -7294,13 +7528,15 @@ pub async fn add_member(
     Path(slug): Path<String>,
     Input(mut body): Input<AddMemberRequest>,
 ) -> Response {
-    let (org, role) = match load_org(&state, &slug, user_id).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let (org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
     };
     if !can_manage(&role) {
         return forbidden();
+    }
+    if body.role.is_empty() {
+        body.role = default_role(&org, &role);
     }
     if let Err(res) = grantable_role(&role, &mut body.role) {
         return res;
@@ -7340,7 +7576,7 @@ pub async fn leave_org(
     if org.owner_id == user_id {
         return err(StatusCode::CONFLICT, "LAST_OWNER", "Transfer ownership before leaving");
     }
-    match state.db.remove_org_member(org.id, user_id).await {
+    match state.db.remove_org_member(org.id, user_id, "").await {
         Ok(()) => ok_empty(),
         Err(_) => server_error(),
     }
@@ -7358,10 +7594,9 @@ pub async fn change_member_role(
     Path((slug, member_id)): Path<(String, i64)>,
     Input(body): Input<ChangeRoleRequest>,
 ) -> Response {
-    let (org, role) = match load_org(&state, &slug, user_id).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let (org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
     };
     if !can_manage(&role) {
         return forbidden();
@@ -7389,16 +7624,27 @@ pub async fn change_member_role(
     ok_empty()
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct RemoveMemberRequest {
+    #[serde(default)]
+    pub reason: String,
+}
+
 // DELETE /api/{api_version}/orgs/{slug}/members/{member_id} — managers, or the member themselves.
 pub async fn remove_member(
     State(state): State<Arc<AppState>>,
     Extension(UserId(user_id)): Extension<UserId>,
     Path((slug, member_id)): Path<(String, i64)>,
+    // the optional `{ "reason" }`; a bodiless DELETE sends none
+    body: Option<Json<RemoveMemberRequest>>,
 ) -> Response {
-    let (org, role) = match load_org(&state, &slug, user_id).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let reason = body.map(|Json(b)| b.reason.trim().to_string()).unwrap_or_default();
+    if reason.chars().count() > 200 {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_FAILED", "reason is limited to 200 characters");
+    }
+    let (org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
     };
     let target = match state.db.get_user(member_id).await {
         Ok(Some(user)) => user,
@@ -7412,7 +7658,7 @@ pub async fn remove_member(
     if target.id == org.owner_id {
         return forbidden();
     }
-    if state.db.remove_org_member(org.id, target.id).await.is_err() {
+    if state.db.remove_org_member(org.id, target.id, &reason).await.is_err() {
         return server_error();
     }
     ok_empty()
@@ -7436,10 +7682,9 @@ pub async fn create_invite(
     Path(slug): Path<String>,
     Input(mut body): Input<OrgInviteRequest>,
 ) -> Response {
-    let (org, role) = match load_org(&state, &slug, user_id).await {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return not_found(),
-        Err(_) => return server_error(),
+    let (org, role) = match member_org(&state, &slug, user_id).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
     };
     if !can_manage(&role) {
         return forbidden();
@@ -7448,7 +7693,7 @@ pub async fn create_invite(
         return err(StatusCode::FORBIDDEN, "INVITES_DISABLED", "Invitations are turned off");
     }
     if body.role.is_empty() {
-        body.role = org.default_member_role.clone();
+        body.role = default_role(&org, &role);
     }
     if let Err(res) = grantable_role(&role, &mut body.role) {
         return res;
@@ -8440,14 +8685,20 @@ pub trait HandlerDb: Send + Sync {
     async fn list_orgs_for_user(&self, user_id: i64) -> sqlx::Result<Vec<crate::models::org::Org>>;
     async fn get_org_by_slug(&self, slug: &str) -> sqlx::Result<Option<crate::models::org::Org>>;
     async fn create_org(&self, slug: &str, name: &str, owner_id: i64, now: i64) -> sqlx::Result<i64>;
-    async fn update_org(&self, id: i64, name: &str, description: &str, avatar_url: &str, now: i64) -> sqlx::Result<()>;
+    // Writes the general settings (the orgs row) of org.
+    async fn update_org(&self, org: &crate::models::org::Org) -> sqlx::Result<()>;
+    // Writes the org_preferences row of org, creating it on first use.
+    async fn save_org_preferences(&self, org: &crate::models::org::Org) -> sqlx::Result<()>;
+    // Sets orgs.owner_id, makes the new owner `owner` and the former one `admin`, in one transaction.
+    async fn transfer_org(&self, org_id: i64, from_user_id: i64, to_user_id: i64) -> sqlx::Result<()>;
     async fn delete_org(&self, id: i64) -> sqlx::Result<()>;
     async fn list_org_members(&self, org_id: i64) -> sqlx::Result<Vec<crate::models::org::OrgMember>>;
     async fn get_org_member(&self, org_id: i64, user_id: i64) -> sqlx::Result<Option<crate::models::org::OrgMember>>;
     // Upsert on (org_id, user_id).
     async fn add_org_member(&self, org_id: i64, user_id: i64, role: &str, joined_at: i64) -> sqlx::Result<()>;
     async fn update_org_member_role(&self, org_id: i64, user_id: i64, role: &str) -> sqlx::Result<()>;
-    async fn remove_org_member(&self, org_id: i64, user_id: i64) -> sqlx::Result<()>;
+    // Also records org.member_removed with the reason ("none" when empty).
+    async fn remove_org_member(&self, org_id: i64, user_id: i64, reason: &str) -> sqlx::Result<()>;
     async fn create_org_invite(&self, invite: &crate::models::org::OrgInvite) -> sqlx::Result<()>;
     // An unaccepted, unexpired invite of this address.
     async fn has_pending_org_invite(&self, org_id: i64, email: &str, now: i64) -> sqlx::Result<bool>;

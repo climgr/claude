@@ -29,7 +29,6 @@ The schema and code below are a starting implementation, not a contract. In a pr
 
 - **Tables:** `rate_limits`, `password_resets`, `email_verifications`, the invite tables and `custom_domains` are shaped differently
 - **Password lifecycle:** `must_change_password` and password expiry are not implemented
-- **Org settings:** `website`, `location`, `visibility`, `require_2fa`, `show_members`, and the optional member-removal `reason`
 
 ---
 
@@ -602,6 +601,9 @@ CREATE TABLE IF NOT EXISTS orgs (
     avatar_url  TEXT,
     -- public, private
     visibility  TEXT NOT NULL DEFAULT 'public',
+    -- general settings ("Org Settings": stored in orgs)
+    website     TEXT,
+    location    TEXT,
     -- FK to users.id (creator)
     owner_id    INTEGER NOT NULL,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -1564,6 +1566,10 @@ type Org struct {
     Slug        string `db:"slug"`
     Name        string `db:"name"`
     Description string `db:"description"`
+    Website     string `db:"website"`
+    Location    string `db:"location"`
+    // "public" (or empty) | "private"
+    Visibility  string `db:"visibility"`
     AvatarURL   string `db:"avatar_url"`
     OwnerID     int64  `db:"owner_id"`
     CreatedAt   int64  `db:"created_at"`
@@ -1572,6 +1578,9 @@ type Org struct {
     DefaultMemberRole string `db:"default_member_role"`
     // The store maps `allow_invites = 0` to InvitesDisabled.
     InvitesDisabled bool `db:"-"`
+    Require2FA      bool `db:"require_2fa"`
+    // The store maps `show_members = 0` to MembersHidden.
+    MembersHidden bool `db:"-"`
 }
 
 type OrgMember struct {
@@ -2562,13 +2571,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 // formLists repeat in a form (checkbox groups); formIntegers are decimal text.
 var (
     formLists    = map[string]bool{"permissions": true}
-    formIntegers = map[string]bool{"replacement_role_id": true}
+    formIntegers = map[string]bool{"replacement_role_id": true, "member_id": true}
 )
 
 // formBooleans are the fields a form sends as a checkbox or hidden flag.
 var formBooleans = map[string]bool{
     "acknowledged": true, "show_email": true, "show_orgs": true, "org_visibility": true,
-    "allow_invites": true, "reduce_motion": true, "cover_subdomains": true, "web_enabled": true,
+    "allow_invites": true, "require_2fa": true, "show_members": true, "reduce_motion": true, "cover_subdomains": true, "web_enabled": true,
 }
 
 func decodeForm(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -3003,7 +3012,13 @@ type Store interface {
     GetOrgMember(ctx context.Context, orgID, userID int64) (*model.OrgMember, error)
     AddOrgMember(ctx context.Context, m *model.OrgMember) error
     UpdateOrgMemberRole(ctx context.Context, orgID, userID int64, role string) error
-    RemoveOrgMember(ctx context.Context, orgID, userID int64) error
+    // RemoveOrgMember also records org.member_removed with the reason ("none" when empty).
+    RemoveOrgMember(ctx context.Context, orgID, userID int64, reason string) error
+    // SaveOrgPreferences writes the org_preferences row of o, creating it on first use.
+    SaveOrgPreferences(ctx context.Context, o *model.Org) error
+    // TransferOrg sets orgs.owner_id, makes the new owner `owner` and the former one `admin`,
+    // in one transaction.
+    TransferOrg(ctx context.Context, orgID, fromUserID, toUserID int64) error
     CreateOrgInvite(ctx context.Context, i *model.OrgInvite) error
     // HasPendingOrgInvite reports an unaccepted, unexpired invite of this address.
     HasPendingOrgInvite(ctx context.Context, orgID int64, email string, now int64) (bool, error)
@@ -6986,6 +7001,8 @@ func (h *Handler) RotateToken(w http.ResponseWriter, r *http.Request) {
 
 Routes, all behind `RequireUser`: `GET|POST /api/{api_version}/orgs` ·
 `GET|PATCH|DELETE /api/{api_version}/orgs/{slug}` ·
+`GET|PATCH /api/{api_version}/orgs/{slug}/settings` (web form `POST /orgs/{slug}/settings`) ·
+`POST /api/{api_version}/orgs/{slug}/transfer` (web `POST /orgs/{slug}/transfer`) ·
 `GET|POST /api/{api_version}/orgs/{slug}/members` ·
 `PATCH|DELETE /api/{api_version}/orgs/{slug}/members/{member_id}` (`member_id` is the member's user id) ·
 `DELETE /api/{api_version}/orgs/{slug}/members/me` (`LeaveOrg`; web `POST /orgs/{slug}/members/leave`) ·
@@ -7029,7 +7046,44 @@ func (h *Handler) orgContext(w http.ResponseWriter, r *http.Request) (*model.Org
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Organization not found")
         return nil, nil, false
     }
+    if org.Require2FA {
+        user, err := h.DB.GetUserByID(r.Context(), member.UserID)
+        if err != nil || user == nil {
+            writeInternal(w)
+            return nil, nil, false
+        }
+        if !user.TwoFactorEnabled {
+            writeErr(w, http.StatusForbidden, "ORG_2FA_REQUIRED",
+                "This organization requires two-factor authentication: enable it on your security page")
+            return nil, nil, false
+        }
+    }
     return org, member, true
+}
+
+// publicOrg is what a signed-in non-member sees of a public organization: no numeric ids.
+func (h *Handler) publicOrg(w http.ResponseWriter, r *http.Request, org *model.Org) {
+    view := map[string]any{
+        "slug": org.Slug, "name": org.Name, "description": org.Description,
+        "website": org.Website, "location": org.Location, "avatar_url": org.AvatarURL,
+    }
+    if !org.MembersHidden {
+        members, err := h.DB.ListOrgMembers(r.Context(), org.ID)
+        if err != nil {
+            writeInternal(w)
+            return
+        }
+        names := []string{}
+        for _, m := range members {
+            user, err := h.DB.GetUserByID(r.Context(), m.UserID)
+            if err != nil || user == nil || user.Visibility == "private" || user.Disabled || user.PurgeAfter != nil {
+                continue
+            }
+            names = append(names, user.Username)
+        }
+        view["members"] = names
+    }
+    writeOK(w, http.StatusOK, view)
 }
 
 func canManageOrg(m *model.OrgMember) bool {
@@ -7101,19 +7155,61 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
     writeOK(w, http.StatusCreated, map[string]any{"id": orgID, "slug": slug})
 }
 
-// GetOrg handles GET /api/{api_version}/orgs/{slug}.
+// GetOrg handles GET /api/{api_version}/orgs/{slug}: members see the organization, anyone else
+// only a public one.
 func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
-    org, _, ok := h.orgContext(w, r)
-    if !ok {
+    org, err := h.DB.GetOrgBySlug(r.Context(), strings.ToLower(pathParam(r, "slug")))
+    if err != nil || org == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Organization not found")
+        return
+    }
+    member, err := h.DB.GetOrgMember(r.Context(), org.ID, userIDFrom(r))
+    if err != nil && !errors.Is(err, ErrNotFound) {
+        writeInternal(w)
+        return
+    }
+    if member == nil {
+        if org.Visibility == "private" {
+            writeErr(w, http.StatusNotFound, "NOT_FOUND", "Organization not found")
+            return
+        }
+        h.publicOrg(w, r, org)
+        return
+    }
+    if _, _, ok := h.orgContext(w, r); !ok {
         return
     }
     writeOK(w, http.StatusOK, org)
 }
 
 type updateOrgRequest struct {
-    Name string `json:"name"`
-    Description string `json:"description"`
-    AvatarURL   string `json:"avatar_url"`
+    Name        *string `json:"name"`
+    Description *string `json:"description"`
+    Website     *string `json:"website"`
+    Location    *string `json:"location"`
+    Visibility  *string `json:"visibility"`
+    AvatarURL   *string `json:"avatar_url"`
+}
+
+// applyOrgGeneral copies the sent general settings onto org, or writes the validation error.
+func applyOrgGeneral(w http.ResponseWriter, org *model.Org, req updateOrgRequest) bool {
+    for target, value := range map[*string]*string{
+        &org.Name: req.Name, &org.Description: req.Description, &org.Website: req.Website,
+        &org.Location: req.Location, &org.Visibility: req.Visibility, &org.AvatarURL: req.AvatarURL,
+    } {
+        if value != nil {
+            *target = strings.TrimSpace(*value)
+        }
+    }
+    if org.Name == "" || !validWebsite(org.Website) {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "name is required; website must be https")
+        return false
+    }
+    if req.Visibility != nil && org.Visibility != "public" && org.Visibility != "private" {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "visibility must be public or private")
+        return false
+    }
+    return true
 }
 
 // UpdateOrg handles PATCH /api/{api_version}/orgs/{slug} — owner or org-admin only.
@@ -7127,20 +7223,169 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
         return
     }
     var req updateOrgRequest
-    if !decodeJSON(w, r, &req) {
+    if !decodeJSON(w, r, &req) || !applyOrgGeneral(w, org, req) {
         return
     }
-    if req.Name != "" {
-        org.Name = req.Name
-    }
-    org.Description = req.Description
-    org.AvatarURL = req.AvatarURL
     org.UpdatedAt = time.Now().Unix()
     if err := h.DB.UpdateOrg(r.Context(), org); err != nil {
         writeInternal(w)
         return
     }
     writeOK(w, http.StatusOK, org)
+}
+
+func orgPreferencesView(org *model.Org) map[string]any {
+    role := org.DefaultMemberRole
+    if role == "" {
+        role = "member"
+    }
+    visibility := org.Visibility
+    if visibility == "" {
+        visibility = "public"
+    }
+    return map[string]any{
+        "name": org.Name, "description": org.Description, "website": org.Website,
+        "location": org.Location, "visibility": visibility, "default_member_role": role,
+        "require_2fa": org.Require2FA, "allow_invites": !org.InvitesDisabled,
+        "show_members": !org.MembersHidden,
+    }
+}
+
+// OrgSettingsGet handles GET /api/{api_version}/orgs/{slug}/settings.
+func (h *Handler) OrgSettingsGet(w http.ResponseWriter, r *http.Request) {
+    org, member, ok := h.orgContext(w, r)
+    if !ok {
+        return
+    }
+    if !canManageOrg(member) {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Insufficient permissions")
+        return
+    }
+    writeOK(w, http.StatusOK, orgPreferencesView(org))
+}
+
+type orgPreferencesRequest struct {
+    updateOrgRequest
+    DefaultMemberRole *string `json:"default_member_role"`
+    Require2FA        *bool   `json:"require_2fa"`
+    AllowInvites      *bool   `json:"allow_invites"`
+    ShowMembers       *bool   `json:"show_members"`
+}
+
+// OrgSettingsSave handles PATCH .../orgs/{slug}/settings and the web form POST /orgs/{slug}/settings.
+func (h *Handler) OrgSettingsSave(w http.ResponseWriter, r *http.Request) {
+    org, member, ok := h.orgContext(w, r)
+    if !ok {
+        return
+    }
+    if !canManageOrg(member) {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Insufficient permissions")
+        return
+    }
+    var req orgPreferencesRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    // A form omits an unchecked box, which means off.
+    if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+        off := false
+        for _, box := range []**bool{&req.Require2FA, &req.AllowInvites, &req.ShowMembers} {
+            if *box == nil {
+                *box = &off
+            }
+        }
+    }
+    if !applyOrgGeneral(w, org, req.updateOrgRequest) {
+        return
+    }
+    if req.DefaultMemberRole != nil {
+        if *req.DefaultMemberRole != "member" && *req.DefaultMemberRole != "admin" {
+            writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "default_member_role must be member or admin")
+            return
+        }
+        org.DefaultMemberRole = *req.DefaultMemberRole
+    }
+    if req.Require2FA != nil && *req.Require2FA && !org.Require2FA {
+        owner, err := h.DB.GetUserByID(r.Context(), org.OwnerID)
+        if err != nil || owner == nil {
+            writeInternal(w)
+            return
+        }
+        if !owner.TwoFactorEnabled {
+            writeErr(w, http.StatusConflict, "OWNER_2FA_REQUIRED", "The owner must enable two-factor authentication first")
+            return
+        }
+    }
+    if req.Require2FA != nil {
+        org.Require2FA = *req.Require2FA
+    }
+    if req.AllowInvites != nil {
+        org.InvitesDisabled = !*req.AllowInvites
+    }
+    if req.ShowMembers != nil {
+        org.MembersHidden = !*req.ShowMembers
+    }
+    org.UpdatedAt = time.Now().Unix()
+    if err := h.DB.UpdateOrg(r.Context(), org); err != nil {
+        writeInternal(w)
+        return
+    }
+    if err := h.DB.SaveOrgPreferences(r.Context(), org); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, orgPreferencesView(org))
+}
+
+type transferOrgRequest struct {
+    MemberID int64  `json:"member_id"`
+    Password string `json:"password"`
+    Confirm  string `json:"confirm"`
+}
+
+// TransferOrg handles POST .../orgs/{slug}/transfer — owner only, with the password and the typed slug.
+func (h *Handler) TransferOrg(w http.ResponseWriter, r *http.Request) {
+    org, member, ok := h.orgContext(w, r)
+    if !ok {
+        return
+    }
+    if member.Role != "owner" {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Only the owner can transfer ownership")
+        return
+    }
+    var req transferOrgRequest
+    if !decodeJSON(w, r, &req) {
+        return
+    }
+    if req.Confirm != org.Slug {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "confirm must be the organization slug")
+        return
+    }
+    owner, err := h.DB.GetUserByID(r.Context(), member.UserID)
+    if err != nil || owner == nil {
+        writeInternal(w)
+        return
+    }
+    if !model.CheckPassword(owner.PasswordHash, req.Password) {
+        writeInvalidCredentials(w)
+        return
+    }
+    target, err := h.DB.GetUserByID(r.Context(), req.MemberID)
+    if err != nil || target == nil || target.ID == owner.ID {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
+        return
+    }
+    if current, err := h.DB.GetOrgMember(r.Context(), org.ID, target.ID); err != nil || current == nil {
+        writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
+        return
+    }
+    if err := h.DB.TransferOrg(r.Context(), org.ID, owner.ID, target.ID); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, map[string]any{
+        "owner": map[string]any{"member_id": target.ID, "username": target.Username},
+    })
 }
 
 type deleteOrgRequest struct {
@@ -7216,6 +7461,9 @@ func (h *Handler) AddOrgMember(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
+    if req.Role == "" {
+        req.Role = defaultRole(org, member)
+    }
     if !grantableRole(w, member, &req.Role) {
         return
     }
@@ -7241,6 +7489,14 @@ func (h *Handler) AddOrgMember(w http.ResponseWriter, r *http.Request) {
         return
     }
     writeOK(w, http.StatusCreated, map[string]any{"org_id": org.ID, "user_id": user.ID, "role": req.Role, "created_at": rfc3339(now)})
+}
+
+// defaultRole is the organization's default_member_role when the caller may grant it.
+func defaultRole(org *model.Org, caller *model.OrgMember) string {
+    if org.DefaultMemberRole == "admin" && caller.Role == "owner" {
+        return "admin"
+    }
+    return "member"
 }
 
 // grantableRole defaults the role to `member` and checks the caller may grant it.
@@ -7270,7 +7526,7 @@ func (h *Handler) LeaveOrg(w http.ResponseWriter, r *http.Request) {
         writeErr(w, http.StatusConflict, "LAST_OWNER", "Transfer ownership before leaving")
         return
     }
-    if err := h.DB.RemoveOrgMember(r.Context(), org.ID, member.UserID); err != nil {
+    if err := h.DB.RemoveOrgMember(r.Context(), org.ID, member.UserID, ""); err != nil {
         writeInternal(w)
         return
     }
@@ -7295,12 +7551,12 @@ func (h *Handler) ChangeOrgMemberRole(w http.ResponseWriter, r *http.Request) {
     if !decodeJSON(w, r, &req) {
         return
     }
-    if req.Role != "owner" && req.Role != "admin" && req.Role != "member" {
-        writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "Role must be owner, admin or member")
+    if req.Role != "admin" && req.Role != "member" {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Role must be admin or member")
         return
     }
-    if req.Role == "owner" && member.Role != "owner" {
-        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Only the owner can transfer ownership")
+    if req.Role == "admin" && member.Role != "owner" {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "Only an owner can grant admin")
         return
     }
     memberID, perr := strconv.ParseInt(pathParam(r, "member_id"), 10, 64)
@@ -7317,11 +7573,19 @@ func (h *Handler) ChangeOrgMemberRole(w http.ResponseWriter, r *http.Request) {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Member not found")
         return
     }
+    if target.ID == org.OwnerID {
+        writeErr(w, http.StatusForbidden, "FORBIDDEN", "The owner changes only through a transfer")
+        return
+    }
     if err := h.DB.UpdateOrgMemberRole(r.Context(), org.ID, target.ID, req.Role); err != nil {
         writeInternal(w)
         return
     }
     writeOK(w, http.StatusOK, map[string]any{"username": target.Username, "role": req.Role})
+}
+
+type removeMemberRequest struct {
+    Reason string `json:"reason"`
 }
 
 // RemoveOrgMember handles DELETE /api/{api_version}/orgs/{slug}/members/{member_id}.
@@ -7350,7 +7614,17 @@ func (h *Handler) RemoveOrgMember(w http.ResponseWriter, r *http.Request) {
         writeErr(w, http.StatusForbidden, "FORBIDDEN", "The owner cannot be removed")
         return
     }
-    if err := h.DB.RemoveOrgMember(r.Context(), org.ID, target.ID); err != nil {
+    // The body is optional.
+    var req removeMemberRequest
+    if r.ContentLength != 0 && !decodeJSON(w, r, &req) {
+        return
+    }
+    reason := strings.TrimSpace(req.Reason)
+    if len([]rune(reason)) > 200 {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "reason is limited to 200 characters")
+        return
+    }
+    if err := h.DB.RemoveOrgMember(r.Context(), org.ID, target.ID, reason); err != nil {
         writeInternal(w)
         return
     }
@@ -7389,7 +7663,7 @@ func (h *Handler) CreateOrgInvite(w http.ResponseWriter, r *http.Request) {
         return
     }
     if req.Role == "" {
-        req.Role = org.DefaultMemberRole
+        req.Role = defaultRole(org, member)
     }
     if !grantableRole(w, member, &req.Role) {
         return
