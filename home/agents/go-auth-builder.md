@@ -27,7 +27,6 @@ Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer cre
 
 The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where this file is known to differ, `SERVER.md` is right:
 
-- **Tables:** `rate_limits`, `password_resets`, `email_verifications`, the invite tables and `custom_domains` are shaped differently
 - **Password lifecycle:** `must_change_password` and password expiry are not implemented
 
 ---
@@ -123,14 +122,18 @@ Find the DB init file from Step 1 and add the tables there. All DDL is idempoten
 
 ```sql
 CREATE TABLE IF NOT EXISTS rate_limits (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    bucket      TEXT NOT NULL,
-    hit_at      INTEGER NOT NULL
+    -- "ip:1.2.3.4:login" or "key:abc12345:global" (prefix, not hash)
+    key         TEXT PRIMARY KEY,
+    count       INTEGER NOT NULL DEFAULT 1,
+    prev_count  INTEGER NOT NULL DEFAULT 0,
+    window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket_hit ON rate_limits(bucket, hit_at);
+
+CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
 ```
 
-`CountRateLimitHits(bucket, since)` counts rows where `bucket = ?` and `hit_at >= ?`. `RecordRateLimitHit(bucket, at)` inserts one row. Periodically prune rows older than the largest configured window (e.g. a scheduled `DELETE FROM rate_limits WHERE hit_at < ?` run hourly) so the table does not grow unbounded.
+`HitRateLimit(key, now, window)` counts the request first, in one atomic statement: when `now` has passed `window_start + window`, `count` moves to `prev_count` (0 if a whole window was skipped) and a new window starts; it returns `count`, `prev_count` and `window_start`. A scheduled task deletes rows idle for longer than two of the largest windows.
 
 ### Tables for Feature 1 (admin auth)
 
@@ -204,17 +207,29 @@ CREATE INDEX IF NOT EXISTS idx_admin_sessions_source ON admin_sessions(source);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_idp ON admin_sessions(source, idp_sid, idp_sub);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 
-CREATE TABLE IF NOT EXISTS admin_invites (
-    id          TEXT PRIMARY KEY,
+-- PART 17 "Invites Table": user and server_admin invitations; rows are kept, never deleted
+CREATE TABLE IF NOT EXISTS invites (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- user or server_admin
+    kind        TEXT NOT NULL,
     -- SHA-256 hex of the raw token
-    token_hash  TEXT NOT NULL UNIQUE,
-    created_by  INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
-    created_at  INTEGER NOT NULL,
-    expires_at  INTEGER NOT NULL,
-    -- 0 = unlimited
+    code_hash   TEXT NOT NULL UNIQUE,
+    -- user invites only: the one username the invite activates
+    username    TEXT,
+    role        TEXT NOT NULL,
+    -- 1 for user invites; server_admin 1-100, 0 = unlimited when asked for
     max_uses    INTEGER NOT NULL DEFAULT 1,
-    used_count  INTEGER NOT NULL DEFAULT 0
+    use_count   INTEGER NOT NULL DEFAULT 0,
+    -- active, used, revoked or expired
+    status      TEXT NOT NULL DEFAULT 'active',
+    revoked_at  INTEGER,
+    -- NULL only for a server_admin invite created with no expiry
+    expires_at  INTEGER,
+    -- admins.id
+    created_by  INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
+CREATE INDEX IF NOT EXISTS idx_invites_username ON invites(kind, username);
 
 -- Two-factor state lives outside admins/users; user_type is 'admin' or 'user'
 CREATE TABLE IF NOT EXISTS totp_secrets (
@@ -481,33 +496,36 @@ CREATE TABLE IF NOT EXISTS account_locks (
 );
 
 CREATE TABLE IF NOT EXISTS password_resets (
-    id          TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash  TEXT UNIQUE NOT NULL,
-    created_at  INTEGER NOT NULL,
-    -- 1 hour TTL
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- SHA256 of token
+    token_hash  TEXT NOT NULL UNIQUE,
+    -- admin, user
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     expires_at  INTEGER NOT NULL,
-    used        INTEGER NOT NULL DEFAULT 0
+    used_at     INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token_hash);
-CREATE INDEX IF NOT EXISTS idx_password_resets_user  ON password_resets(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at);
 
 CREATE TABLE IF NOT EXISTS email_verifications (
-    id          TEXT PRIMARY KEY,
-    -- user or admin; user_id is users.id or admins.id
-    user_type   TEXT NOT NULL DEFAULT 'user',
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- SHA256 of token
+    token_hash  TEXT NOT NULL UNIQUE,
+    -- admin, user
+    user_type   TEXT NOT NULL,
     user_id     INTEGER NOT NULL,
-    -- account or notification
-    purpose     TEXT NOT NULL DEFAULT 'account',
+    -- Email being verified
     email       TEXT NOT NULL,
-    token_hash  TEXT UNIQUE NOT NULL,
-    created_at  INTEGER NOT NULL,
-    -- 48 hour TTL
+    -- account or notification (an admin has both; a user has account only)
+    purpose     TEXT NOT NULL DEFAULT 'account',
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     expires_at  INTEGER NOT NULL,
-    used        INTEGER NOT NULL DEFAULT 0
+    verified_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_email_verif_token ON email_verifications(token_hash);
-CREATE INDEX IF NOT EXISTS idx_email_verif_user  ON email_verifications(user_type, user_id);
+
+CREATE INDEX IF NOT EXISTS idx_email_verifications_expires ON email_verifications(expires_at);
 
 -- created on first save; a missing row means the defaults
 CREATE TABLE IF NOT EXISTS user_preferences (
@@ -564,23 +582,6 @@ CREATE TABLE IF NOT EXISTS api_usage (
     PRIMARY KEY (user_id, day)
 );
 
-CREATE TABLE IF NOT EXISTS user_invites (
-    -- crypto/rand 32-byte hex
-    id           TEXT PRIMARY KEY,
-    -- pre-assigned; taken by the invited user on accept
-    username     TEXT UNIQUE NOT NULL,
-    invited_by   INTEGER NOT NULL REFERENCES admins(id),
-    -- SHA-256 hex of raw token
-    token_hash   TEXT UNIQUE NOT NULL,
-    created_at   INTEGER NOT NULL,
-    -- default 7d, configurable (1h/6h/24h/48h/7d)
-    expires_at   INTEGER NOT NULL,
-    -- 0 = unlimited
-    max_uses     INTEGER NOT NULL DEFAULT 1,
-    used_count   INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_user_invites_token    ON user_invites(token_hash);
-CREATE INDEX IF NOT EXISTS idx_user_invites_username ON user_invites(username);
 ```
 
 **`users.password_hash` note:** for the admin-invite and direct-create flows (private mode), the `users` row is inserted with `password_hash = ''` before the invited user has set a password. Any login/session-creation path MUST reject an empty `password_hash` (treat as "account not yet activated" — same "Invalid credentials" response as a wrong password, never a distinguishing message) so a not-yet-activated account can never be logged into.
@@ -692,44 +693,95 @@ CREATE INDEX IF NOT EXISTS idx_org_invites_email ON org_invites(email);
 
 ```sql
 CREATE TABLE IF NOT EXISTS custom_domains (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    domain          TEXT UNIQUE NOT NULL,
-    owner_type      TEXT NOT NULL CHECK(owner_type IN ('user','org')),
-    owner_id        INTEGER NOT NULL,
-    verified        INTEGER NOT NULL DEFAULT 0,
-    -- public DNS challenge: set TXT _verify.{domain} to this value; empty on a covered name
-    verify_token    TEXT NOT NULL DEFAULT '',
-    -- what the domain serves; '' is the owner's main namespace
-    target_type     TEXT NOT NULL DEFAULT '',
-    -- the resource's own identifier as text (a number, a UUID, an opaque string)
-    target_id       TEXT,
-    -- whether the name serves the web UI and API
-    web_enabled     INTEGER NOT NULL DEFAULT 1,
-    -- whether this verified name covers the names under it
-    cover_subdomains INTEGER NOT NULL DEFAULT 1,
-    -- the verified domain covering this name; NULL when verified itself
-    parent_id       INTEGER REFERENCES custom_domains(id) ON DELETE CASCADE,
-    -- "" or a reason such as 'covering_off'
-    suspended_reason TEXT NOT NULL DEFAULT '',
-    ssl_enabled     INTEGER NOT NULL DEFAULT 0,
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+
+    -- Ownership
+    -- user, org
+    owner_type          TEXT NOT NULL,
+    -- FK to users or orgs
+    owner_id            INTEGER NOT NULL,
+
+    -- What the domain serves ("Domain Target"): '' and NULL are the owner's main namespace
+    target_type         TEXT NOT NULL DEFAULT '',
+    target_id           TEXT,
+
+    -- Domain info
+    -- The custom domain
+    domain              TEXT NOT NULL UNIQUE,
+    -- Is apex domain (no subdomain)
+    is_apex             INTEGER NOT NULL DEFAULT 0,
+    -- Is wildcard (*.example.com)
+    is_wildcard         INTEGER NOT NULL DEFAULT 0,
+    -- Whether the name serves the web UI and API ("Domain Uses")
+    web_enabled         INTEGER NOT NULL DEFAULT 1,
+    -- Whether the owner lets this verified name cover the names under it ("Covered Subdomains")
+    cover_subdomains    INTEGER NOT NULL DEFAULT 1,
+    -- The verified domain covering this subdomain; NULL when the name is verified itself
+    parent_id           INTEGER,
+
+    -- Verification (TXT record ownership verification)
+    -- pending, verified, failed
+    verification_status TEXT NOT NULL DEFAULT 'pending',
+    -- Token the owner must publish at _verify.{domain} as a TXT record
+    verification_token  TEXT NOT NULL,
+    -- When domain was verified
+    verified_at         INTEGER,
+    -- Last verification check
+    last_check_at       INTEGER,
+    -- Number of verification attempts
+    check_count         INTEGER NOT NULL DEFAULT 0,
+
+    -- SSL Configuration
+    ssl_enabled         INTEGER NOT NULL DEFAULT 0,
     -- none, pending, active, expired, error
-    ssl_status      TEXT NOT NULL DEFAULT 'none',
+    ssl_status          TEXT NOT NULL DEFAULT 'none',
     -- http-01, tls-alpn-01, dns-01
-    ssl_challenge   TEXT,
-    -- DNS provider and its encrypted lego environment variables (dns-01 only)
-    ssl_provider    TEXT,
-    ssl_credentials TEXT,
-    -- encrypted PEM
-    ssl_cert_pem    TEXT,
-    ssl_key_pem     TEXT,
-    ssl_issued_at   INTEGER,
-    ssl_expires_at  INTEGER,
-    ssl_last_error  TEXT,
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL
+    ssl_challenge       TEXT,
+    -- DNS provider (only for dns-01)
+    ssl_provider        TEXT,
+    -- Encrypted provider credentials (only for dns-01)
+    ssl_credentials     TEXT,
+    -- Encrypted certificate (PEM)
+    ssl_cert_pem        TEXT,
+    -- Encrypted private key (PEM)
+    ssl_key_pem         TEXT,
+    ssl_issued_at       INTEGER,
+    ssl_expires_at      INTEGER,
+    -- Last SSL error message
+    ssl_last_error      TEXT,
+
+    -- Status
+    -- pending, active, suspended, error
+    status              TEXT NOT NULL DEFAULT 'pending',
+    -- Why domain was suspended
+    suspended_reason    TEXT,
+
+    -- Timestamps
+    created_at          INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at          INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_custom_domains_owner  ON custom_domains(owner_type, owner_id);
-CREATE INDEX IF NOT EXISTS idx_custom_domains_domain ON custom_domains(domain);
+
+CREATE INDEX IF NOT EXISTS idx_custom_domains_owner ON custom_domains(owner_type, owner_id);
+CREATE INDEX IF NOT EXISTS idx_custom_domains_status ON custom_domains(status);
+CREATE INDEX IF NOT EXISTS idx_custom_domains_ssl_expires ON custom_domains(ssl_expires_at);
+
+CREATE TABLE IF NOT EXISTS custom_domain_audit (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- NULL after the domain is force-deleted: the audit rows are kept, never cascaded away
+    domain_id       INTEGER REFERENCES custom_domains(id) ON DELETE NO ACTION,
+    -- snapshot of the domain name taken when the row is written, so a row stays readable after the domain is gone
+    domain_name     TEXT NOT NULL,
+    -- created, verified, ssl_issued, target_changed, subdomains_changed, web_changed, suspended, deleted
+    action          TEXT NOT NULL,
+    -- user, org, admin, system
+    actor_type      TEXT NOT NULL,
+    actor_id        INTEGER,
+    -- JSON details
+    details         TEXT,
+    created_at      INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_domain_audit_domain ON custom_domain_audit(domain_id);
 ```
 
 ---
@@ -1255,20 +1307,23 @@ import (
 // RoleSuperadmin marks the primary admin.
 const RoleSuperadmin = "superadmin"
 
-// AdminInvite maps `admin_invites`.
+// AdminInvite maps `invites` rows of kind server_admin.
 type AdminInvite struct {
-    ID        string `db:"id"`
-    TokenHash string `db:"token_hash"`
+    ID        int64  `db:"id"`
+    TokenHash string `db:"code_hash"`
+    Role      string `db:"role"`
+    // "active" | "used" | "revoked" | "expired"
+    Status    string `db:"status"`
     CreatedBy int64  `db:"created_by"`
     CreatedAt int64  `db:"created_at"`
     ExpiresAt int64  `db:"expires_at"`
     MaxUses   int    `db:"max_uses"`
-    UsedCount int    `db:"used_count"`
+    UsedCount int    `db:"use_count"`
 }
 
 // Usable reports whether the invite can still be accepted at now.
 func (i *AdminInvite) Usable(now int64) bool {
-    return now <= i.ExpiresAt && (i.MaxUses == 0 || i.UsedCount < i.MaxUses)
+    return i.Status != "revoked" && now <= i.ExpiresAt && (i.MaxUses == 0 || i.UsedCount < i.MaxUses)
 }
 
 type Admin struct {
@@ -1482,30 +1537,37 @@ type UserSession struct {
 func (s *UserSession) Expired() bool { return time.Now().Unix() > s.ExpiresAt }
 
 type PasswordReset struct {
-    ID        string `db:"id"`
+    ID        int64  `db:"id"`
+    // "user" or "admin"
+    UserType  string `db:"user_type"`
     UserID    int64  `db:"user_id"`
     TokenHash string `db:"token_hash"`
     CreatedAt int64  `db:"created_at"`
     ExpiresAt int64  `db:"expires_at"`
-    Used      bool   `db:"used"`
+    // nil until the link was used
+    UsedAt    *int64 `db:"used_at"`
 }
 
 func (r *PasswordReset) Expired() bool { return time.Now().Unix() > r.ExpiresAt }
 
+// UserInvite maps `invites` rows of kind user.
 type UserInvite struct {
-    ID         string `db:"id"`
+    ID         int64  `db:"id"`
     Username   string `db:"username"`
-    InvitedBy  int64  `db:"invited_by"`
-    TokenHash  string `db:"token_hash"`
+    InvitedBy  int64  `db:"created_by"`
+    TokenHash  string `db:"code_hash"`
+    Role       string `db:"role"`
+    // "active" | "used" | "revoked" | "expired"
+    Status     string `db:"status"`
     CreatedAt  int64  `db:"created_at"`
     ExpiresAt  int64  `db:"expires_at"`
     MaxUses    int    `db:"max_uses"`
-    UsedCount  int    `db:"used_count"`
+    UsedCount  int    `db:"use_count"`
 }
 
 func (i *UserInvite) Expired() bool { return time.Now().Unix() > i.ExpiresAt }
 func (i *UserInvite) Exhausted() bool { return i.MaxUses != 0 && i.UsedCount >= i.MaxUses }
-func (i *UserInvite) Valid() bool { return !i.Expired() && !i.Exhausted() }
+func (i *UserInvite) Valid() bool { return i.Status != "revoked" && !i.Expired() && !i.Exhausted() }
 
 // ValidateUsername checks a regular username: reserved names first, then the username blocklist, then the shape.
 // A blocked name is reported exactly like a reserved one.
@@ -1677,8 +1739,10 @@ type CustomDomain struct {
     // "user" | "org"
     OwnerType   string `db:"owner_type" json:"owner_type"`
     OwnerID     int64  `db:"owner_id" json:"-"`
-    Verified    bool   `db:"verified" json:"verified"`
-    VerifyToken string `db:"verify_token" json:"verify_token"`
+    // The store maps verification_status = verified to Verified. It also keeps verified_at,
+    // last_check_at, check_count, status, is_apex, is_wildcard and the custom_domain_audit rows.
+    Verified    bool   `db:"-" json:"verified"`
+    VerifyToken string `db:"verification_token" json:"verify_token"`
     // "" = the owner's main namespace
     TargetType      string `db:"target_type" json:"target_type"`
     TargetID        *string `db:"target_id" json:"target_id"`
@@ -2195,23 +2259,20 @@ func RateLimit(db RateLimitDB, key string, max int, windowSecs int64) func(http.
         return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
             bucket := fmt.Sprintf("%s:%s", key, ClientIP(r))
             now := time.Now().Unix()
-            windowStart := now - windowSecs
-
-            count, err := db.CountRateLimitHits(r.Context(), bucket, windowStart)
+            count, prev, start, err := db.HitRateLimit(r.Context(), bucket, now, windowSecs)
             if err != nil {
-                if !memoryHits.Allow(bucket, max, windowStart, now) {
+                if !memoryHits.Allow(bucket, max, now-windowSecs, now) {
                     writeRateLimited(w, windowSecs)
                     return
                 }
                 next.ServeHTTP(w, r)
                 return
             }
-            if count >= int64(max) {
+            // sliding window: the previous window weighs by the part of it still inside
+            if prev*(windowSecs-(now-start))+count*windowSecs > int64(max)*windowSecs {
                 writeRateLimited(w, windowSecs)
                 return
             }
-            // Non-fatal if this write fails — the request is already allowed through
-            _ = db.RecordRateLimitHit(r.Context(), bucket, now)
             next.ServeHTTP(w, r)
         })
     }
@@ -2369,8 +2430,7 @@ func writeRateLimited(w http.ResponseWriter, retryAfter int64) {
 
 // RateLimitDB is the storage interface for the rate limiter.
 type RateLimitDB interface {
-    CountRateLimitHits(ctx context.Context, bucket string, since int64) (int64, error)
-    RecordRateLimitHit(ctx context.Context, bucket string, at int64) error
+    HitRateLimit(ctx context.Context, key string, now, window int64) (count, prevCount, windowStart int64, err error)
 }
 ```
 
@@ -2903,13 +2963,14 @@ type Store interface {
     // DeleteAdminSessions ends every session of the admin and returns how many.
     DeleteAdminSessions(ctx context.Context, adminID int64) (int, error)
     DeleteTokensByOwner(ctx context.Context, ownerType string, ownerID int64) error
-    CreateAdminInvite(ctx context.Context, i *model.AdminInvite) error
+    // invites rows: CreateAdminInvite and CreateUserInvite set kind and return the new id
+    CreateAdminInvite(ctx context.Context, i *model.AdminInvite) (int64, error)
     ListAdminInvites(ctx context.Context, createdBy int64) ([]model.AdminInvite, error)
     GetAdminInviteByTokenHash(ctx context.Context, hash string) (*model.AdminInvite, error)
     // UseAdminInvite counts one use atomically; false when the invite is no longer usable.
-    UseAdminInvite(ctx context.Context, id string, now int64) (bool, error)
-    // DeleteAdminInvite removes the caller's own invite; false when there is none.
-    DeleteAdminInvite(ctx context.Context, id string, createdBy int64) (bool, error)
+    UseAdminInvite(ctx context.Context, id, now int64) (bool, error)
+    // RevokeAdminInvite sets status revoked on the caller's own invite; false when there is none.
+    RevokeAdminInvite(ctx context.Context, id, createdBy int64) (bool, error)
 
     // User moderation
     ListUsers(ctx context.Context) ([]model.User, error)
@@ -2919,8 +2980,9 @@ type Store interface {
     // RevokeUserSessions ends every session of the user and returns how many.
     RevokeUserSessions(ctx context.Context, userID int64) (int, error)
     ListUserInvites(ctx context.Context) ([]model.UserInvite, error)
-    GetUserInviteByID(ctx context.Context, id string) (*model.UserInvite, error)
-    DeleteUserInvite(ctx context.Context, id string) error
+    GetUserInviteByID(ctx context.Context, id int64) (*model.UserInvite, error)
+    // RevokeUserInvite sets status revoked and revoked_at; the row is kept.
+    RevokeUserInvite(ctx context.Context, id int64) error
 
     // Settings and profile
     UpdateUserSettings(ctx context.Context, u *model.User) error
@@ -2983,24 +3045,24 @@ type Store interface {
     DeleteUserSessions(ctx context.Context, userID int64) error
     CreatePasswordReset(ctx context.Context, p *model.PasswordReset) error
     GetPasswordResetByTokenHash(ctx context.Context, hash string) (*model.PasswordReset, error)
-    MarkPasswordResetUsed(ctx context.Context, id string) error
-    CreateEmailVerification(ctx context.Context, id string, userID int64, email, tokenHash string, createdAt, expiresAt int64) error
-    GetEmailVerification(ctx context.Context, tokenHash string) (id string, userID int64, email string, expiresAt int64, used bool, err error)
-    MarkEmailVerificationUsed(ctx context.Context, id string) error
+    MarkPasswordResetUsed(ctx context.Context, id int64) error
+    CreateEmailVerification(ctx context.Context, userID int64, email, tokenHash string, createdAt, expiresAt int64) error
+    GetEmailVerification(ctx context.Context, tokenHash string) (id int64, userID int64, email string, expiresAt int64, used bool, err error)
+    MarkEmailVerificationUsed(ctx context.Context, id int64) error
     // The two methods above act on user_type 'user' rows only; admin address changes use these.
-    CreateAdminEmailVerification(ctx context.Context, id string, adminID int64, purpose, email, tokenHash string, createdAt, expiresAt int64) error
+    CreateAdminEmailVerification(ctx context.Context, adminID int64, purpose, email, tokenHash string, createdAt, expiresAt int64) error
     // GetAdminEmailVerification returns ErrNotFound when no admin row has this token.
-    GetAdminEmailVerification(ctx context.Context, tokenHash string) (id string, adminID int64, purpose, email string, expiresAt int64, used bool, err error)
+    GetAdminEmailVerification(ctx context.Context, tokenHash string) (id int64, adminID int64, purpose, email string, expiresAt int64, used bool, err error)
     // SetAdminEmail and SetAdminUsername return ErrConflict when another admin holds the value.
     SetAdminEmail(ctx context.Context, adminID int64, email string) error
     SetAdminUsername(ctx context.Context, adminID int64, username string) error
     // GetAppearance returns ErrNotFound when the account saved none.
     GetAppearance(ctx context.Context, userID int64) (model.Appearance, error)
     SaveAppearance(ctx context.Context, userID int64, a model.Appearance) error
-    CreateUserInvite(ctx context.Context, i *model.UserInvite) error
+    CreateUserInvite(ctx context.Context, i *model.UserInvite) (int64, error)
     GetUserInviteByTokenHash(ctx context.Context, hash string) (*model.UserInvite, error)
     GetUserInviteByUsername(ctx context.Context, username string) (*model.UserInvite, error)
-    IncrementUserInviteUse(ctx context.Context, id string) error
+    IncrementUserInviteUse(ctx context.Context, id int64) error
 
     // Feature 4 — orgs
     ListOrgsForUser(ctx context.Context, userID int64) ([]model.Org, error)
@@ -4757,12 +4819,8 @@ func (h *Handler) sendEmailVerification(r *http.Request, userID int64, email str
     if err != nil {
         return err
     }
-    id, err := model.NewSessionID()
-    if err != nil {
-        return err
-    }
     now := time.Now().Unix()
-    if err := h.DB.CreateEmailVerification(r.Context(), id, userID, email,
+    if err := h.DB.CreateEmailVerification(r.Context(), userID, email,
         model.HashToken(raw), now, now+emailVerificationTTL); err != nil {
         return err
     }
@@ -4869,15 +4927,12 @@ func (h *Handler) newInvite(r *http.Request, adminID int64, username string, ttl
     if err != nil {
         return "", 0, err
     }
-    id, err := model.NewSessionID()
-    if err != nil {
-        return "", 0, err
-    }
     now := time.Now().Unix()
     expiresAt = now + int64(ttl)
-    if err := h.DB.CreateUserInvite(r.Context(), &model.UserInvite{
-        ID:        id,
+    if _, err := h.DB.CreateUserInvite(r.Context(), &model.UserInvite{
         Username:  username,
+        Role:      defaultUserRole,
+        Status:    "active",
         InvitedBy: adminID,
         TokenHash: hash,
         CreatedAt: now,
@@ -5240,13 +5295,9 @@ func (h *Handler) sendPasswordReset(ctx context.Context, user *model.User) error
     if err != nil {
         return err
     }
-    id, err := model.NewSessionID()
-    if err != nil {
-        return err
-    }
     now := time.Now().Unix()
     if err := h.DB.CreatePasswordReset(ctx, &model.PasswordReset{
-        ID:        id,
+        UserType:  model.UserTypeUser,
         UserID:    user.ID,
         TokenHash: hash,
         CreatedAt: now,
@@ -5285,7 +5336,7 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
-    if reset.Used {
+    if reset.UsedAt != nil || reset.UserType != model.UserTypeUser {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
@@ -5672,14 +5723,10 @@ func (h *Handler) AdminInviteCreate(w http.ResponseWriter, r *http.Request) {
         writeInternal(w)
         return
     }
-    id, err := model.NewSessionID()
+    id, err := h.DB.CreateAdminInvite(r.Context(), &model.AdminInvite{
+        TokenHash: hash, Role: "admin", Status: "active", CreatedBy: adminIDFrom(r), CreatedAt: now, ExpiresAt: expires, MaxUses: maxUses,
+    })
     if err != nil {
-        writeInternal(w)
-        return
-    }
-    if err := h.DB.CreateAdminInvite(r.Context(), &model.AdminInvite{
-        ID: id, TokenHash: hash, CreatedBy: adminIDFrom(r), CreatedAt: now, ExpiresAt: expires, MaxUses: maxUses,
-    }); err != nil {
         writeInternal(w)
         return
     }
@@ -5709,7 +5756,12 @@ func (h *Handler) AdminInviteList(w http.ResponseWriter, r *http.Request) {
 
 // AdminInviteRevoke handles DELETE .../admins/invites/{id}.
 func (h *Handler) AdminInviteRevoke(w http.ResponseWriter, r *http.Request) {
-    removed, err := h.DB.DeleteAdminInvite(r.Context(), pathParam(r, "id"), adminIDFrom(r))
+    inviteID, err := strconv.ParseInt(pathParam(r, "id"), 10, 64)
+    if err != nil {
+        writeNotFound(w)
+        return
+    }
+    removed, err := h.DB.RevokeAdminInvite(r.Context(), inviteID, adminIDFrom(r))
     if err != nil {
         writeInternal(w)
         return
@@ -6068,7 +6120,12 @@ func (h *Handler) UserInviteList(w http.ResponseWriter, r *http.Request) {
 
 // UserInviteGet handles GET .../users/invites/{id}.
 func (h *Handler) UserInviteGet(w http.ResponseWriter, r *http.Request) {
-    invite, err := h.DB.GetUserInviteByID(r.Context(), pathParam(r, "id"))
+    id, err := strconv.ParseInt(pathParam(r, "id"), 10, 64)
+    if err != nil {
+        writeNotFound(w)
+        return
+    }
+    invite, err := h.DB.GetUserInviteByID(r.Context(), id)
     if err != nil || invite == nil {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
@@ -6078,12 +6135,17 @@ func (h *Handler) UserInviteGet(w http.ResponseWriter, r *http.Request) {
 
 // UserInviteRevoke handles DELETE .../users/invites/{id}.
 func (h *Handler) UserInviteRevoke(w http.ResponseWriter, r *http.Request) {
-    invite, err := h.DB.GetUserInviteByID(r.Context(), pathParam(r, "id"))
+    id, err := strconv.ParseInt(pathParam(r, "id"), 10, 64)
+    if err != nil {
+        writeNotFound(w)
+        return
+    }
+    invite, err := h.DB.GetUserInviteByID(r.Context(), id)
     if err != nil || invite == nil {
         writeErr(w, http.StatusNotFound, "NOT_FOUND", "Not found")
         return
     }
-    if err := h.DB.DeleteUserInvite(r.Context(), invite.ID); err != nil {
+    if err := h.DB.RevokeUserInvite(r.Context(), invite.ID); err != nil {
         writeInternal(w)
         return
     }
@@ -6506,12 +6568,8 @@ func (h *Handler) sendAdminVerification(ctx context.Context, adminID int64, purp
     if err != nil {
         return err
     }
-    id, err := model.NewSessionID()
-    if err != nil {
-        return err
-    }
     now := time.Now().Unix()
-    if err := h.DB.CreateAdminEmailVerification(ctx, id, adminID, purpose, email, model.HashToken(raw), now, now+emailVerificationTTL); err != nil {
+    if err := h.DB.CreateAdminEmailVerification(ctx, adminID, purpose, email, model.HashToken(raw), now, now+emailVerificationTTL); err != nil {
         return err
     }
     return h.Mail.Send(ctx, email, "Verify your email address",
@@ -10658,18 +10716,13 @@ import (
 )
 
 type stubRateLimitDB struct {
+    // count includes the request being checked
     count    int64
     countErr error
-    recorded int
 }
 
-func (s *stubRateLimitDB) CountRateLimitHits(context.Context, string, int64) (int64, error) {
-    return s.count, s.countErr
-}
-
-func (s *stubRateLimitDB) RecordRateLimitHit(context.Context, string, int64) error {
-    s.recorded++
-    return nil
+func (s *stubRateLimitDB) HitRateLimit(_ context.Context, _ string, now, _ int64) (int64, int64, int64, error) {
+    return s.count, 0, now, s.countErr
 }
 
 func TestRateLimit(t *testing.T) {
@@ -10679,16 +10732,15 @@ func TestRateLimit(t *testing.T) {
         max          int
         wantStatus   int
         wantReached  bool
-        wantRecorded int
     }{
         {
             name: "under the limit passes through",
-            db:   &stubRateLimitDB{count: 4}, max: 5,
-            wantStatus: http.StatusOK, wantReached: true, wantRecorded: 1,
+            db:   &stubRateLimitDB{count: 5}, max: 5,
+            wantStatus: http.StatusOK, wantReached: true,
         },
         {
             name: "at the limit is rejected",
-            db:   &stubRateLimitDB{count: 5}, max: 5,
+            db:   &stubRateLimitDB{count: 6}, max: 5,
             wantStatus: http.StatusTooManyRequests,
         },
         {
@@ -10723,9 +10775,6 @@ func TestRateLimit(t *testing.T) {
             }
             if reached != tc.wantReached {
                 t.Fatalf("handler reached = %v, want %v", reached, tc.wantReached)
-            }
-            if tc.db.recorded != tc.wantRecorded {
-                t.Fatalf("recorded hits = %d, want %d", tc.db.recorded, tc.wantRecorded)
             }
             if tc.wantStatus == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "" {
                 t.Fatal("a 429 must carry a Retry-After header")

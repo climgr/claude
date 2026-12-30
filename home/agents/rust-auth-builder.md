@@ -27,7 +27,6 @@ Token rules that hold in every shape (SERVER.md "Token Catalogue"): a bearer cre
 
 The schema and code below are a starting implementation, not a contract. In a project whose `AI.md` is a claudemgr `SERVER.md`, read its database schema and auth PARTs first and build to them: table names, column names and behavior come from `AI.md`, and this builder's code is adapted to match. Where this file is known to differ, `SERVER.md` is right:
 
-- **Tables:** `rate_limits`, `password_resets`, `email_verifications`, the invite tables and `custom_domains` are shaped differently
 - **Password lifecycle:** `must_change_password` and password expiry are not implemented
 
 ---
@@ -129,14 +128,18 @@ This schema is portable across SQLite/Postgres/MySQL as written (`INTEGER PRIMAR
 
 ```sql
 CREATE TABLE IF NOT EXISTS rate_limits (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    bucket      TEXT NOT NULL,
-    hit_at      INTEGER NOT NULL
+    -- "ip:1.2.3.4:login" or "key:abc12345:global" (prefix, not hash)
+    key         TEXT PRIMARY KEY,
+    count       INTEGER NOT NULL DEFAULT 1,
+    prev_count  INTEGER NOT NULL DEFAULT 0,
+    window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket_hit ON rate_limits(bucket, hit_at);
+
+CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
 ```
 
-`count_rate_limit_hits(bucket, since)` counts rows where `bucket = ?` and `hit_at >= ?`. `record_rate_limit_hit(bucket, at)` inserts one row. Periodically prune rows older than the largest configured window (e.g. a scheduled `DELETE FROM rate_limits WHERE hit_at < ?` run hourly) so the table does not grow unbounded.
+`hit_rate_limit(key, now, window)` counts the request first, in one atomic statement: when `now` has passed `window_start + window`, `count` moves to `prev_count` (0 if a whole window was skipped) and a new window starts; it returns `(count, prev_count, window_start)`. A scheduled task deletes rows idle for longer than two of the largest windows.
 
 ### Tables for Feature 1 (admin auth)
 
@@ -210,17 +213,29 @@ CREATE INDEX IF NOT EXISTS idx_admin_sessions_source ON admin_sessions(source);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_idp ON admin_sessions(source, idp_sid, idp_sub);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 
-CREATE TABLE IF NOT EXISTS admin_invites (
-    id          TEXT PRIMARY KEY,
+-- PART 17 "Invites Table": user and server_admin invitations; rows are kept, never deleted
+CREATE TABLE IF NOT EXISTS invites (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- user or server_admin
+    kind        TEXT NOT NULL,
     -- SHA-256 hex of the raw token
-    token_hash  TEXT NOT NULL UNIQUE,
-    created_by  INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
-    created_at  INTEGER NOT NULL,
-    expires_at  INTEGER NOT NULL,
-    -- 0 = unlimited
+    code_hash   TEXT NOT NULL UNIQUE,
+    -- user invites only: the one username the invite activates
+    username    TEXT,
+    role        TEXT NOT NULL,
+    -- 1 for user invites; server_admin 1-100, 0 = unlimited when asked for
     max_uses    INTEGER NOT NULL DEFAULT 1,
-    used_count  INTEGER NOT NULL DEFAULT 0
+    use_count   INTEGER NOT NULL DEFAULT 0,
+    -- active, used, revoked or expired
+    status      TEXT NOT NULL DEFAULT 'active',
+    revoked_at  INTEGER,
+    -- NULL only for a server_admin invite created with no expiry
+    expires_at  INTEGER,
+    -- admins.id
+    created_by  INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
+CREATE INDEX IF NOT EXISTS idx_invites_username ON invites(kind, username);
 
 -- Two-factor state lives outside admins/users; user_type is 'admin' or 'user'
 CREATE TABLE IF NOT EXISTS totp_secrets (
@@ -487,33 +502,36 @@ CREATE TABLE IF NOT EXISTS account_locks (
 );
 
 CREATE TABLE IF NOT EXISTS password_resets (
-    id          TEXT PRIMARY KEY,
-    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash  TEXT UNIQUE NOT NULL,
-    created_at  INTEGER NOT NULL,
-    -- 1 hour TTL
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- SHA256 of token
+    token_hash  TEXT NOT NULL UNIQUE,
+    -- admin, user
+    user_type   TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     expires_at  INTEGER NOT NULL,
-    used        INTEGER NOT NULL DEFAULT 0
+    used_at     INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token_hash);
-CREATE INDEX IF NOT EXISTS idx_password_resets_user  ON password_resets(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at);
 
 CREATE TABLE IF NOT EXISTS email_verifications (
-    id          TEXT PRIMARY KEY,
-    -- user or admin; user_id is users.id or admins.id
-    user_type   TEXT NOT NULL DEFAULT 'user',
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- SHA256 of token
+    token_hash  TEXT NOT NULL UNIQUE,
+    -- admin, user
+    user_type   TEXT NOT NULL,
     user_id     INTEGER NOT NULL,
-    -- account or notification
-    purpose     TEXT NOT NULL DEFAULT 'account',
+    -- Email being verified
     email       TEXT NOT NULL,
-    token_hash  TEXT UNIQUE NOT NULL,
-    created_at  INTEGER NOT NULL,
-    -- 48 hour TTL
+    -- account or notification (an admin has both; a user has account only)
+    purpose     TEXT NOT NULL DEFAULT 'account',
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     expires_at  INTEGER NOT NULL,
-    used        INTEGER NOT NULL DEFAULT 0
+    verified_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_email_verif_token ON email_verifications(token_hash);
-CREATE INDEX IF NOT EXISTS idx_email_verif_user  ON email_verifications(user_type, user_id);
+
+CREATE INDEX IF NOT EXISTS idx_email_verifications_expires ON email_verifications(expires_at);
 
 -- created on first save; a missing row means the defaults
 CREATE TABLE IF NOT EXISTS user_preferences (
@@ -570,23 +588,6 @@ CREATE TABLE IF NOT EXISTS api_usage (
     PRIMARY KEY (user_id, day)
 );
 
-CREATE TABLE IF NOT EXISTS user_invites (
-    -- crypto-random 32-byte hex
-    id           TEXT PRIMARY KEY,
-    -- pre-assigned; taken by the invited user on accept
-    username     TEXT UNIQUE NOT NULL,
-    invited_by   INTEGER NOT NULL REFERENCES admins(id),
-    -- SHA-256 hex of raw token
-    token_hash   TEXT UNIQUE NOT NULL,
-    created_at   INTEGER NOT NULL,
-    -- default 7d, configurable (1h/6h/24h/48h/7d)
-    expires_at   INTEGER NOT NULL,
-    -- 0 = unlimited
-    max_uses     INTEGER NOT NULL DEFAULT 1,
-    used_count   INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_user_invites_token    ON user_invites(token_hash);
-CREATE INDEX IF NOT EXISTS idx_user_invites_username ON user_invites(username);
 ```
 
 **`users.password_hash` note:** for the admin-invite and direct-create flows (private mode), the `users` row is inserted with `password_hash = ''` before the invited user has set a password. Any login/session-creation path MUST reject an empty `password_hash` (treat as "account not yet activated" — same "Invalid credentials" response as a wrong password, never a distinguishing message) so a not-yet-activated account can never be logged into.
@@ -698,44 +699,95 @@ CREATE INDEX IF NOT EXISTS idx_org_invites_email ON org_invites(email);
 
 ```sql
 CREATE TABLE IF NOT EXISTS custom_domains (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    domain          TEXT UNIQUE NOT NULL,
-    owner_type      TEXT NOT NULL CHECK(owner_type IN ('user','org')),
-    owner_id        INTEGER NOT NULL,
-    verified        INTEGER NOT NULL DEFAULT 0,
-    -- public DNS challenge: set TXT _verify.{domain} to this value; empty on a covered name
-    verify_token    TEXT NOT NULL DEFAULT '',
-    -- what the domain serves; '' is the owner's main namespace
-    target_type     TEXT NOT NULL DEFAULT '',
-    -- the resource's own identifier as text (a number, a UUID, an opaque string)
-    target_id       TEXT,
-    -- whether the name serves the web UI and API
-    web_enabled     INTEGER NOT NULL DEFAULT 1,
-    -- whether this verified name covers the names under it
-    cover_subdomains INTEGER NOT NULL DEFAULT 1,
-    -- the verified domain covering this name; NULL when verified itself
-    parent_id       INTEGER REFERENCES custom_domains(id) ON DELETE CASCADE,
-    -- "" or a reason such as 'covering_off'
-    suspended_reason TEXT NOT NULL DEFAULT '',
-    ssl_enabled     INTEGER NOT NULL DEFAULT 0,
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+
+    -- Ownership
+    -- user, org
+    owner_type          TEXT NOT NULL,
+    -- FK to users or orgs
+    owner_id            INTEGER NOT NULL,
+
+    -- What the domain serves ("Domain Target"): '' and NULL are the owner's main namespace
+    target_type         TEXT NOT NULL DEFAULT '',
+    target_id           TEXT,
+
+    -- Domain info
+    -- The custom domain
+    domain              TEXT NOT NULL UNIQUE,
+    -- Is apex domain (no subdomain)
+    is_apex             INTEGER NOT NULL DEFAULT 0,
+    -- Is wildcard (*.example.com)
+    is_wildcard         INTEGER NOT NULL DEFAULT 0,
+    -- Whether the name serves the web UI and API ("Domain Uses")
+    web_enabled         INTEGER NOT NULL DEFAULT 1,
+    -- Whether the owner lets this verified name cover the names under it ("Covered Subdomains")
+    cover_subdomains    INTEGER NOT NULL DEFAULT 1,
+    -- The verified domain covering this subdomain; NULL when the name is verified itself
+    parent_id           INTEGER,
+
+    -- Verification (TXT record ownership: _verify.{domain} TXT "{token}")
+    -- pending, verified, failed
+    verification_status TEXT NOT NULL DEFAULT 'pending',
+    -- Random token the owner must publish in the TXT record
+    verification_token  TEXT NOT NULL,
+    -- When domain was verified
+    verified_at         INTEGER,
+    -- Last verification check
+    last_check_at       INTEGER,
+    -- Number of verification attempts
+    check_count         INTEGER NOT NULL DEFAULT 0,
+
+    -- SSL Configuration
+    ssl_enabled         INTEGER NOT NULL DEFAULT 0,
     -- none, pending, active, expired, error
-    ssl_status      TEXT NOT NULL DEFAULT 'none',
+    ssl_status          TEXT NOT NULL DEFAULT 'none',
     -- http-01, tls-alpn-01, dns-01
-    ssl_challenge   TEXT,
-    -- DNS provider and its encrypted lego environment variables (dns-01 only)
-    ssl_provider    TEXT,
-    ssl_credentials TEXT,
-    -- encrypted PEM
-    ssl_cert_pem    TEXT,
-    ssl_key_pem     TEXT,
-    ssl_issued_at   INTEGER,
-    ssl_expires_at  INTEGER,
-    ssl_last_error  TEXT,
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL
+    ssl_challenge       TEXT,
+    -- DNS provider (only for dns-01)
+    ssl_provider        TEXT,
+    -- Encrypted provider credentials (only for dns-01)
+    ssl_credentials     TEXT,
+    -- Encrypted certificate (PEM)
+    ssl_cert_pem        TEXT,
+    -- Encrypted private key (PEM)
+    ssl_key_pem         TEXT,
+    ssl_issued_at       INTEGER,
+    ssl_expires_at      INTEGER,
+    -- Last SSL error message
+    ssl_last_error      TEXT,
+
+    -- Status
+    -- pending, active, suspended, error
+    status              TEXT NOT NULL DEFAULT 'pending',
+    -- Why domain was suspended
+    suspended_reason    TEXT,
+
+    -- Timestamps
+    created_at          INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    updated_at          INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
-CREATE INDEX IF NOT EXISTS idx_custom_domains_owner  ON custom_domains(owner_type, owner_id);
-CREATE INDEX IF NOT EXISTS idx_custom_domains_domain ON custom_domains(domain);
+
+CREATE INDEX IF NOT EXISTS idx_custom_domains_owner ON custom_domains(owner_type, owner_id);
+CREATE INDEX IF NOT EXISTS idx_custom_domains_status ON custom_domains(status);
+CREATE INDEX IF NOT EXISTS idx_custom_domains_ssl_expires ON custom_domains(ssl_expires_at);
+
+CREATE TABLE IF NOT EXISTS custom_domain_audit (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- NULL after the domain is force-deleted: the audit rows are kept, never cascaded away
+    domain_id       INTEGER REFERENCES custom_domains(id) ON DELETE NO ACTION,
+    -- snapshot of the domain name taken when the row is written, so a row stays readable after the domain is gone
+    domain_name     TEXT NOT NULL,
+    -- created, verified, ssl_issued, target_changed, subdomains_changed, web_changed, suspended, deleted
+    action          TEXT NOT NULL,
+    -- user, org, admin, system
+    actor_type      TEXT NOT NULL,
+    actor_id        INTEGER,
+    -- JSON details
+    details         TEXT,
+    created_at      INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_domain_audit_domain ON custom_domain_audit(domain_id);
 ```
 
 ---
@@ -1250,22 +1302,27 @@ pub enum ValidationError {
 // role of the primary admin.
 pub const ROLE_SUPERADMIN: &str = "superadmin";
 
-// Maps `admin_invites`.
+// Maps `invites` rows of kind server_admin.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct AdminInvite {
-    pub id: String,
+    pub id: i64,
     #[serde(skip_serializing)]
+#[sqlx(rename = "code_hash")]
     pub token_hash: String,
+    pub role: String,
+    // "active" | "used" | "revoked" | "expired"
+    pub status: String,
     pub created_by: i64,
     pub created_at: i64,
     pub expires_at: i64,
     pub max_uses: i64,
+    #[sqlx(rename = "use_count")]
     pub used_count: i64,
 }
 
 impl AdminInvite {
     pub fn usable(&self, now: i64) -> bool {
-        now <= self.expires_at && (self.max_uses == 0 || self.used_count < self.max_uses)
+        self.status != "revoked" && now <= self.expires_at && (self.max_uses == 0 || self.used_count < self.max_uses)
     }
 }
 
@@ -1579,13 +1636,16 @@ impl UserSession {
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct PasswordReset {
-    pub id: String,
+    pub id: i64,
+    // "user" or "admin"
+    pub user_type: String,
     pub user_id: i64,
     #[serde(skip_serializing)]
     pub token_hash: String,
     pub created_at: i64,
     pub expires_at: i64,
-    pub used: bool,
+    // None until the link was used
+    pub used_at: Option<i64>,
 }
 
 impl PasswordReset {
@@ -1596,14 +1656,20 @@ impl PasswordReset {
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct UserInvite {
-    pub id: String,
+    pub id: i64,
     pub username: String,
+    #[sqlx(rename = "created_by")]
     pub invited_by: i64,
     #[serde(skip_serializing)]
+#[sqlx(rename = "code_hash")]
     pub token_hash: String,
+    pub role: String,
+    // "active" | "used" | "revoked" | "expired"
+    pub status: String,
     pub created_at: i64,
     pub expires_at: i64,
     pub max_uses: i64,
+    #[sqlx(rename = "use_count")]
     pub used_count: i64,
 }
 
@@ -1617,7 +1683,7 @@ impl UserInvite {
     }
 
     pub fn valid(&self, now: i64) -> bool {
-        !self.expired(now) && !self.exhausted()
+        self.status != "revoked" && !self.expired(now) && !self.exhausted()
     }
 }
 
@@ -1810,8 +1876,11 @@ pub struct CustomDomain {
     pub owner_type: String,
     #[serde(skip_serializing)]
     pub owner_id: i64,
+    // the store selects (verification_status = 'verified') AS verified. It also keeps verified_at,
+    // last_check_at, check_count, status, is_apex, is_wildcard and the custom_domain_audit rows.
     pub verified: bool,
     // public DNS challenge; empty on a covered name
+    #[sqlx(rename = "verification_token")]
     pub verify_token: String,
     // "" = the owner's main namespace
     pub target_type: String,
@@ -2450,23 +2519,20 @@ async fn limited(
 ) -> Response {
     let bucket = format!("{key}:{}", client_ip(req.headers(), addr));
     let now = chrono::Utc::now().timestamp();
-    let window_start = now - window_secs;
-
-    let count = match state.db.count_rate_limit_hits(&bucket, window_start).await {
-        Ok(c) => c,
+    let (count, prev, start) = match state.db.hit_rate_limit(&bucket, now, window_secs).await {
+        Ok(hit) => hit,
         // The limit stays enforced from memory while the counter store is down; it never fails open.
         Err(_) => {
-            if !memory_allow(&bucket, max, window_start, now) {
+            if !memory_allow(&bucket, max, now - window_secs, now) {
                 return rate_limited(window_secs);
             }
             return next.run(req).await;
         }
     };
-    if count >= max {
+    // sliding window: the previous window weighs by the part of it still inside
+    if prev * (window_secs - (now - start)) + count * window_secs > max * window_secs {
         return rate_limited(window_secs);
     }
-    // Non-fatal — proceed even if we couldn't record the hit
-    let _ = state.db.record_rate_limit_hit(&bucket, now).await;
     next.run(req).await
 }
 
@@ -2602,8 +2668,7 @@ use async_trait::async_trait;
 
 #[async_trait]
 pub trait RateLimitDb: Send + Sync {
-    async fn count_rate_limit_hits(&self, bucket: &str, since: i64) -> sqlx::Result<i64>;
-    async fn record_rate_limit_hit(&self, bucket: &str, at: i64) -> sqlx::Result<()>;
+    async fn hit_rate_limit(&self, key: &str, now: i64, window: i64) -> sqlx::Result<(i64, i64, i64)>;
 }
 ```
 
@@ -4751,9 +4816,7 @@ pub async fn register(
         };
         if state
             .db
-            .create_email_verification(
-                &record_id,
-                user_id,
+            .create_email_verification(user_id,
                 &body.email,
                 &hash_token(&raw),
                 now,
@@ -4795,14 +4858,17 @@ pub struct InviteRequest {
 // Fixed lifetime of a direct-activation token.
 const ACTIVATION_TTL: i64 = 24 * 60 * 60;
 
-// new_invite creates a user_invites row and returns the raw (never stored) token.
+// new_invite creates a user invite row and returns the raw (never stored) token.
 async fn new_invite(state: &AppState, username: &str, admin_id: i64, ttl: i64) -> Option<(String, i64)> {
     let (raw, token_hash) = new_token_raw(INVITE_TOKEN_PREFIX).ok()?;
     let id = new_session_id().ok()?;
     let now = chrono::Utc::now().timestamp();
     let expires_at = now + ttl;
     let invite = UserInvite {
-        id,
+        // assigned by the store
+        id: 0,
+        role: "user".into(),
+        status: "active".into(),
         username: username.to_string(),
         invited_by: admin_id,
         token_hash,
@@ -5052,7 +5118,7 @@ pub async fn accept_invite(
         }
     };
 
-    if state.db.increment_user_invite_uses(&invite.id).await.is_err() {
+    if state.db.increment_user_invite_uses(invite.id).await.is_err() {
         return server_error();
     }
     let Some(cookie) = start_user_session(&state, user_id, &headers, peer).await else {
@@ -5194,12 +5260,14 @@ pub(crate) async fn send_password_reset(state: &AppState, user: &User) -> bool {
     };
     let now = chrono::Utc::now().timestamp();
     let reset = PasswordReset {
-        id: record_id,
+        // assigned by the store
+        id: 0,
+        user_type: "user".into(),
         user_id: user.id,
         token_hash: hash_token(&raw),
         created_at: now,
         expires_at: now + PASSWORD_RESET_TTL,
-        used: false,
+        used_at: None,
     };
     if state.db.create_password_reset(&reset).await.is_err() || !state.mailer.is_configured() {
         return false;
@@ -5239,7 +5307,7 @@ pub async fn confirm_password_reset(
         }
         Err(_) => return server_error(),
     };
-    if reset.used {
+    if reset.used_at.is_some() || reset.user_type != "user" {
         return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
     }
     if reset.expired(now) {
@@ -5254,7 +5322,7 @@ pub async fn confirm_password_reset(
     if state.db.update_user_password(reset.user_id, &hash, now).await.is_err() {
         return server_error();
     }
-    if state.db.mark_password_reset_used(&reset.id).await.is_err() {
+    if state.db.mark_password_reset_used(reset.id).await.is_err() {
         return server_error();
     }
     // A reset lifts any lockout.
@@ -5626,7 +5694,10 @@ pub async fn admin_invite_create(
         return server_error();
     };
     let invite = AdminInvite {
-        id: id.clone(),
+        // assigned by the store
+        id: 0,
+        role: "admin".into(),
+        status: "active".into(),
         token_hash: hash_token(&raw),
         created_by: caller,
         created_at: now,
@@ -5634,9 +5705,9 @@ pub async fn admin_invite_create(
         max_uses,
         used_count: 0,
     };
-    if state.db.create_admin_invite(&invite).await.is_err() {
+    let Ok(id) = state.db.create_admin_invite(&invite).await else {
         return server_error();
-    }
+    };
     let base = state.cfg.server.base_url.trim_end_matches('/');
     let mut res = ok(json!({
         "id": id,
@@ -5670,9 +5741,9 @@ pub async fn admin_invite_list(
 pub async fn admin_invite_revoke(
     State(state): State<Arc<AppState>>,
     Extension(AdminId(caller)): Extension<AdminId>,
-    Path(id): Path<String>,
+    Path(id): Path<i64>,
 ) -> Response {
-    match state.db.delete_admin_invite(&id, caller).await {
+    match state.db.revoke_admin_invite(id, caller).await {
         Ok(true) => ok_empty(),
         Ok(false) => not_found(),
         Err(_) => server_error(),
@@ -5735,7 +5806,7 @@ pub async fn admin_invite_accept(
         return server_error();
     };
     let now = now();
-    match state.db.use_admin_invite(&invite.id, now).await {
+    match state.db.use_admin_invite(invite.id, now).await {
         Ok(true) => {}
         Ok(false) => return not_found(),
         Err(_) => return server_error(),
@@ -5998,8 +6069,8 @@ pub async fn user_invite_list(State(state): State<Arc<AppState>>, page: Page) ->
 }
 
 // GET .../users/invites/{id}
-pub async fn user_invite_get(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    match state.db.get_user_invite_by_id(&id).await {
+pub async fn user_invite_get(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
+    match state.db.get_user_invite_by_id(id).await {
         Ok(Some(invite)) => ok(invite_view(&invite)),
         Ok(None) => not_found(),
         Err(_) => server_error(),
@@ -6007,9 +6078,9 @@ pub async fn user_invite_get(State(state): State<Arc<AppState>>, Path(id): Path<
 }
 
 // DELETE .../users/invites/{id}
-pub async fn user_invite_revoke(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    match state.db.get_user_invite_by_id(&id).await {
-        Ok(Some(invite)) => match state.db.delete_user_invite(&invite.id).await {
+pub async fn user_invite_revoke(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> Response {
+    match state.db.get_user_invite_by_id(id).await {
+        Ok(Some(invite)) => match state.db.revoke_user_invite(invite.id).await {
             Ok(()) => ok_empty(),
             Err(_) => server_error(),
         },
@@ -6459,7 +6530,7 @@ async fn send_admin_verification(state: &AppState, admin_id: i64, purpose: &str,
     let now = chrono::Utc::now().timestamp();
     state
         .db
-        .create_admin_email_verification(&id, admin_id, purpose, email, &hash_token(&raw), now, now + ADMIN_VERIFICATION_TTL)
+        .create_admin_email_verification(admin_id, purpose, email, &hash_token(&raw), now, now + ADMIN_VERIFICATION_TTL)
         .await
         .ok()?;
     let link = format!("{}/server/auth/verify/{raw}", state.cfg.server.base_url.trim_end_matches('/'));
@@ -8599,17 +8670,17 @@ pub trait HandlerDb: Send + Sync {
     // Permanent locks and timed locks still running at now.
     async fn list_locked_accounts(&self, now: i64) -> sqlx::Result<Vec<crate::models::user::LockedAccount>>;
     async fn is_ip_allowlisted(&self, ip: &str) -> sqlx::Result<bool>;
-    async fn create_user_invite(&self, invite: &crate::models::user::UserInvite) -> sqlx::Result<()>;
+    async fn create_user_invite(&self, invite: &crate::models::user::UserInvite) -> sqlx::Result<i64>;
     async fn get_user_invite(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
     // Unexpired and not exhausted only.
     async fn get_pending_user_invite_by_username(&self, username: &str) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
-    async fn increment_user_invite_uses(&self, id: &str) -> sqlx::Result<()>;
+    async fn increment_user_invite_uses(&self, id: i64) -> sqlx::Result<()>;
     async fn create_password_reset(&self, reset: &crate::models::user::PasswordReset) -> sqlx::Result<()>;
     async fn get_password_reset(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::user::PasswordReset>>;
-    async fn mark_password_reset_used(&self, id: &str) -> sqlx::Result<()>;
-    async fn create_email_verification(&self, id: &str, user_id: i64, email: &str, token_hash: &str, created_at: i64, expires_at: i64) -> sqlx::Result<()>;
+    async fn mark_password_reset_used(&self, id: i64) -> sqlx::Result<()>;
+    async fn create_email_verification(&self, user_id: i64, email: &str, token_hash: &str, created_at: i64, expires_at: i64) -> sqlx::Result<()>;
     // The email verification methods above act on user_type 'user' rows; admin address changes use these.
-    async fn create_admin_email_verification(&self, id: &str, admin_id: i64, purpose: &str, email: &str, token_hash: &str, created_at: i64, expires_at: i64) -> sqlx::Result<()>;
+    async fn create_admin_email_verification(&self, admin_id: i64, purpose: &str, email: &str, token_hash: &str, created_at: i64, expires_at: i64) -> sqlx::Result<()>;
     // (admin_id, purpose, email, expires_at, used); None when no admin row has this token.
     async fn get_admin_email_verification(&self, token_hash: &str) -> sqlx::Result<Option<(i64, String, String, i64, bool)>>;
     // set_admin_email and set_admin_username return false when another admin holds the value.
@@ -8629,13 +8700,13 @@ pub trait HandlerDb: Send + Sync {
     // Ends every session of the admin and returns how many.
     async fn delete_admin_sessions(&self, admin_id: i64) -> sqlx::Result<i64>;
     async fn delete_tokens_by_owner(&self, owner_type: &str, owner_id: i64) -> sqlx::Result<()>;
-    async fn create_admin_invite(&self, invite: &crate::models::admin::AdminInvite) -> sqlx::Result<()>;
+    async fn create_admin_invite(&self, invite: &crate::models::admin::AdminInvite) -> sqlx::Result<i64>;
     async fn list_admin_invites(&self, created_by: i64) -> sqlx::Result<Vec<crate::models::admin::AdminInvite>>;
     async fn get_admin_invite(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::admin::AdminInvite>>;
     // Counts one use atomically; false when the invite is no longer usable.
-    async fn use_admin_invite(&self, id: &str, now: i64) -> sqlx::Result<bool>;
+    async fn use_admin_invite(&self, id: i64, now: i64) -> sqlx::Result<bool>;
     // Removes the caller's own invite; false when there is none.
-    async fn delete_admin_invite(&self, id: &str, created_by: i64) -> sqlx::Result<bool>;
+    async fn revoke_admin_invite(&self, id: i64, created_by: i64) -> sqlx::Result<bool>;
 
     // User moderation
     async fn list_users(&self) -> sqlx::Result<Vec<crate::models::user::User>>;
@@ -8661,8 +8732,8 @@ pub trait HandlerDb: Send + Sync {
     // Ends every session of the user and returns how many.
     async fn revoke_user_sessions(&self, user_id: i64) -> sqlx::Result<i64>;
     async fn list_user_invites(&self) -> sqlx::Result<Vec<crate::models::user::UserInvite>>;
-    async fn get_user_invite_by_id(&self, id: &str) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
-    async fn delete_user_invite(&self, id: &str) -> sqlx::Result<()>;
+    async fn get_user_invite_by_id(&self, id: i64) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
+    async fn revoke_user_invite(&self, id: i64) -> sqlx::Result<()>;
 
     // Settings and profile
     async fn update_user_settings(&self, user: &crate::models::user::User) -> sqlx::Result<()>;
