@@ -29,7 +29,6 @@ The schema and code below are a starting implementation, not a contract. In a pr
 
 - **Tables:** `rate_limits`, `password_resets`, `email_verifications`, the invite tables and `custom_domains` are shaped differently
 - **Password lifecycle:** `must_change_password` and password expiry are not implemented
-- **Account lockout:** soft, hard and permanent locks through `login_failures` and `account_locks`
 - **Org settings:** `website`, `location`, `visibility`, `require_2fa`, `show_members`, and the optional member-removal `reason`
 
 ---
@@ -463,6 +462,24 @@ CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_source ON user_sessions(source);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_idp ON user_sessions(source, idp_sid, idp_sub);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS login_failures (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- user or admin
+    account_kind TEXT NOT NULL,
+    -- users.id or admins.id
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_failures_account ON login_failures(account_kind, account_id, created_at);
+
+CREATE TABLE IF NOT EXISTS account_locks (
+    account_kind TEXT NOT NULL,
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    PRIMARY KEY (account_kind, account_id)
+);
 
 CREATE TABLE IF NOT EXISTS password_resets (
     id          TEXT PRIMARY KEY,
@@ -1403,6 +1420,13 @@ func checkNameShape(n string) error {
         return errors.New("username must be 2-39 characters: a-z, 0-9 and single hyphens, not at the start or end")
     }
     return nil
+}
+
+// LockedAccount is one entry of the locked-accounts list; LockedUntil is nil for a permanent lock.
+type LockedAccount struct {
+    Kind        string `db:"account_kind" json:"kind"`
+    ID          int64  `db:"account_id" json:"id"`
+    LockedUntil *int64 `db:"locked_until" json:"locked_until"`
 }
 
 type User struct {
@@ -2442,6 +2466,8 @@ type Handler struct {
     AdminPath  string
     // security.encryption_key, 32 bytes; encrypts TOTP secrets
     EncryptionKey []byte
+    // TrustedIP reports an allowlisted address, which account lockout never counts; nil = none
+    TrustedIP func(*http.Request) bool
     // Per-identifier login budget, on top of the per-IP RateLimit middleware.
     LoginIDs middleware.Window
 }
@@ -2924,6 +2950,17 @@ type Store interface {
     UserPermissions(ctx context.Context, userID int64) ([]string, error)
     ListUserSessions(ctx context.Context, userID int64) ([]model.UserSession, error)
     RecordUserLogin(ctx context.Context, userID, at int64, success bool) error
+    // Account lockout; kind is "user" or "admin". LockAccount writes the account row's
+    // locked_until, LockAccountPermanently the account_locks row, and ClearLoginFailures
+    // removes the failures, the permanent lock and locked_until.
+    AccountLock(ctx context.Context, kind string, id int64) (lockedUntil int64, permanent bool, err error)
+    RecordLoginFailure(ctx context.Context, kind string, id, at int64) error
+    CountLoginFailures(ctx context.Context, kind string, id, since int64) (int, error)
+    LockAccount(ctx context.Context, kind string, id, until int64) error
+    LockAccountPermanently(ctx context.Context, kind string, id, at int64) error
+    ClearLoginFailures(ctx context.Context, kind string, id int64) error
+    // ListLockedAccounts returns permanent locks and timed locks still running at now.
+    ListLockedAccounts(ctx context.Context, now int64) ([]model.LockedAccount, error)
     // ListLoginEvents and ListAPIUsage return the newest rows first, at most limit.
     ListLoginEvents(ctx context.Context, userID int64, limit int) ([]model.LoginEvent, error)
     ListAPIUsage(ctx context.Context, userID int64, limit int) ([]model.UsageDay, error)
@@ -3030,6 +3067,7 @@ and `POST {base}/profile/token/existing`; the two POSTs reauthenticate and take
 package handler
 
 import (
+    "cmp"
     "context"
     "encoding/json"
     "crypto/rand"
@@ -3137,13 +3175,41 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
     adminOK := model.CheckPassword(adminHash, req.Password)
     userOK := model.CheckPassword(userHash, req.Password)
 
+    // A locked account cannot sign in, whatever password was sent.
+    adminLock, userLock := "", ""
+    if admin != nil {
+        if adminLock, err = h.lockMessage(r.Context(), model.UserTypeAdmin, admin.ID); err != nil {
+            writeInternal(w)
+            return
+        }
+    }
+    if user != nil {
+        if userLock, err = h.lockMessage(r.Context(), model.UserTypeUser, user.ID); err != nil {
+            writeInternal(w)
+            return
+        }
+    }
+
     switch {
-    case admin != nil && !admin.Disabled && admin.PasswordHash != "" && adminOK:
+    case admin != nil && adminLock == "" && !admin.Disabled && admin.PasswordHash != "" && adminOK:
         h.loginAdmin(w, r, admin)
-    case user != nil && user.PasswordHash != "" && userOK:
+    case user != nil && userLock == "" && user.PasswordHash != "" && userOK:
         h.loginUser(w, r, user)
+    case adminLock != "" || userLock != "":
+        middleware.RecordAuthFailure(clientIP(r), "")
+        writeErr(w, http.StatusForbidden, "ACCOUNT_LOCKED", cmp.Or(adminLock, userLock))
     default:
+        if admin != nil {
+            if err := h.recordLoginFailure(r, model.UserTypeAdmin, admin.ID); err != nil {
+                writeInternal(w)
+                return
+            }
+        }
         if user != nil {
+            if err := h.recordLoginFailure(r, model.UserTypeUser, user.ID); err != nil {
+                writeInternal(w)
+                return
+            }
             if err := h.DB.RecordUserLogin(r.Context(), user.ID, time.Now().Unix(), false); err != nil {
                 writeInternal(w)
                 return
@@ -3164,6 +3230,10 @@ func (h *Handler) loginAdmin(w http.ResponseWriter, r *http.Request, admin *mode
 
 // finishAdminLogin issues the admin session (web) or login token (API); extra is merged into the body.
 func (h *Handler) finishAdminLogin(w http.ResponseWriter, r *http.Request, admin *model.Admin, extra map[string]any) {
+    if err := h.DB.ClearLoginFailures(r.Context(), model.UserTypeAdmin, admin.ID); err != nil {
+        writeInternal(w)
+        return
+    }
     if isAPIRequest(r) {
         token, err := h.issueLoginToken(r, "admin", model.TokenPrefixAdmin, admin.ID)
         if err != nil {
@@ -3234,6 +3304,10 @@ func (h *Handler) loginUser(w http.ResponseWriter, r *http.Request, user *model.
 
 // finishUserLogin issues the user session (web) or login token (API); extra is merged into the body.
 func (h *Handler) finishUserLogin(w http.ResponseWriter, r *http.Request, user *model.User, extra map[string]any) {
+    if err := h.DB.ClearLoginFailures(r.Context(), model.UserTypeUser, user.ID); err != nil {
+        writeInternal(w)
+        return
+    }
     token := ""
     if isAPIRequest(r) {
         var err error
@@ -5217,6 +5291,11 @@ func (h *Handler) UserPasswordResetConfirm(w http.ResponseWriter, r *http.Reques
         writeInternal(w)
         return
     }
+    // A reset lifts any lockout.
+    if err := h.DB.ClearLoginFailures(r.Context(), model.UserTypeUser, reset.UserID); err != nil {
+        writeInternal(w)
+        return
+    }
     // A reset ends every existing session of the account.
     if err := h.DB.DeleteUserSessions(r.Context(), reset.UserID); err != nil {
         writeInternal(w)
@@ -5294,6 +5373,114 @@ func (h *Handler) verifyAdminEmail(w http.ResponseWriter, r *http.Request, token
         return
     }
     writeOK(w, http.StatusOK, map[string]any{"verified": true})
+}
+```
+
+### Account lockout (`src/handler/lockout.go`)
+
+SERVER.md "Account Lockout": users and admins share the thresholds, tracked per account (not per
+IP). 5 failures in 15 minutes lock for 15 minutes, 10 in 1 hour for 1 hour, 15 in 24 hours until
+an admin unlock or a password reset. A timed lock is the account row's `locked_until`; a
+permanent one is its `account_locks` row. A success deletes both. `Handler.TrustedIP` reports the
+project's allowlisted addresses, which are never locked.
+
+Routes, both under `middleware.RequireAdmin`, `{a}` as in the management handler:
+`GET {a}/security/locked-accounts` (`LockedAccounts`) and
+`DELETE /api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}`
+(`LockedAccountUnlock`; web form `POST {a}/security/locked-accounts/{kind}/{id}/unlock`).
+
+```go
+package handler
+
+import (
+    "context"
+    "fmt"
+    "net/http"
+    "strconv"
+    "time"
+
+    "{MODULE}/src/model"
+)
+
+// lockThresholds returns the configured lockout steps, the longest first.
+func (h *Handler) lockThresholds() (permanent, hard, soft lockStep) {
+    c := h.Auth.Lockout
+    soft = lockStep{orDefault(c.SoftAttempts, 5), orDefault(c.SoftWindow, 900), orDefault(c.SoftDuration, 900)}
+    hard = lockStep{orDefault(c.HardAttempts, 10), orDefault(c.HardWindow, 3600), orDefault(c.HardDuration, 3600)}
+    permanent = lockStep{orDefault(c.PermanentAttempts, 15), orDefault(c.PermanentWindow, 86400), 0}
+    return permanent, hard, soft
+}
+
+type lockStep struct{ attempts, window, duration int }
+
+// lockMessage returns "" for an account that may try to sign in.
+func (h *Handler) lockMessage(ctx context.Context, kind string, id int64) (string, error) {
+    until, permanent, err := h.DB.AccountLock(ctx, kind, id)
+    if err != nil {
+        return "", err
+    }
+    if permanent {
+        return "Account locked", nil
+    }
+    left := until - time.Now().Unix()
+    if left <= 0 {
+        return "", nil
+    }
+    return fmt.Sprintf("Too many attempts, try again in %d minutes", (left+59)/60), nil
+}
+
+// recordLoginFailure counts a failed password of an existing account and locks it at a threshold.
+func (h *Handler) recordLoginFailure(r *http.Request, kind string, id int64) error {
+    if h.TrustedIP != nil && h.TrustedIP(r) {
+        return nil
+    }
+    ctx, now := r.Context(), time.Now().Unix()
+    if err := h.DB.RecordLoginFailure(ctx, kind, id, now); err != nil {
+        return err
+    }
+    permanent, hard, soft := h.lockThresholds()
+    for _, step := range []lockStep{permanent, hard, soft} {
+        n, err := h.DB.CountLoginFailures(ctx, kind, id, now-int64(step.window))
+        if err != nil {
+            return err
+        }
+        if n < step.attempts {
+            continue
+        }
+        if step.duration == 0 {
+            return h.DB.LockAccountPermanently(ctx, kind, id, now)
+        }
+        return h.DB.LockAccount(ctx, kind, id, now+int64(step.duration))
+    }
+    return nil
+}
+
+// LockedAccounts handles GET .../security/locked-accounts.
+func (h *Handler) LockedAccounts(w http.ResponseWriter, r *http.Request) {
+    accounts, err := h.DB.ListLockedAccounts(r.Context(), time.Now().Unix())
+    if err != nil {
+        writeInternal(w)
+        return
+    }
+    if accounts == nil {
+        accounts = []model.LockedAccount{}
+    }
+    writeOK(w, http.StatusOK, map[string]any{"accounts": accounts})
+}
+
+// LockedAccountUnlock handles DELETE .../security/locked-accounts/{kind}/{id}.
+func (h *Handler) LockedAccountUnlock(w http.ResponseWriter, r *http.Request) {
+    kind := pathParam(r, "kind")
+    id, err := strconv.ParseInt(pathParam(r, "id"), 10, 64)
+    if err != nil || (kind != model.UserTypeUser && kind != model.UserTypeAdmin) {
+        writeNotFound(w)
+        return
+    }
+    if err := h.DB.ClearLoginFailures(r.Context(), kind, id); err != nil {
+        writeInternal(w)
+        return
+    }
+    writeOK(w, http.StatusOK, nil)
 }
 ```
 
@@ -8523,6 +8710,18 @@ type AuthConfig struct {
     // default: 300 (5m); seconds, 60-900: user.auth.partial_session_ttl
     PartialSessionTTL int
     Domains           DomainsConfig
+    // security.account_lockout; a zero value takes the default
+    Lockout LockoutConfig
+}
+
+// LockoutConfig holds attempts and, in seconds, the windows and durations.
+type LockoutConfig struct {
+    // default: 5 in 900, locked 900
+    SoftAttempts, SoftWindow, SoftDuration int
+    // default: 10 in 3600, locked 3600
+    HardAttempts, HardWindow, HardDuration int
+    // default: 15 in 86400, locked until unlock or reset
+    PermanentAttempts, PermanentWindow int
 }
 
 type DomainsConfig struct {
@@ -8744,6 +8943,17 @@ func (s *stubStore) GetUserByEmail(ctx context.Context, email string) (*model.Us
 }
 
 func (s *stubStore) RecordUserLogin(context.Context, int64, int64, bool) error { return nil }
+
+func (s *stubStore) AccountLock(context.Context, string, int64) (int64, bool, error) {
+    return 0, false, nil
+}
+func (s *stubStore) RecordLoginFailure(context.Context, string, int64, int64) error { return nil }
+func (s *stubStore) CountLoginFailures(context.Context, string, int64, int64) (int, error) {
+    return 0, nil
+}
+func (s *stubStore) LockAccount(context.Context, string, int64, int64) error            { return nil }
+func (s *stubStore) LockAccountPermanently(context.Context, string, int64, int64) error { return nil }
+func (s *stubStore) ClearLoginFailures(context.Context, string, int64) error            { return nil }
 
 func (s *stubStore) RoleExists(_ context.Context, name string) (bool, error) {
     return name == "admin" || name == "moderator" || name == "user", nil
@@ -9753,6 +9963,78 @@ func TestUserRoleAssignsOnlyKnownRoles(t *testing.T) {
     }
     if code := put(`{"role":"moderator"}`); code != http.StatusOK || store.role != "moderator" {
         t.Fatalf("known role: status = %d, stored %q", code, store.role)
+    }
+}
+```
+
+### Account lockout (`src/handler/lockout_test.go`)
+
+```go
+package handler
+
+import (
+    "context"
+    "net/http"
+    "testing"
+
+    "{MODULE}/src/model"
+)
+
+// lockStore keeps the failures and locks of one account in memory.
+type lockStore struct {
+    stubStore
+    failures  []int64
+    until     int64
+    permanent bool
+}
+
+func (s *lockStore) AccountLock(context.Context, string, int64) (int64, bool, error) {
+    return s.until, s.permanent, nil
+}
+
+func (s *lockStore) RecordLoginFailure(_ context.Context, _ string, _, at int64) error {
+    s.failures = append(s.failures, at)
+    return nil
+}
+
+func (s *lockStore) CountLoginFailures(_ context.Context, _ string, _, since int64) (int, error) {
+    n := 0
+    for _, at := range s.failures {
+        if at >= since {
+            n++
+        }
+    }
+    return n, nil
+}
+
+func (s *lockStore) LockAccount(_ context.Context, _ string, _, until int64) error {
+    s.until = until
+    return nil
+}
+
+func (s *lockStore) LockAccountPermanently(context.Context, string, int64, int64) error {
+    s.permanent = true
+    return nil
+}
+
+func TestLoginLockout(t *testing.T) {
+    user := &model.User{ID: 7, Username: "alice", PasswordHash: mustHash(t, "correct-horse-battery-staple")}
+    store := &lockStore{stubStore: stubStore{userByLogin: func(context.Context, string) (*model.User, error) {
+        return user, nil
+    }}}
+    h := newTestHandler(store)
+
+    for range 5 {
+        w := postJSON(h.Login, "/server/auth/login", `{"identifier":"alice","password":"wrong-password"}`)
+        if w.Code != http.StatusUnauthorized {
+            t.Fatalf("failed login: status %d", w.Code)
+        }
+    }
+    // a fresh handler has an empty per-identifier rate budget, so only the account lock remains
+    h = newTestHandler(store)
+    w := postJSON(h.Login, "/server/auth/login", `{"identifier":"alice","password":"correct-horse-battery-staple"}`)
+    if w.Code != http.StatusForbidden || decodeEnvelope(t, w)["error"] != "ACCOUNT_LOCKED" {
+        t.Fatalf("locked login: status %d body %s", w.Code, w.Body.String())
     }
 }
 ```

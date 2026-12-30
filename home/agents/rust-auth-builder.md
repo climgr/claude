@@ -29,7 +29,6 @@ The schema and code below are a starting implementation, not a contract. In a pr
 
 - **Tables:** `rate_limits`, `password_resets`, `email_verifications`, the invite tables and `custom_domains` are shaped differently
 - **Password lifecycle:** `must_change_password` and password expiry are not implemented
-- **Account lockout:** soft, hard and permanent locks through `login_failures` and `account_locks`
 - **Org settings:** `website`, `location`, `visibility`, `require_2fa`, `show_members`, and the optional member-removal `reason`
 
 ---
@@ -469,6 +468,24 @@ CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_source ON user_sessions(source);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_idp ON user_sessions(source, idp_sid, idp_sub);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS login_failures (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- user or admin
+    account_kind TEXT NOT NULL,
+    -- users.id or admins.id
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_failures_account ON login_failures(account_kind, account_id, created_at);
+
+CREATE TABLE IF NOT EXISTS account_locks (
+    account_kind TEXT NOT NULL,
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    PRIMARY KEY (account_kind, account_id)
+);
 
 CREATE TABLE IF NOT EXISTS password_resets (
     id          TEXT PRIMARY KEY,
@@ -1522,6 +1539,16 @@ pub struct User {
     pub role: String,
     // true when the account has an active TOTP secret or passkey, computed by the store
     pub two_factor_enabled: bool,
+}
+
+// One entry of the locked-accounts list; locked_until is None for a permanent lock.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct LockedAccount {
+    #[sqlx(rename = "account_kind")]
+    pub kind: String,
+    #[sqlx(rename = "account_id")]
+    pub id: i64,
+    pub locked_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -2855,6 +2882,7 @@ use crate::handlers::response::{
 };
 use axum::extract::OriginalUri;
 
+use crate::handlers::lockout::{lock_message, record_login_failure};
 use crate::handlers::user_auth::start_user_session;
 use crate::middlewares::auth::AdminId;
 use crate::models::admin::{Admin, AdminSession};
@@ -2984,9 +3012,25 @@ pub async fn login(
         &body.password,
     );
 
+    let admin_id = admin.as_ref().map(|a| a.id);
     let user_id = user.as_ref().map(|u| u.id);
+    // A locked account cannot sign in, whatever password was sent.
+    let mut admin_lock = None;
+    if let Some(id) = admin_id {
+        let Ok(lock) = lock_message(&state, USER_TYPE_ADMIN, id).await else {
+            return server_error();
+        };
+        admin_lock = lock;
+    }
+    let mut user_lock = None;
+    if let Some(id) = user_id {
+        let Ok(lock) = lock_message(&state, USER_TYPE_USER, id).await else {
+            return server_error();
+        };
+        user_lock = lock;
+    }
     if let Some(admin) = admin {
-        if admin_ok && admin.enabled && !admin.password_hash.is_empty() {
+        if admin_lock.is_none() && admin_ok && admin.enabled && !admin.password_hash.is_empty() {
             if let Some(res) = require_second_factor(&state, api, USER_TYPE_ADMIN, admin.id).await {
                 return res;
             }
@@ -2994,21 +3038,32 @@ pub async fn login(
         }
     }
     if let Some(user) = user {
-        // Not-yet-activated and suspended accounts get the same answer as a bad password.
-        if user_ok && !user.password_hash.is_empty() && user.enabled && user.account_status != "deleted" && user.purge_after.is_none() {
+        // Not-yet-activated and disabled accounts get the same answer as a bad password.
+        if user_lock.is_none() && user_ok && !user.password_hash.is_empty() && user.enabled && user.account_status != "deleted" && user.purge_after.is_none() {
             if let Some(res) = require_second_factor(&state, api, USER_TYPE_USER, user.id).await {
                 return res;
             }
             return finish_user_login(&state, &headers, peer, api, user, safe_redirect(query.get("redirect"), "/users"), None).await;
         }
     }
-    if let Some(id) = user_id {
-        if state.db.record_user_login(id, chrono::Utc::now().timestamp(), false).await.is_err() {
+    let ip = request_ip(&headers, peer);
+    // A failed password login counts against the same per-IP budget.
+    crate::middlewares::auth::record_auth_failure(&ip, "");
+    if let Some(message) = admin_lock.or(user_lock) {
+        return err(StatusCode::FORBIDDEN, "ACCOUNT_LOCKED", &message);
+    }
+    if let Some(id) = admin_id {
+        if record_login_failure(&state, &ip, USER_TYPE_ADMIN, id).await.is_err() {
             return server_error();
         }
     }
-    // A failed password login counts against the same per-IP budget.
-    crate::middlewares::auth::record_auth_failure(&request_ip(&headers, peer), "");
+    if let Some(id) = user_id {
+        if record_login_failure(&state, &ip, USER_TYPE_USER, id).await.is_err()
+            || state.db.record_user_login(id, chrono::Utc::now().timestamp(), false).await.is_err()
+        {
+            return server_error();
+        }
+    }
     err(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", INVALID_CREDENTIALS)
 }
 
@@ -3029,6 +3084,9 @@ pub(crate) async fn finish_admin_login(
     admin: Admin,
     remaining: Option<i64>,
 ) -> Response {
+    if state.db.clear_login_failures(USER_TYPE_ADMIN, admin.id).await.is_err() {
+        return server_error();
+    }
     if api {
         let Some(token) = issue_login_token(state, "admin", TOKEN_PREFIX_ADMIN, admin.id).await else {
             return server_error();
@@ -3094,6 +3152,9 @@ pub(crate) async fn finish_user_login(
     redirect: String,
     remaining: Option<i64>,
 ) -> Response {
+    if state.db.clear_login_failures(USER_TYPE_USER, user.id).await.is_err() {
+        return server_error();
+    }
     if state.db.record_user_login(user.id, chrono::Utc::now().timestamp(), true).await.is_err() {
         return server_error();
     }
@@ -5186,6 +5247,10 @@ pub async fn confirm_password_reset(
     if state.db.mark_password_reset_used(&reset.id).await.is_err() {
         return server_error();
     }
+    // A reset lifts any lockout.
+    if state.db.clear_login_failures(crate::models::mfa::USER_TYPE_USER, reset.user_id).await.is_err() {
+        return server_error();
+    }
     // A reset ends every existing session of the account.
     if state.db.delete_user_sessions(reset.user_id).await.is_err() {
         return server_error();
@@ -5258,6 +5323,102 @@ async fn verify_admin_email(state: &AppState, token_hash: &str, now: i64) -> Res
         return server_error();
     }
     ok(json!({"verified": true}))
+}
+```
+
+### Account lockout (`src/handlers/lockout.rs`)
+
+SERVER.md "Account Lockout": users and admins share the thresholds, tracked per account (not per
+IP). 5 failures in 15 minutes lock for 15 minutes, 10 in 1 hour for 1 hour, 15 in 24 hours until
+an admin unlock or a password reset. A timed lock is the account row's `locked_until`; a
+permanent one is its `account_locks` row. A success deletes both. An allowlisted IP is never
+counted.
+
+Routes, both under `require_admin`: `GET /server/{admin_path}/security/locked-accounts`
+(`locked_accounts`, plus its `/api/{api_version}` mirror) and
+`DELETE /api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}`
+(`unlock_account`; web form `POST .../locked-accounts/{kind}/{id}/unlock`).
+
+```rust
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+};
+use serde_json::json;
+use std::sync::Arc;
+
+use crate::handlers::response::{err, ok, ok_empty, server_error};
+use crate::models::mfa::{USER_TYPE_ADMIN, USER_TYPE_USER};
+use crate::state::AppState;
+
+struct LockStep {
+    attempts: i64,
+    window: i64,
+    // 0 = permanent
+    duration: i64,
+}
+
+// The configured lockout steps, the longest first. A zero value takes the default.
+fn lock_steps(state: &AppState) -> [LockStep; 3] {
+    let c = &state.cfg.server.auth.lockout;
+    let or = |v: i64, d: i64| if v > 0 { v } else { d };
+    [
+        LockStep { attempts: or(c.permanent_attempts, 15), window: or(c.permanent_window, 86400), duration: 0 },
+        LockStep { attempts: or(c.hard_attempts, 10), window: or(c.hard_window, 3600), duration: or(c.hard_duration, 3600) },
+        LockStep { attempts: or(c.soft_attempts, 5), window: or(c.soft_window, 900), duration: or(c.soft_duration, 900) },
+    ]
+}
+
+// lock_message is None for an account that may try to sign in.
+pub(crate) async fn lock_message(state: &AppState, kind: &str, id: i64) -> sqlx::Result<Option<String>> {
+    let (until, permanent) = state.db.account_lock(kind, id).await?;
+    if permanent {
+        return Ok(Some("Account locked".to_string()));
+    }
+    let left = until - chrono::Utc::now().timestamp();
+    if left <= 0 {
+        return Ok(None);
+    }
+    Ok(Some(format!("Too many attempts, try again in {} minutes", (left + 59) / 60)))
+}
+
+// record_login_failure counts a failed password of an existing account and locks it at a threshold.
+pub(crate) async fn record_login_failure(state: &AppState, ip: &str, kind: &str, id: i64) -> sqlx::Result<()> {
+    if state.db.is_ip_allowlisted(ip).await? {
+        return Ok(());
+    }
+    let now = chrono::Utc::now().timestamp();
+    state.db.record_login_failure(kind, id, now).await?;
+    for step in lock_steps(state) {
+        if state.db.count_login_failures(kind, id, now - step.window).await? < step.attempts {
+            continue;
+        }
+        if step.duration == 0 {
+            return state.db.lock_account_permanently(kind, id, now).await;
+        }
+        return state.db.lock_account(kind, id, now + step.duration).await;
+    }
+    Ok(())
+}
+
+// GET .../security/locked-accounts
+pub async fn locked_accounts(State(state): State<Arc<AppState>>) -> Response {
+    match state.db.list_locked_accounts(chrono::Utc::now().timestamp()).await {
+        Ok(accounts) => ok(json!({ "accounts": accounts })),
+        Err(_) => server_error(),
+    }
+}
+
+// DELETE .../security/locked-accounts/{kind}/{id}
+pub async fn unlock_account(State(state): State<Arc<AppState>>, Path((kind, id)): Path<(String, i64)>) -> Response {
+    if kind != USER_TYPE_USER && kind != USER_TYPE_ADMIN {
+        return err(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found");
+    }
+    match state.db.clear_login_failures(&kind, id).await {
+        Ok(()) => ok_empty(),
+        Err(_) => server_error(),
+    }
 }
 ```
 
@@ -8181,6 +8342,18 @@ pub trait HandlerDb: Send + Sync {
     async fn delete_user_session(&self, id: &str) -> sqlx::Result<()>;
     // Removes every session of one user.
     async fn delete_user_sessions(&self, user_id: i64) -> sqlx::Result<()>;
+    // Account lockout; kind is "user" or "admin". account_lock returns (locked_until or 0,
+    // permanent). lock_account writes the account row's locked_until, lock_account_permanently the
+    // account_locks row, and clear_login_failures removes failures, the lock and locked_until.
+    async fn account_lock(&self, kind: &str, id: i64) -> sqlx::Result<(i64, bool)>;
+    async fn record_login_failure(&self, kind: &str, id: i64, at: i64) -> sqlx::Result<()>;
+    async fn count_login_failures(&self, kind: &str, id: i64, since: i64) -> sqlx::Result<i64>;
+    async fn lock_account(&self, kind: &str, id: i64, until: i64) -> sqlx::Result<()>;
+    async fn lock_account_permanently(&self, kind: &str, id: i64, at: i64) -> sqlx::Result<()>;
+    async fn clear_login_failures(&self, kind: &str, id: i64) -> sqlx::Result<()>;
+    // Permanent locks and timed locks still running at now.
+    async fn list_locked_accounts(&self, now: i64) -> sqlx::Result<Vec<crate::models::user::LockedAccount>>;
+    async fn is_ip_allowlisted(&self, ip: &str) -> sqlx::Result<bool>;
     async fn create_user_invite(&self, invite: &crate::models::user::UserInvite) -> sqlx::Result<()>;
     async fn get_user_invite(&self, token_hash: &str) -> sqlx::Result<Option<crate::models::user::UserInvite>>;
     // Unexpired and not exhausted only.
@@ -8915,6 +9088,23 @@ pub struct AuthConfig {
     // security.encryption_key, 32 bytes; encrypts TOTP secrets
     pub encryption_key: Vec<u8>,
     pub domains: DomainsConfig,
+    // security.account_lockout; a zero value takes the default
+    pub lockout: LockoutConfig,
+}
+
+// Attempts and, in seconds, the windows and durations of account lockout (defaults: 5 in 900
+// locks 900, 10 in 3600 locks 3600, 15 in 86400 locks until unlock or reset).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LockoutConfig {
+    pub soft_attempts: i64,
+    pub soft_window: i64,
+    pub soft_duration: i64,
+    pub hard_attempts: i64,
+    pub hard_window: i64,
+    pub hard_duration: i64,
+    pub permanent_attempts: i64,
+    pub permanent_window: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -9122,6 +9312,8 @@ pub fn test_router(state: Arc<AppState>) -> Router {
                 .layer(middleware::from_fn_with_state(state.clone(), require_admin)),
         )
         .route("/api/v1/server/auth/register", post(user_auth::register))
+        // no route limiter here, so the account lockout is what answers
+        .route("/api/v1/server/auth/login", post(admin_auth::login))
         .route(
             "/api/v1/users/tokens",
             post(token::create_token)
@@ -9582,6 +9774,33 @@ async fn register_happy_path_creates_session() {
     assert!(cookie.contains("Secure"));
     assert!(cookie.contains("SameSite=Strict"));
     assert!(cookie.contains("Path=/"));
+}
+
+#[tokio::test]
+async fn login_locks_the_account_after_five_failures() {
+    let state = test_state().await;
+    let app = test_router(state);
+    call(
+        &app,
+        json_post(
+            "/api/v1/server/auth/register",
+            register_body("locky", "locky@test.local", "hunter2-hunter2"),
+            None,
+        ),
+    )
+    .await;
+
+    // the per-identifier rate budget is separate for the username and the email
+    let attempts = ["locky", "locky", "locky", "locky", "locky@test.local"];
+    for identifier in attempts {
+        let body = json!({"identifier": identifier, "password": "wrong-password-here"});
+        let res = call(&app, json_post("/api/v1/server/auth/login", body, None)).await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    }
+    let body = json!({"identifier": "locky@test.local", "password": "hunter2-hunter2"});
+    let res = call(&app, json_post("/api/v1/server/auth/login", body, None)).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(res.body["error"], json!("ACCOUNT_LOCKED"));
 }
 
 #[tokio::test]
