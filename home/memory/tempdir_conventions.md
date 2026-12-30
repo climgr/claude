@@ -19,7 +19,7 @@ ${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-X
 
 - `${TMPDIR:-$HOME/.local/tmp}` — always use the env var with this fallback; never hardcode `/tmp`
 - `{project_org}/{internal_name}/` — `$PROJECT_TMP_DIR`: ONE stable root per project, never a per-run project root; identifiable and cleanable by project
-- `runs/{internal_name}-XXXXXX` (or `runs/{run-id}/`) — a disposable per-run directory, always under `$PROJECT_TMP_DIR/runs/`: let `mktemp` fill the six trailing `X` itself; the 8-character `/dev/urandom` suffix is for container, instance and VM names (`--name`), never for directories. Remove it when the run ends
+- `runs/{internal_name}-XXXXXX` (or `runs/{run-id}/`) — a disposable per-run directory, always under `$PROJECT_TMP_DIR/runs/`: let `mktemp` fill the six trailing `X` itself; the 8-character `/dev/urandom` suffix is for container, instance and VM names (`--name`), never for directories. Remove it when the run ends, except that a failed API snapshot comparison keeps its run directory for review
 - Everything else a project keeps lives in fixed subdirectories of `$PROJECT_TMP_DIR`, never in the checkout: `go/bin/` (debug binaries), `go/release/` (production binaries), `go/mod/` and `go/build/` (Go caches), `rust/bin/`, `rust/release/`, `rust/cargo/`, `rust/rustup/`, `rust/sccache/` (Rust), `android/build/` and `android/gradle/` (Android)
 - Build output, caches and generated files are never created in the checkout (`binaries/`, `releases/`, `build/`, `dist/`, `out/`, `tmp/`, `temp/` do not exist in a project). Only CI may stage in its disposable job workspace under `binaries/`: the upload-only release assets and the files one job hands to a later job; it removes them after upload and never commits them
 
