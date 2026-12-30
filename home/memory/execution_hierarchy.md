@@ -215,6 +215,10 @@ When a service needs a host-level nginx reverse proxy, generate the vhost at `/e
 
 Never hardcode `/tmp`; use `${TMPDIR:-$HOME/.local/tmp}`; always `{project_org}/{internal_name}/` rooted (runs under `runs/`) — see `tempdir_conventions.md`.
 
+## Container-Written Files
+
+A CI step or script that mounts a host directory into a container leaves it removable by the user that cleans it: the container runs as that user (`--user "$(id -u):$(id -g)"`), or, when it must run as root or a service account, it removes or `chown`s the files back from inside a container before it exits (in the cleanup trap).
+
 ## Image Cleanup
 
 - An image this project built is removed once the task no longer needs it (`:latest` from `make docker` included), unless the user asked to keep it

@@ -96,7 +96,7 @@ Applies to: native windowed applications on Linux, macOS, Windows.
 Never left open for lack of a desktop: start, layout, resize, input and theme are verified in a container (or Incus VM) on a virtual display, on both backends.
 - **X11:** `Xvfb`; resize with `xdotool windowsize`, read with `xdotool getwindowgeometry`, capture with ImageMagick `import -window root`
 - **Wayland:** `sway` with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`, `WLR_LIBINPUT_NO_DEVICES=1` in a `--cap-add SYS_NICE` container; resize with `swaymsg resize set`, read `swaymsg -t get_tree`, capture with `grim`
-- Rendering is software (`mesa-dri-gallium`, `mesa-vulkan-swrast`); a missing tool is installed in the disposable test container
+- Rendering is software (Alpine `mesa-dri-gallium`, `mesa-vulkan-swrast`; Debian `libgl1-mesa-dri`, `mesa-vulkan-drivers`); the `casjaysdev/{go,rust,blood}` toolchain images carry these tools, and a missing one is installed in the disposable test container
 - Assert the window geometry after each resize and look at the screenshots; real GPU drivers and macOS/Windows window systems are reported as outside this, never kept as an open task
 
 ### Platform behavior

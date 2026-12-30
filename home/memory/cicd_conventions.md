@@ -723,7 +723,7 @@ The security jobs within `ci.yml` always run on push, pull_request, and the week
 | `vuln-scan` (Node) | npm audit | `package-lock.json` present | `npm audit --audit-level=high` |
 | `image-scan` | Trivy | Dockerfile present | See per-provider examples below |
 
-A critical or high CVE in a direct dependency is a hard build failure — not a warning. `image-scan` is also a host-runner job. The `image-scan` job requires the image to be built first; run it after `docker/build-push-action` in the same job or declare `needs: build`.
+A critical or high CVE in a direct dependency is a hard build failure — not a warning. `image-scan` is also a host-runner job. Its build ships nothing: it uses `docker build --pull --no-cache` with no build args, so it scans current packages. The `image-scan` job requires the image to be built first; run it after `docker/build-push-action` in the same job or declare `needs: build`.
 
 **Trivy invocation per provider** — always use the Docker image, never `wget` a release binary (versions disappear from releases):
 
