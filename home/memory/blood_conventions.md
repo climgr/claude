@@ -42,7 +42,7 @@ Gate: `blood check`, `blood lint`, `blood test`, plus `shellcheck` and `shfmt` o
 
 ## Targets and linkage
 
-Linux x64 and arm64 are required, built static (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` with `--release --target`) and checked to have no dynamic dependency. macOS and Windows are built when the project declares them and can test them; add every other declared target the current target guide supports.
+Linux x64 and arm64 are required, built static (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` with `--release --target`) and checked to have no dynamic dependency. Every other target is published only when IDEA.md declares it, Blood supports it and it can be tested. FreeBSD, NetBSD and OpenBSD had no Blood target when last researched: not offering them is no gap, and support is added when Blood adds it.
 
 ## Generated sources
 
