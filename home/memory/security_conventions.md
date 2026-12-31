@@ -248,7 +248,7 @@ Security is first-class from day one — never bolted on after. It must also be 
 
 Cross-project rules the shape templates (go/rust `SERVER.md`) carry; details live there.
 
-- **Private paths** — `server.yml`, `secrets.yml`, `server.d/` and other private dirs/files are `0600` (files) / `0700` (dirs), enforced before the config is first read (shape template: PART 8, "Directory Validation Rules")
+- **Private paths** — `server.yml`, `secrets.yml`, `server.d/` and other private dirs/files are `0600` (files) / `0700` (dirs), enforced before the config is first read; a mount root or parent above the app's own directory (`/config`, `/data`, `/etc/{internal_org}`) is never chmod'ed or chown'ed, and a refused chmod or chown warns instead of stopping the server (shape template: PART 8, "Directory Validation Rules")
 - **Generated secrets** — written to `secrets.yml` atomically at `0600`; the audit log records the key name only; never synced across a cluster (shape template: "Secrets File")
 - **systemd unit** — `ProtectSystem=true`, never `full`/`strict`, so `/etc` stays writable for account setup and the privilege drop (shape template: systemd unit)
 - **Client IP** — resolve by walking the proxy chain from the right (nearest hop first); the leftmost entry is never trusted alone (shape template: client IP resolution)
