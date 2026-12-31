@@ -44,8 +44,8 @@ An org or user directory (`~/Projects/{provider}/{org}`, never a repo) is a work
 
 | File | Role | Mutable during work? |
 |------|------|----------------------|
-| **AI.md** | THE HOW — implementation spec, readonly copy of the type template (go/, rust/ or blood/). Never modified after initial copy. Placeholders resolve from IDEA.md at runtime. When the template is updated in claudemgr, re-copy this file — no merge needed because it was never touched. | No |
-| **SPEC.md** | Optional. Project-specific rule overrides, and the technical contracts of IDEA.md features AI.md has no contract for — the only place where project rules may differ from the template. Created only when one of those is needed, only from the project plan or the user (never to work around a rule). An explicit SPEC.md override wins over AI.md within its stated scope; AI.md wins over global CLAUDE.md. | Yes — only when adding or changing rule overrides |
+| **AI.md** | THE HOW — implementation spec, readonly copy of the type template (go/, rust/, android/ or blood/). Never modified after initial copy. Placeholders resolve from IDEA.md at runtime. When the template is updated in claudemgr, re-copy this file — no merge needed because it was never touched. | No |
+| **SPEC.md** | Optional. Project-specific rule overrides, and the technical contracts of IDEA.md features AI.md has no contract for — the only place where project rules may differ from the template. Created only when one of those is needed, only from the project plan or the user (never to work around a rule), or when the template itself directs an entry (the temporary `## App reset` override). An explicit SPEC.md override wins over AI.md within its stated scope; AI.md wins over global CLAUDE.md. | Yes — only when adding or changing rule overrides |
 | **IDEA.md** | THE WHAT — project intent, goal, and constraints only. Never the HOW. Three required sections (see below). Its non-goals only scope optional capabilities; they never relax AI.md baseline rules. | Yes |
 | **TODO.AI.md** | AI-owned task list. Required when working on more than 2 items. Completed items are REMOVED in the commit that completes them (not marked done and left); rules: `gitcommit_conventions.md` § TODO.AI.md Completion. | Yes |
 | **TODO.md** | Human-owned task list; AI **must** mark done when completed (leaving unmarked is misleading), never delete/empty entries | Limited |
@@ -139,9 +139,9 @@ Placeholders in AI.md (e.g., `{project_name}`, `{PROJECT_ORG}`) are **reference 
 
 ## Template system
 
-- There are Go, Rust, and Android project templates. When starting a new project, copy the appropriate template as `AI.md`
+- There are Go, Rust, Android and Blood project templates. When starting a new project, copy the appropriate template as `AI.md`
 - The copied `AI.md` is immediately read-only; project-specific values go in `IDEA.md`
-- `SPEC.md` is not created at setup — only when a rule must differ or an IDEA.md feature needs a technical contract
+- `SPEC.md` is not created at setup — only when a rule must differ, an IDEA.md feature needs a technical contract, or the template directs an entry
 - Template updates: re-copy the template over `AI.md` directly (no merge needed — `AI.md` was never modified)
 
 ## First-time setup flow

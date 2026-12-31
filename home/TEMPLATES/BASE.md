@@ -192,7 +192,7 @@ Update these when their subject changes:
 | Build | Build the artifact inside Docker; confirm exit 0 and artifact is produced |
 | Bug fix | Reproduce the bug first, then verify the fix makes it disappear |
 | Configuration | Start with the new config; verify defaults; verify validation rejects bad input |
-| CI/CD | Run the workflow on a branch; verify each job's exit status |
+| CI/CD | Run the workflow (push to `main` or manual dispatch; no branch is pushed for it); verify each job's exit status |
 | Documentation | Render locally; verify links and code samples work |
 
 **Iteration rules:**

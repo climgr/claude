@@ -212,7 +212,7 @@ vuln-scan:
 release:
   stage: release
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?[0-9]+\.[0-9]+\.[0-9]+$/
   script:
     - # build artifacts, checksums, SBOM, publish
 ```
@@ -329,7 +329,7 @@ act -P ubuntu-26.04=catthehacker/ubuntu:act-latest
 - Never skip pushing to CI because `act` passed — always let the real CI run
 - `act` is not available on GitLab, Gitea, or Forgejo — it is GitHub Actions-specific
 - For GitLab CI, use `gitlab-runner exec docker {job}` for local testing
-- For Gitea/Forgejo act runner, there is no standard local test tool — push to a test branch
+- For Gitea/Forgejo act runner, there is no standard local test tool — verify with the real run on `main` or a manual `workflow_dispatch` (no test branch is pushed)
 
 ---
 
@@ -577,7 +577,7 @@ jobs:
 
 GitHub Actions has no native cross-workflow `needs:`. Use branch protection instead:
 
-- `ci.yml` runs on push/PR — branch protection requires it to pass before merge. Because `ci.yml` contains both build/test and security jobs in a single workflow with proper `needs:` ordering, there is no cross-workflow race: `ensure-build-image` gates everything, security jobs run in parallel after the gate, and `build` runs only after `lint` and `test` pass.
+- `ci.yml` runs on push/PR — a pull request from a fork or a bot is merged only when it passes. Because `ci.yml` contains both build/test and security jobs in a single workflow with proper `needs:` ordering, there is no cross-workflow race: `ensure-build-image` gates everything, security jobs run in parallel after the gate, and `build` runs only after `lint` and `test` pass.
 - `release.yml` triggers on tag — by the time a tag is cut, `ci.yml` has already passed on `main` (build + test + security all verified). `release.yml` is self-contained with its own `ensure-build-image` job.
 - `build-toolchain.yml` runs on a monthly schedule — it is independent and does not interact with `ci.yml` or `release.yml` job ordering.
 - Never use `workflow_run` to chain workflows — it is complex, fragile, and bypasses branch protection intent.
@@ -733,7 +733,7 @@ A critical or high CVE in a direct dependency is a hard build failure — not a 
   run: |
     docker run --rm \
       -v /var/run/docker.sock:/var/run/docker.sock \
-      aquasec/trivy:0.70.0 image \
+      aquasec/trivy:latest image \
       --exit-code 1 --severity CRITICAL,HIGH {image}
 ```
 
@@ -741,19 +741,19 @@ A critical or high CVE in a direct dependency is a hard build failure — not a 
 # GitLab CI job
 image-scan:
   stage: security
-  image: aquasec/trivy:0.70.0
+  image: aquasec/trivy:latest
   script:
     - trivy image --exit-code 1 --severity CRITICAL,HIGH {image}
 ```
 
 ```groovy
 // Jenkins declarative pipeline step
-docker.image('aquasec/trivy:0.70.0').inside('--entrypoint="" -v /var/run/docker.sock:/var/run/docker.sock') {
+docker.image('aquasec/trivy:latest').inside('--entrypoint="" -v /var/run/docker.sock:/var/run/docker.sock') {
     sh 'trivy image --exit-code 1 --severity CRITICAL,HIGH {image}'
 }
 ```
 
-Current stable Trivy version: **0.70.0**. Update this when Renovate opens a digest bump PR for `aquasec/trivy`.
+The `:latest` tag above is for readability: a project pins every third-party image in `.gitlab-ci.yml` and the `Jenkinsfile` (`docker run` images included) by digest (`name@sha256:{digest}`), kept current by Renovate `pinDigests`.
 
 See `~/.claude/memory/security_conventions.md` for CVE database paths, pre-commit checks, and the full vulnerability scanning policy.
 
@@ -779,14 +779,10 @@ Verified node24 SHAs as of 2026-10-06. All common `actions/*` and `docker/*` act
 
 ## Branch Protection (Public Repos)
 
-The default branch MUST be protected. Required rules:
-
-- Pull requests required for normal changes
-- Passing build/test/security checks before merge
-- CODEOWNERS review for owned paths
-- Force-push and branch-deletion protection disabled
-
-Direct pushes to the default branch are forbidden except explicit maintainer emergency action. Emergency bypasses MUST be followed by an audit/fix pass.
+- The default branch (`main`) is the only long-lived branch; other branches are local and temporary and are never pushed (bot branches are the only remote exception and are merged or closed)
+- `main` is protected against force-push and deletion
+- Changes reach `main` through `gitcommit` pushes; pull requests come only from forks and bot branches
+- Code-changing pushes run the build, test and security checks, and a red run is fixed at once
 
 ## Required Workflows (Public Repos)
 

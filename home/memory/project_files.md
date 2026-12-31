@@ -144,7 +144,7 @@ This table covers files Claude actively manages and files with non-obvious place
 |------------|----------|:--------:|---------|
 | `AI.md` | Spec | ✓ | Project specification (THE HOW) — readonly template copy |
 | `IDEA.md` | Spec | ✓ | Project description, variables, business logic (THE WHAT) — non-goals only scope optional capabilities, never relax `AI.md` baseline rules |
-| `SPEC.md` | Spec | | Project-specific rule overrides — only add content when a rule must contradict the template or global default |
+| `SPEC.md` | Spec | | Project-specific rule overrides — only add content when a rule must contradict the template or global default, an IDEA.md feature needs a technical contract, or the template directs it (`## App reset`) |
 | `CLAUDE.md` | Spec | ✓ | Short loader — points at `AI.md` and `IDEA.md` |
 | `AGENTS.md` | Spec | ✓ | Exact real-file copy of `CLAUDE.md`, kept in sync, never a symlink |
 | `CLAUDE.local.md` | AI tool | | Personal Claude Code notes — gitignored, never committed |
