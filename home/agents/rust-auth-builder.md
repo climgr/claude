@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS admins (
     -- OIDC/LDAP/SAML sync fields (null for local accounts)
     -- local, oidc:{provider}, ldap:{provider}, saml:{provider}
     source      TEXT NOT NULL DEFAULT 'local',
-    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Schema Migration"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
+    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Column Types by Driver"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
     external_id TEXT,
     -- JSON array of group memberships
     groups      TEXT,
@@ -439,7 +439,7 @@ CREATE TABLE IF NOT EXISTS users (
     -- OIDC/LDAP/SAML sync fields (null for local accounts)
     -- local, oidc:{provider}, ldap:{provider}, saml:{provider}
     source      TEXT NOT NULL DEFAULT 'local',
-    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Schema Migration"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
+    -- Provider's user ID: at most 255 characters on every driver (an indexed column, so it takes the VARCHAR(255) mapping of "Column Types by Driver"); a longer value refuses that sign-in and a link matches `(source, external_id)` exactly
     external_id TEXT,
     -- JSON array of cached group memberships
     groups      TEXT,

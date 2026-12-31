@@ -13,7 +13,7 @@ Blood is pre-alpha and changes often: syntax, APIs, manifests and targets. Treat
 
 ## Toolchain
 
-Image `casjaysdev/blood:latest`, never the host and no `docker/Dockerfile.build`. The compiler is pinned by `toolchain` in `package.blood` or `workspace.blood`.
+Image `casjaysdev/blood:latest`, never the host, and by default no `docker/Dockerfile.build` (a genuine custom need only, and then `FROM casjaysdev/blood:latest`). The compiler is pinned by `toolchain` in `package.blood` or `workspace.blood`.
 
 | Command | Purpose |
 |---------|---------|
