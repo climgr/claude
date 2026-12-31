@@ -335,13 +335,13 @@ act -P ubuntu-26.04=catthehacker/ubuntu:act-latest
 
 ## Toolchain Image (build-toolchain.yml)
 
-> **Go, Rust, and Android projects default to NO `docker/Dockerfile.build` or `build-toolchain.yml`.** `casjaysdev/go:latest`, `casjaysdev/rust:latest`, and `casjaysdev/android:latest` are comprehensive maintained images — by default all Go, Rust, and Android CI jobs use `container: image: casjaysdev/go:latest` (or `casjaysdev/rust:latest` / `casjaysdev/android:latest`) directly, with no `ensure-build-image` gate and no `build-toolchain.yml`. Exceptions: (1) the project declares its own build image in IDEA.md/SPEC.md/AI.md — the declaration wins; (2) a genuine custom need the casjaysdev image cannot satisfy (proprietary SDK, vendor toolchain, exotic system libraries, exotic pinned NDK) — then `Dockerfile.build` MUST be `FROM` the matching casjaysdev image (extend, never replace) and the project follows the standard `build-toolchain.yml` + `ensure-build-image` pattern like any other language.
+> **Go, Rust, Android, and Blood projects default to NO `docker/Dockerfile.build` or `build-toolchain.yml`.** `casjaysdev/go:latest`, `casjaysdev/rust:latest`, `casjaysdev/android:latest`, and `casjaysdev/blood:latest` are comprehensive maintained images — by default all Go, Rust, Android, and Blood CI jobs use `container: image: casjaysdev/go:latest` (or `casjaysdev/rust:latest` / `casjaysdev/android:latest`) directly, with no `ensure-build-image` gate and no `build-toolchain.yml`. Exceptions: (1) the project declares its own build image in IDEA.md/SPEC.md/AI.md — the declaration wins; (2) a genuine custom need the casjaysdev image cannot satisfy (proprietary SDK, vendor toolchain, exotic system libraries, exotic pinned NDK) — then `Dockerfile.build` MUST be `FROM` the matching casjaysdev image (extend, never replace) and the project follows the standard `build-toolchain.yml` + `ensure-build-image` pattern like any other language.
 
 For all other languages (Node, Python, and any project with a custom toolchain need), every project maintains a `docker/Dockerfile.build` image tagged `{project_org}/{project_name}:build`. This image is built and pushed monthly so the toolchain stays current. It is the only image workflows use for build, test, lint, and security scan steps — no inline tool installation.
 
-### Build image existence gate — required in every non-Go/Rust/Android workflow
+### Build image existence gate — required in every non-Go/Rust/Android/Blood workflow
 
-**No workflow may proceed if the build image does not exist.** Every non-Go/Rust/Android workflow (`ci.yml`, `release.yml`) MUST start with an `ensure-build-image` job. All subsequent jobs `needs: ensure-build-image` and use `${{ needs.ensure-build-image.outputs.image }}` as their container.
+**No workflow may proceed if the build image does not exist.** Every non-Go/Rust/Android/Blood workflow (`ci.yml`, `release.yml`) MUST start with an `ensure-build-image` job. All subsequent jobs `needs: ensure-build-image` and use `${{ needs.ensure-build-image.outputs.image }}` as their container.
 
 `ensure-build-image` is **pull-only and fails fast** — it never builds the image inline. If the image is missing, the job fails immediately with a clear error and a zero-waste exit. Building the toolchain image inline wastes CI minutes on an uncontrolled build and masks the root cause (the image was never bootstrapped). The correct response to a missing image is to trigger `build-toolchain.yml` via `workflow_dispatch`.
 
@@ -475,7 +475,7 @@ jobs:
 | **Pull requests and merges** | A pull request runs `ci.yml` only (build, test, lint, coverage, secret scan, workflow policy) — it never publishes an image or a release, and a fork PR receives no secrets. Merging into `main` is a push to that branch, so it triggers `ci.yml`, `devel.yml` (the rolling `devel` release) and `docker.yml` (the `{commit_id}` image and the `:devel` image). A beta is a pushed `YYYYMMDDHHMMSS-beta` tag and a stable release is a pushed `v*` tag; neither is ever a merge. A PR and its target branch have different refs, so their concurrency groups never cancel each other |
 | **Markdown-only changes never build** | The branch triggers of `ci.yml`, `devel.yml`, `docker.yml` and `docker-aio.yml` carry `paths-ignore` for `**.md`, `docs/**` and `.claude/**`, so a spec, TODO or README commit starts no run; tag pushes, `workflow_dispatch` and the schedule are never filtered, and a commit that also changes code still builds. GitLab CI and Jenkins have no negated path filter, so on a project hosted there the message of a markdown-only commit ends with `[skip ci]` (GitLab honors it natively, Jenkins through the SCM Skip plugin). A GitHub, Gitea or Forgejo project never adds it: `paths-ignore` already skips the code workflows, and on GitHub it would also suppress the `docs.yml` documentation gate. This skips provider workflows only: local test and lint gates remain mandatory for every `gitcommit all`; `gitcommit spec` (Markdown spec files only) is not gated |
 | **Workflow permissions** | Default to read-only / least privilege; grant write only to the specific release/publish job that needs it |
-| **Use build image — never install tools inline** | Go, Rust and Android workflows use the maintained `casjaysdev` image directly (no `ensure-build-image` job); other languages pull `{project_org}/{project_name}:build` for all build/test/lint/scan steps. Never `apk add`, `apt-get`, `go install`, `cargo install`, or any inline tool install in a workflow step. All tooling lives in `docker/Dockerfile.build`, rebuilt monthly |
+| **Use build image — never install tools inline** | Go, Rust, Android and Blood workflows use the maintained `casjaysdev` image directly (no `ensure-build-image` job); other languages pull `{project_org}/{project_name}:build` for all build/test/lint/scan steps. Never `apk add`, `apt-get`, `go install`, `cargo install`, or any inline tool install in a workflow step. All tooling lives in `docker/Dockerfile.build`, rebuilt monthly |
 | **Workflow portability — no hardcoded values** | Org name, project name, registry, official site: never hardcoded; `OFFICIAL_SITE` is optional in CI — `site.txt` wins, else the `OFFICIAL_SITE` repository secret, else empty (unset means unset, never an invented or `example.com` value), and it is passed into the build as an ldflag/build arg. Use provider-supplied variables so the workflow works after a fork without edits. GitHub: `github.repository_owner` / `github.event.repository.name`. GitLab: `$CI_REGISTRY_IMAGE` / `$CI_PROJECT_NAMESPACE` / `$CI_PROJECT_NAME`. Jenkins: parse from `${env.GIT_URL}` |
 | **Manual trigger on every workflow** | Every workflow must be runnable on demand, in addition to its normal trigger(s), so it can be re-run without a dummy commit. GitHub/Gitea/Forgejo: add `workflow_dispatch:` to every `on:` block (`ci.yml`, `release.yml` — with a tag input, `build-toolchain.yml` — already required). GitLab: pipelines are always manually runnable from the UI; add a `when: manual` rule only for a stage that should NOT run automatically. Jenkins: declarative pipelines are always manually triggerable ("Build with Parameters") — no extra config needed |
 
@@ -528,7 +528,7 @@ GitHub Actions runs all jobs in parallel by default. Use `needs:` to enforce ord
 
 ### `ci.yml` job order
 
-Shown for projects with a `:build` image; Go, Rust and Android drop the `ensure-build-image` node and the `needs:` on it.
+Shown for projects with a `:build` image; Go, Rust, Android and Blood drop the `ensure-build-image` node and the `needs:` on it.
 
 ```
 secret-scan           (host runner; no needs; always runs)
@@ -669,6 +669,7 @@ Use 7 days for transient build artifacts; 30 days for release staging artifacts 
 
 **Go:** collect coverage with `-test.gocoverdir`, never `-coverprofile` (every test process writes its own file, so no shared profile can end up malformed): `mkdir -p "$COVDIR/data"`, `TMPDIR="$COVDIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"` (`TMPDIR` points the tests' own temp files into the coverage directory), `go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"`, then `go tool cover -func="$COVDIR/coverage.out" | grep '^total:'` to parse the total; fail (message to stderr) if below threshold. Always follow the full tempdir convention: `mkdir -p "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs"` then `COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX")`. In a CI `container:` job write `COVDIR` to `$GITHUB_ENV` so subsequent steps can read it. In a Makefile `sh -c`, expand `$(PROJECT_ORG)` and `$(PROJECT_NAME)` at Make-time.
 **Rust:** use `cargo tarpaulin` or `cargo llvm-cov`; fail if below threshold.
+**Blood:** no coverage tool was found (check again before each release); `blood test` passing is the gate until one exists.
 
 ## Security Requirements
 
@@ -720,6 +721,7 @@ The security jobs within `ci.yml` always run on push, pull_request, and the week
 |-----|---------|-----------|---------|
 | `vuln-scan` (Go) | govulncheck | `go.sum` present | `govulncheck ./...` |
 | `vuln-scan` (Rust) | cargo audit | `Cargo.lock` present | `cargo audit` |
+| `package-lock-check` (Blood) | `blood pkg lock` consistency | `package.lock` present | no vulnerability scanner exists yet: review advisories by hand |
 | `vuln-scan` (Node) | npm audit | `package-lock.json` present | `npm audit --audit-level=high` |
 | `image-scan` | Trivy | Dockerfile present | See per-provider examples below |
 

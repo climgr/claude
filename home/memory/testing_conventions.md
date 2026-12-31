@@ -302,6 +302,7 @@ addopts = "--cov=src --cov-report=term-missing --cov-fail-under=60"
 |-------------|-----------------|--------|
 | Go projects | 60% (raise with `coverage_minimum`) | CI gate |
 | Rust projects | 60% (raise with `coverage_minimum`) | `cargo tarpaulin` or `cargo llvm-cov` |
+| Blood projects | 60% once a coverage tool exists; until then `blood test` passing | none found yet (check again before release) |
 | Node/TypeScript projects | 60% lines/functions/branches (raise with `coverage_minimum`) | `vitest --coverage` (v8 provider) |
 | Python projects | 60% (raise with `coverage_minimum`) | `pytest --cov` + `--cov-fail-under` in `pyproject.toml` |
 

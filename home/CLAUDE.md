@@ -131,7 +131,7 @@ Full rules (temp-dir confirmation exception, hard-denied destructive commands, g
 ## Build & Execution
 - Full rules: `~/.claude/memory/execution_hierarchy.md` · Hierarchy: QEMU/KVM > Incus > Docker > host
 - **Never build on the host** — always Docker. Toolchain image selection (project-declared → `Dockerfile.build` → language default, e.g. `casjaysdev/go:latest`) picks the TOOLCHAIN image only, never the runtime image. Full decision tree: `~/.claude/memory/dockerfile_conventions.md` → Toolchain Image — Decision Tree
-- **Go, Rust, and Android projects default to NO `docker/Dockerfile.build` or `build-toolchain.yml`** — the casjaysdev images cover virtually every need; a custom `Dockerfile.build` must `FROM` the casjaysdev image (extend, never replace)
+- **Go, Rust, Android, and Blood projects default to NO `docker/Dockerfile.build` or `build-toolchain.yml`** — the casjaysdev images cover virtually every need; a custom `Dockerfile.build` must `FROM` the casjaysdev image (extend, never replace)
 - **`$PWD` not `$(pwd)` in shell docker `-v` flags** — `$(pwd)` triggers a permission prompt; in Makefiles `$(PWD)` is correct
 - **Go Docker builds require `-e GOFLAGS=-buildvcs=false`** — mounted `.git` UID mismatch fails `go build` with "exit status 128"; full pattern: `~/.claude/memory/go_conventions.md § Docker Build Pattern`
 - **Coverage and test output never go to the project tree** — full `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` tempdir structure (runs under `runs/`; build output and caches outside the checkout too): `~/.claude/memory/tempdir_conventions.md`

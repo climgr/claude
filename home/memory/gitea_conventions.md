@@ -17,7 +17,7 @@ Gitea uses the same act runner as GitHub Actions. Workflow files live at:
 ```
 .gitea/workflows/ci.yml
 .gitea/workflows/release.yml
-# only for non-Go/Rust/Android projects
+# only for non-Go/Rust/Android/Blood projects
 .gitea/workflows/build-toolchain.yml
 ```
 
@@ -48,7 +48,7 @@ Use `${{ github.* }}`, `GITHUB_ENV` and `GITHUB_OUTPUT` in every workflow. The `
 
 ## Build Image Gate (`ensure-build-image`)
 
-> **Go, Rust, and Android projects default to no `ensure-build-image` and no `build-toolchain.yml`.** Go CI jobs use `container: image: casjaysdev/go:latest` directly; Rust CI jobs use `container: image: casjaysdev/rust:latest` directly; Android CI jobs use `container: image: casjaysdev/android:latest` directly. Exception: a project-declared build image or a genuine custom need (`docker/Dockerfile.build` `FROM` the casjaysdev image) follows the standard toolchain pattern like any other language.
+> **Go, Rust, Android, and Blood projects default to no `ensure-build-image` and no `build-toolchain.yml`.** Go CI jobs use `container: image: casjaysdev/go:latest` directly; Rust CI jobs use `container: image: casjaysdev/rust:latest` directly; Android CI jobs use `container: image: casjaysdev/android:latest` directly. Exception: a project-declared build image or a genuine custom need (`docker/Dockerfile.build` `FROM` the casjaysdev image) follows the standard toolchain pattern like any other language.
 
 For all other languages: every workflow in `.gitea/workflows/` must start with an `ensure-build-image` job that confirms `{project_org}/{project_name}:build` exists in the Gitea package registry and builds + pushes it from `docker/Dockerfile.build` if missing. All other jobs `needs: ensure-build-image` and run inside `${{ needs.ensure-build-image.outputs.image }}`.
 
@@ -56,7 +56,7 @@ A separate scheduled workflow at `.gitea/workflows/build-toolchain.yml` rebuilds
 
 OCI annotations on every image pushed by these workflows: `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `org.opencontainers.image.created`, `org.opencontainers.image.licenses` — populate from `${{ github.repository }}`, `${{ github.sha }}`, build timestamp, and the project license.
 
-**Never install tooling inline** — no `apk add`, `go install`, `cargo install`, or `npm install -g` in a workflow step. All tools live in the `:build` image (or the maintained language image for Go/Rust/Android).
+**Never install tooling inline** — no `apk add`, `go install`, `cargo install`, or `npm install -g` in a workflow step. All tools live in the `:build` image (or the maintained language image for Go/Rust/Android/Blood).
 
 ---
 

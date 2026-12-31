@@ -31,7 +31,7 @@ All Docker assets live under `docker/`. Never in the repo root — that is a for
 2. **`docker/Dockerfile.build` exists** → use `{project_org}/{project_name}:build`
 3. **Language table default** below
 
-**Go, Rust, and Android default to NO `docker/Dockerfile.build`.** The maintained casjaysdev images cover virtually every need. A `Dockerfile.build` is allowed ONLY when the casjaysdev image genuinely cannot satisfy the need — proprietary SDK, vendor toolchain, exotic system libraries, exotic pinned NDK — and then it MUST be `FROM casjaysdev/go:latest` / `FROM casjaysdev/rust:latest` / `FROM casjaysdev/android:latest`: extend the maintained image, never replace it. Document the reason in a comment at the top of `Dockerfile.build`.
+**Go, Rust, Android, and Blood default to NO `docker/Dockerfile.build`.** The maintained casjaysdev images cover virtually every need. A `Dockerfile.build` is allowed ONLY when the casjaysdev image genuinely cannot satisfy the need — proprietary SDK, vendor toolchain, exotic system libraries, exotic pinned NDK — and then it MUST be `FROM casjaysdev/go:latest` / `FROM casjaysdev/rust:latest` / `FROM casjaysdev/android:latest` / `FROM casjaysdev/blood:latest`: extend the maintained image, never replace it. Document the reason in a comment at the top of `Dockerfile.build`.
 
 **All other languages:** use the maintained per-language image unless the project has a specific need that the standard image cannot meet.
 
@@ -44,7 +44,7 @@ All Docker assets live under `docker/`. Never in the repo root — that is a for
 | Node / TypeScript | `node:alpine` | Official Alpine image — add project tools via `npm ci` inside the container |
 | Python | `python:alpine` | Official Alpine image; use `python:slim-bookworm` (Debian slim) when a native-dep package fails to build on musl |
 | Other | Official Alpine image where one exists, then official Debian slim | Never use a `:latest` Ubuntu or full Debian image |
-| Custom need | `docker/Dockerfile.build` | Only when the above options are genuinely insufficient — e.g. a proprietary SDK, a tool with no Alpine/official image, or a multi-language toolchain. **Go/Rust/Android: genuine custom need only, and always `FROM` the casjaysdev image.** |
+| Custom need | `docker/Dockerfile.build` | Only when the above options are genuinely insufficient — e.g. a proprietary SDK, a tool with no Alpine/official image, or a multi-language toolchain. **Go/Rust/Android/Blood: genuine custom need only, and always `FROM` the casjaysdev image.** |
 
 **Bash in a container:** Alpine-based images ship only the BusyBox `sh`, so a script with `#!/bin/bash`, `bash -c`, arrays, `[[ ]]` or `set -o pipefail` fails there. A container that runs such a script uses a Debian-based image that has bash (`python:slim`, `node:slim`, `debian:stable-slim`) or installs it first (`apk add --no-cache bash`); a one-line POSIX `sh -c` check needs neither. A test image is chosen for the interpreter its scripts need, never for size.
 

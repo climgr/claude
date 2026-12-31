@@ -24,9 +24,9 @@ Image `casjaysdev/blood:latest`, never the host and no `docker/Dockerfile.build`
 | `blood build <entry> --release --target <target> -o <path>` | release executable |
 | `blood pkg add` / `lock` / `update` | dependencies, recorded in `package.lock` |
 
-Gate: `blood check`, `blood lint`, `blood test`, all in the image (`make test`).
+Gate: `blood check`, `blood lint`, `blood test`, plus `shellcheck` and `shfmt` on `scripts/*.sh` and `tests/*.sh`, all in the image (`make test`). Every job that runs `blood` first runs `sh scripts/gen.sh && blood pkg fetch`. A Makefile has six targets: `build`, `release`, `docker`, `test`, `clean`, `help`.
 
-- Package cache: `BLOOD_PKG_CACHE ?= $(PROJECT_TMP_DIR)/blood/cache`, mounted at `/blood-cache`; never mount over the compiler or standard library
+- Package cache: `BLOOD_CACHE ?= $(PROJECT_TMP_DIR)/blood/pkgs`, mounted at the same path and passed as `BLOOD_PKG_CACHE`; never a host cache such as `~/.cache/blood`, and never mount over the compiler or standard library
 - Output goes to `$PROJECT_TMP_DIR/blood/{bin,release}` with an explicit `-o`; produced binaries run only in a container or VM
 
 ## Layout
@@ -54,7 +54,7 @@ A database Blood has no driver for yet (MySQL/MariaDB, SQL Server, native libSQL
 
 ## Tests
 
-No numeric line coverage exists: keep a route and behavior inventory with explicit tests for success, failure and access control.
+No coverage tool was found (check again before each release; once one exists, the 60% gate applies). Until then keep a route and behavior inventory with explicit tests for success, failure and access control.
 
 ## Security
 
