@@ -545,11 +545,11 @@ __is_false() {
 | `--help` | `-h` | — | Print help and exit 0 — never escalate privileges |
 | `--version` | `-v` | — | Print version and exit 0 — never escalate privileges |
 | `--debug` | *(none)* | — | Enable debug output |
-| `--color` | *(none)* | `auto` (default) / `yes` / `no` | Color output — `auto`: TTY detect; `yes`: force on; `no`: force off |
+| `--color` | *(none)* | `auto` (default) / `on` / `off` | Color output — `auto`: TTY detect; any truthy word forces on, any falsey word forces off |
 
 - `-h` and `-v` are the **only** short flags defined by default. No other short flags unless explicitly specified in `{project_dir}/IDEA.md`.
 - `--debug` and `--color` have no short equivalents.
-- `--color auto` detects terminal capability (default); `yes` forces color on; `no` disables it and removes emojis from output.
+- `--color auto` detects terminal capability (default); `on` (any truthy word) forces color on; `off` (any falsey word) disables it and removes emojis from output.
 - `--help` and `--version` must **never** require root/sudo — exit immediately with the requested output, regardless of privilege state.
 
 ### Help output format
@@ -660,7 +660,7 @@ Rules:
 
 Never use compound hyphenated flags (`--enable-tls`, `--disable-cache`). Instead the flag takes the feature name as a required argument: `--enable tls`, `--disable cache`. Use the same pattern for `--yes` and `--no`. Both `--flag=value` and `--flag value` forms must work.
 
-**Exception:** `--color` is the standard three-value enum (`auto`/`yes`/`no`) — handled the same way.
+**Exception:** `--color` is the standard three-value enum (`auto`/`on`/`off`, any truthy or falsey word accepted) — handled the same way.
 
 ```bash
 # bash — both --flag=value and --flag value supported
@@ -757,7 +757,7 @@ if [[ -n "${NO_COLOR}" ]]; then
 fi
 ```
 
-`--color no` sets the same state as a non-empty `NO_COLOR`. Both must be checked; either disables color and emojis in output.
+`--color off` sets the same state as a non-empty `NO_COLOR`. Both must be checked; either disables color and emojis in output.
 
 All scripts and compiled binaries use `--color auto|on|off` (any truthy/falsey value such as `yes`/`no` is accepted). `--no-color` is not a valid flag anywhere — `--color off` covers it and is unambiguous.
 
@@ -1007,7 +1007,7 @@ Non-TUI scripts (one-shot output, batch processing, log writers) must NOT enter 
 
 Use `printf` — never `echo -e` (not portable) or `echo -n` for escape sequences.
 
-Color and cursor sequences must be suppressed when `NO_COLOR` is set or `--color no` is passed — wrap them in a helper:
+Color and cursor sequences must be suppressed when `NO_COLOR` is set or `--color off` is passed — wrap them in a helper:
 
 ```bash
 __ansi() {

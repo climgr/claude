@@ -354,9 +354,9 @@ For Go, import `golang.org/x/sys/unix` or define sysexits constants locally — 
 | `--help` | `-h` | — | Print help and exit 0 — never escalate privileges |
 | `--version` | `-v` | — | Print version and exit 0 — never escalate privileges |
 | `--debug` | — | — | Enable debug output |
-| `--color` | — | `auto` (default) / `yes` / `no` | Color output — `auto`: TTY detect; `yes`: force on; `no`: force off |
+| `--color` | — | `auto` (default) / `on` / `off` | Color output — `auto`: TTY detect; any truthy word forces on, any falsey word forces off |
 
-- `--color auto` detects terminal capability (default); `yes` forces color; `no` disables it and removes emojis from output.
+- `--color auto` detects terminal capability (default); `on` (any truthy word) forces color; `off` (any falsey word) disables it and removes emojis from output.
 - All flags must support both `--flag value` and `--flag=value` — cobra/pflag handles this natively.
 - `--help` and `--version` must never require root — always exit immediately with the requested output.
 - `help` (bare, no `--`) must be a recognized command at every level — `myapp help` and `myapp subcmd help` produce the same output as their `--help` equivalents.
@@ -366,7 +366,7 @@ For Go, import `golang.org/x/sys/unix` or define sysexits constants locally — 
 
 Never use compound hyphenated flags (`--enable-tls`, `--disable-cache`). Instead the flag takes the feature name as a required argument: `--enable tls`, `--disable cache`. Use the same pattern for `--yes` and `--no`. This keeps the flag set small and routes all toggle intent through one handler.
 
-**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color yes`, `--color no`. There is no `--no-color` flag; `--color no` and the `NO_COLOR` env var both disable color.
+**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color on`, `--color off`. There is no `--no-color` flag; `--color off` and the `NO_COLOR` env var both disable color.
 
 ```go
 // Declare flags that take the thing-to-toggle as an argument.
@@ -431,7 +431,7 @@ Recommended for multi-command CLIs: `cobra` + `viper`. Recommended for single-co
 
 ```go
 // cobra example — color flag on root command
-rootCmd.PersistentFlags().String("color", "auto", "Color output: auto, yes, no")
+rootCmd.PersistentFlags().String("color", "auto", "Color output: auto, on, off")
 ```
 
 ## Terminal Display — Alt Buffer and ANSI Escapes
@@ -499,7 +499,7 @@ Do not manually call `enterTUI`/`leaveTUI` when using bubbletea — it handles s
 
 ### NO_COLOR
 
-Suppress color, emojis and cursor sequences when `NO_COLOR` is non-empty or `--color=no` is in effect. Use the `resolveColor` function from the CLI Flags section — do not emit any color or cursor sequence when color is disabled. Bold, underline and italic may remain.
+Suppress color, emojis and cursor sequences when `NO_COLOR` is non-empty or `--color=off` is in effect. Use the `resolveColor` function from the CLI Flags section — do not emit any color or cursor sequence when color is disabled. Bold, underline and italic may remain.
 
 ---
 

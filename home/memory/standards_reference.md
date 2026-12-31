@@ -213,7 +213,7 @@ Always set on every HTTP response from a web-facing service:
 - Use hyphens in URL paths: `/api/user-profile` not `/api/user_profile` or `/api/userProfile`
 - Query parameters: `snake_case` or `camelCase` — be consistent within a project; document in API spec
 - Never expose internal IDs that reveal implementation (sequential integers for user IDs = enumeration risk) — use UUIDs or opaque tokens
-- Trailing slash: pick one convention per project and enforce it; redirect the other form with 308
+- Trailing slash: pick one convention per project and enforce it with a redirect (`308` keeps the method); template projects use no trailing slash and redirect with `301`
 
 ---
 
@@ -260,11 +260,12 @@ Use `Cache-Control` on every response. Never rely on heuristic caching.
 
 | Resource type | Directive | Rationale |
 |---------------|-----------|-----------|
-| HTML pages | `no-cache` | Always revalidate; content changes with deploys |
+| HTML pages (public) | `no-store` | Always fetched fresh; content changes with deploys |
 | API responses (public, identical for every visitor) | `public, max-age=30` | Matches the 30 s API response cache TTL |
 | API responses (every other) | `private, no-store` | Per-user or per-request data, health endpoints included |
-| Versioned static assets (JS, CSS, images with hash in URL) | `public, max-age=31536000, immutable` | Hash in URL ensures cache-busting; safe to cache forever |
-| Non-versioned static assets | `public, max-age=3600` | Revalidated hourly |
+| Static assets with a matching build stamp or hash in the URL | `public, max-age=31536000, immutable` | The URL changes every release |
+| Static assets without one (or a mismatched one), `/sw.js`, `/manifest.json` | `no-cache` + `ETag` | Always revalidated |
+| Error pages | `no-store` | Errors are never cached |
 | Auth-gated resources | `private, no-store` | Must not be stored in shared caches |
 
 Always include `Vary: Accept-Encoding` when serving compressed content.
@@ -295,7 +296,7 @@ Support conditional requests on cacheable resources to enable 304 Not Modified r
 ## WebSocket — RFC 6455
 
 - WebSocket upgrade is always over TLS (`wss://`) in production — never plain `ws://`
-- Authenticate the WebSocket connection at upgrade time (HTTP 101 handshake) via a short-lived token in the query string or an initial auth message — not via cookie alone (CSRF risk)
+- Authenticate the WebSocket connection at upgrade time (HTTP 101 handshake): `Authorization` header for token clients, or the session cookie with an `Origin` check for browsers — never a token in the URL
 - **Ping/Pong keepalive**: server sends a `Ping` frame every 30s; close the connection if no `Pong` is received within 10s
 - **Close codes** (RFC 6455 §7.4):
 

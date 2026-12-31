@@ -260,7 +260,7 @@ EXPOSE 80
 # Graceful shutdown signal
 STOPSIGNAL SIGRTMIN+3
 
-# Health check
+# Health check (HYBRID images and compose files run `--server system --status`)
 HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
     CMD /usr/local/bin/{name} --status || exit 1
 

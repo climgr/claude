@@ -242,7 +242,7 @@ Apply to: IPv6, onion addresses, API tokens, hashes, UUIDs, Base64 blobs.
 Every web UI footer uses this exact row order, centered, top to bottom:
 
 1. **Onion and I2P addresses** (one row each, only when that network is enabled and running): icon + the full `.onion` / `.b32.i2p` address in a monospace code pill + copy-to-clipboard button with visible "Copied!" feedback
-2. **Page links**: About • Privacy • Contact • Help
+2. **Page links**: About • Privacy • Terms • Help • API • Docs (when a docs URL answers) • Preferences • current language name
 3. **Branding**: Made with ❤️ • {project_version} — "Made with" links to `{PLATFORM_REPO_URL}` with `target="_blank"`
 4. **Build stamp**: `Last update: {build_datetime}` in human-readable format `%B %-d, %Y at %H:%M:%S %Z` (e.g. `December 4, 2025 at 13:05:13 EST`), linked to the health endpoint
 

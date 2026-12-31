@@ -150,12 +150,11 @@ All cargo invocations run inside Docker — never directly on host. Every target
 ```makefile
 build:
 	@mkdir -p $(BINDIR) $(CARGO_CACHE) $(RUSTUP_CACHE) $(SCCACHE_CACHE) $(CARGO_TARGET)
-	$(RUST_DOCKER) bash -c ' \
+	$(RUST_DOCKER) sh -c ' \
+	    set -e; \
 	    $(TRIM_CARGO_TARGET); \
-	    cargo --config .cargo/release-paths.toml build --release --target x86_64-unknown-linux-musl && \
-	    strip target/x86_64-unknown-linux-musl/release/$(PROJECT_NAME) 2>/dev/null || true && \
-	    cp target/x86_64-unknown-linux-musl/release/$(PROJECT_NAME) $(BINDIR)/$(PROJECT_NAME)-{os}-{arch} && \
-	    chmod 755 $(BINDIR)/$(PROJECT_NAME)-{os}-{arch}'
+	    cargo build --target x86_64-unknown-linux-musl; \
+	    cp target/x86_64-unknown-linux-musl/debug/$(PROJECT_NAME) $(BINDIR)/$(PROJECT_NAME)-linux-amd64'
 ```
 
 Binary naming: `{project_name}-{os}-{arch}` (e.g. `cascolor-linux-amd64`).
@@ -271,9 +270,9 @@ For Rust, use the `sysexits` crate or define constants locally. `clap` exits `2`
 | `--help` | `-h` | — | Print help and exit 0 — never escalate privileges |
 | `--version` | `-v` | — | Print version and exit 0 — never escalate privileges |
 | `--debug` | — | — | Enable debug output |
-| `--color` | — | `auto` (default) / `yes` / `no` | Color output — `auto`: TTY detect; `yes`: force on; `no`: force off |
+| `--color` | — | `auto` (default) / `on` / `off` | Color output — `auto`: TTY detect; any truthy word forces on, any falsey word forces off |
 
-- `--color auto` detects terminal capability (default); `yes` forces color; `no` disables it and removes emojis from output.
+- `--color auto` detects terminal capability (default); `on` (any truthy word) forces color; `off` (any falsey word) disables it and removes emojis from output.
 - All flags must support both `--flag value` and `--flag=value` — clap handles this natively.
 - `--help` and `--version` must never require root — always exit immediately with the requested output.
 - `help` (bare, no `--`) must be a registered subcommand at every level — `myapp help` and `myapp subcmd help` produce the same output as their `--help` equivalents.
@@ -283,7 +282,7 @@ For Rust, use the `sysexits` crate or define constants locally. `clap` exits `2`
 
 Never use compound hyphenated flags (`--enable-tls`, `--disable-cache`). The flag takes the feature name as a required argument: `--enable tls`, `--disable cache`. Same pattern for `--yes` and `--no`.
 
-**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color yes`, `--color no`. There is no `--no-color` flag; `--color no` and the `NO_COLOR` env var both disable color.
+**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color on`, `--color off`. There is no `--no-color` flag; `--color off` and the `NO_COLOR` env var both disable color.
 
 ```rust
 // Declare toggle flags with clap derive — never compound hyphenated names.
@@ -359,7 +358,7 @@ Use `clap` (derive API) for all argument parsing — never hand-roll. `clap` sup
 #[derive(Parser)]
 #[command(name = env!("CARGO_PKG_NAME"), version, about, long_about = None)]
 struct Cli {
-    /// Color output: auto, yes, no
+    /// Color output: auto, on, off
     #[arg(long, default_value = "auto", value_parser = ["auto", "yes", "no"])]
     color: String,
 
@@ -440,7 +439,7 @@ Do not manually call `enter_tui`/`leave_tui` when using ratatui — it manages s
 
 ### NO_COLOR
 
-Suppress color, emojis and cursor changes when `NO_COLOR` is non-empty or `--color=no` is in effect. Check before emitting any `SetForegroundColor` or cursor style command; bold, underline and italic (`SetAttribute`) may remain. Use the `resolve_color` function from the CLI Flags section.
+Suppress color, emojis and cursor changes when `NO_COLOR` is non-empty or `--color=off` is in effect. Check before emitting any `SetForegroundColor` or cursor style command; bold, underline and italic (`SetAttribute`) may remain. Use the `resolve_color` function from the CLI Flags section.
 
 ---
 

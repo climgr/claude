@@ -137,12 +137,12 @@ Follow XDG / OS conventions:
 
 | Context | Path |
 |---------|------|
-| System service | `/var/log/{project_org}/{project_name}/` |
-| User-mode / XDG | `${XDG_STATE_HOME:-~/.local/state}/{project_name}/` |
-| Docker container | stdout/stderr (no file) — let the container runtime collect logs |
+| System service | `/var/log/{internal_org}/{internal_name}/` |
+| User mode | `~/.local/log/{internal_org}/{internal_name}/` (app projects); `${XDG_STATE_HOME:-~/.local/state}/{project_name}/` (scripts) |
+| Docker container | stdout/stderr; a template project also writes its log files under `/data/log/{project_name}/` |
 | Scripts (one-off) | `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX/` (temp, not committed) |
 
-In Docker: write to stdout (access, app) and stderr (errors) — never to a file inside the container. The runtime collects and rotates.
+In Docker, other projects write to stdout (access, app) and stderr (errors) only, and the runtime collects and rotates. Template projects keep their own log files in the mounted log directory and rotate them themselves.
 
 ## Log Levels — Default by Environment
 

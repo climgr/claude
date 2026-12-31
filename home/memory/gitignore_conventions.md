@@ -107,8 +107,8 @@ Add these for projects that use them:
 # Docker compose local override (auto-loaded by `docker compose`, may contain sensitive data)
 docker-compose.override.yml
 
-# rootfs build directory
-rootfs
+# runtime volume data
+volumes/
 
 # Go build output
 binaries/

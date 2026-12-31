@@ -271,9 +271,9 @@ class AppError extends Error {
 | `--help` | `-h` | — | Print help and exit 0 |
 | `--version` | `-v` | — | Print version and exit 0 |
 | `--debug` | — | — | Enable debug output |
-| `--color` | — | `auto` (default) / `yes` / `no` | Color output — `auto`: TTY detect; `yes`: force on; `no`: force off |
+| `--color` | — | `auto` (default) / `on` / `off` | Color output — `auto`: TTY detect; any truthy word forces on, any falsey word forces off |
 
-- `--color auto` detects terminal capability (default); `yes` forces color on; `no` disables it and removes emojis from output.
+- `--color auto` detects terminal capability (default); `on` (any truthy word) forces color on; `off` (any falsey word) disables it and removes emojis from output.
 
 All flags must support both `--flag value` and `--flag=value` — commander handles this natively.
 
@@ -283,7 +283,7 @@ Use `commander` for simple CLIs, `oclif` for multi-command plugin-style tools. N
 
 Never use compound hyphenated flags (`--enable-tls`, `--disable-cache`). The flag takes the feature name as a required argument: `--enable tls`, `--disable cache`. Same for `--yes` and `--no`.
 
-**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color yes`, `--color no`. There is no `--no-color` flag; `--color no` and the `NO_COLOR` env var both disable color.
+**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color on`, `--color off`. There is no `--no-color` flag; `--color off` and the `NO_COLOR` env var both disable color.
 
 ```typescript
 // commander example — flag takes a required argument

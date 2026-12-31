@@ -18,7 +18,7 @@ CI derives the version from the channel (see CI/CD Version Precedence). `release
 - Only the Makefile reads it (local testing and debugging); CI/CD never reads it
 - Makefile: `VERSION ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || date -u +%Y%m%d%H%M; fi)`, followed by `VERSION := $(VERSION)` so it is evaluated once
 - `?=` lets an explicitly set `VERSION` env var override it: `make build VERSION=1.3.1-rc1` (user only; AI never sets `VERSION`)
-- If `release.txt` is empty or missing, the devel rule applies: the short commit id, or outside a git checkout the UTC build time (`date -u +%Y%m%d%H%M`). The reported version (`--version`) is SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, and the short commit id for a devel build inside a git checkout; the word `devel` appears only for a local build outside a git checkout, and `dev` only when none of these apply
+- If `release.txt` is empty or missing, the devel rule applies: the short commit id, or outside a git checkout the UTC build time (`date -u +%Y%m%d%H%M`). The reported version (`--version`) is SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, the short commit id for a devel build, and the UTC build time `%Y%m%d%H%M` for a local build outside a git checkout with no `VERSION` or `release.txt`
 
 ---
 
@@ -122,7 +122,7 @@ git tag:     v1.3.0
 
 A beta release name has no `v` (`20251205143022-beta`). The devel release is ONE rolling release named `devel`: each devel build deletes and replaces the previous one.
 
-CI detects a tagged release via `startsWith(github.ref, 'refs/tags/v')`.
+CI detects a tagged release from the pushed tag matching `[vV][0-9]*` or `[0-9]*` and not ending in `-beta`, never from a `v` prefix alone.
 
 ---
 

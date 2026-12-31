@@ -177,11 +177,12 @@ Notes:
 
 ## API-First Rule
 
-The API is the source of truth. Every user-facing feature that exists in the API must also have a working frontend route, and every frontend form must submit to the API. No feature is "API-only" for user-facing functionality — if a user can do it in the API they can do it in the browser.
+The API is the source of truth and works standalone. Every user-facing feature that exists in the API also has a working frontend route with full parity: the web form posts to its own web route (`POST /users/...`), which runs the same action as the API route. No user-facing feature is API-only.
 
-Exceptions (API-only by design):
+API-only (machine routes):
 - Agent/CLI endpoints (`/api/{api_version}/*/agents/*`)
-- Cluster node-to-node endpoints
+- `/api/{api_version}/server/auth/check`, the MCP endpoint and `/api/autodiscover`
+- The cluster node join route
 
 ---
 

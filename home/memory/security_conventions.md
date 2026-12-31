@@ -81,8 +81,9 @@ Allowlist → Blocklist → RateLimit → GeoIP → Auth
 
 ### Configuration
 
-- `deny_countries`: ISO 3166-1 alpha-2 list — block these countries
-- `allow_countries`: whitelist mode — only allow these countries (overrides deny)
+- `geoip.deny_countries`: ISO 3166-1 alpha-2 list — block these countries
+- `geoip.allow_countries`: allow-list mode — only these countries get in (overrides deny)
+- `geoip.unknown`: `allow` (default) or `block` a visitor with no known country
 - Both default to empty (nothing blocked); set from admin panel or config file
 - Document the active policy in `{project_dir}/IDEA.md` for any production deployment that uses country blocking
 
@@ -91,7 +92,7 @@ Allowlist → Blocklist → RateLimit → GeoIP → Auth
 IP-derived location is **PII under GDPR** and similar regulations in most jurisdictions:
 - Never log a user's resolved country, city, or ASN alongside their user ID or email — treat it as transient signal only
 - Do not persist IP-to-location mappings beyond the current request unless explicitly required and documented in `IDEA.md`
-- Geo data used for blocking: log the block event (`geoip_block: ip={real client IP}, country=XX`; client IPs are never hashed, truncated or anonymized in access, security, audit or rate-limit records) but do not retain a location history per user
+- Geo data used for blocking: log the block event (`geoip_block: ip={real client IP}, country=XX`; client IPs are never hashed, truncated or anonymized in access, security or rate-limit records, and the audit log records none unless `pci_dss` is enabled) but do not retain a location history per user
 
 ### Go Implementation
 
