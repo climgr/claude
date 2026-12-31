@@ -5068,6 +5068,21 @@ pub async fn register(
 #[derive(Debug, Deserialize)]
 pub struct InviteRequest {
     pub username: String,
+    // 1h, 6h, 24h, 48h or 7d; empty = 7d
+    #[serde(default)]
+    pub expires_in: String,
+}
+
+// The lifetimes an admin may choose per invite; this is not a setting.
+fn invite_lifetime(choice: &str) -> Option<i64> {
+    match choice {
+        "" | "7d" => Some(604_800),
+        "1h" => Some(3_600),
+        "6h" => Some(21_600),
+        "24h" => Some(86_400),
+        "48h" => Some(172_800),
+        _ => None,
+    }
 }
 
 // Fixed lifetime of a direct-activation token.
@@ -5129,7 +5144,13 @@ pub async fn admin_invite_user(
         }
         Err(_) => return server_error(),
     }
-    let ttl = state.cfg.server.auth.users.invite_expiry;
+    let Some(ttl) = invite_lifetime(&body.expires_in) else {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_FAILED",
+            "expires_in must be 1h, 6h, 24h, 48h or 7d",
+        );
+    };
     let Some((raw, expires_at)) = new_invite(&state, &body.username, admin_id, ttl).await else {
         return server_error();
     };
@@ -9790,7 +9811,7 @@ Config keys follow the template layout (durations are written like `30d`, `24h`;
 | `security.password.max_age` | forced password change age | `0` (never) |
 | `security.password.history` | old passwords refused | `0` |
 
-`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `security.account_lockout.*` tunes account lockout and `limit.rate.auth_failures.per_ip` the per-IP lock. The partial session (5 minutes), invitation (7 days) and email verification (48 hours) lifetimes are fixed values, not keys.
+`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `security.account_lockout.*` tunes account lockout and `limit.rate.auth_failures.per_ip` the per-IP lock. The partial session (5 minutes), organization invitation (7 days by default) and email verification (48 hours) lifetimes are not keys; a user invitation lifetime is chosen per invite (1h, 6h, 24h, 48h or 7d, default 7d).
 
 `AuthConfig` is assembled by the config loader from the merged layers (the code in Steps 8 and 14 reads it as `cfg.server.auth.{admin,users,tokens}`):
 
@@ -9864,8 +9885,6 @@ pub struct UsersAuthConfig {
     pub session_timeout: i64,
     // default: 86400 (24h)
     pub session_idle_timeout: i64,
-    // 604800; fixed at 7 days, not a config key
-    pub invite_expiry: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

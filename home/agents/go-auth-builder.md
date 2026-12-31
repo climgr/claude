@@ -2696,7 +2696,6 @@ const (
     defaultAdminSessionTimeout = 2592000
     // session.user.expiry: 7 days
     defaultUserSessionTimeout  = 604800
-    defaultInviteExpiry        = 604800
     passwordResetTTL           = 3600
     // fixed: 48 hours
     emailVerificationTTL       = 172800
@@ -5122,7 +5121,12 @@ func (h *Handler) newInvite(r *http.Request, adminID int64, username string, ttl
 
 type inviteCreateRequest struct {
     Username string `json:"username"`
+    // 1h, 6h, 24h, 48h or 7d; empty = 7d
+    ExpiresIn string `json:"expires_in"`
 }
+
+// inviteLifetimes are the lifetimes an admin may choose per invite; this is not a setting.
+var inviteLifetimes = map[string]int{"": 604800, "1h": 3600, "6h": 21600, "24h": 86400, "48h": 172800, "7d": 604800}
 
 // AdminInviteUser handles POST /server/{admin_path}/users/invites. The raw token
 // is returned once for the admin to share; only its hash is stored.
@@ -5151,7 +5155,12 @@ func (h *Handler) AdminInviteUser(w http.ResponseWriter, r *http.Request) {
             "That username already has a pending or active account")
         return
     }
-    raw, expiresAt, err := h.newInvite(r, adminIDFrom(r), req.Username, orDefault(h.Auth.Users.InviteExpiry, defaultInviteExpiry))
+    ttl, ok := inviteLifetimes[req.ExpiresIn]
+    if !ok {
+        writeErr(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "expires_in must be 1h, 6h, 24h, 48h or 7d")
+        return
+    }
+    raw, expiresAt, err := h.newInvite(r, adminIDFrom(r), req.Username, ttl)
     if err != nil {
         writeInternal(w)
         return
@@ -9390,7 +9399,7 @@ Config keys follow the template layout (durations are written like `30d`, `24h`;
 | `security.password.max_age` | forced password change age | `0` (never) |
 | `security.password.history` | old passwords refused | `0` |
 
-`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `security.account_lockout.*` tunes account lockout and `limit.rate.auth_failures.per_ip` the per-IP lock. The partial session (5 minutes), invitation (7 days) and email verification (48 hours) lifetimes are fixed values, not keys.
+`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `security.account_lockout.*` tunes account lockout and `limit.rate.auth_failures.per_ip` the per-IP lock. The partial session (5 minutes), organization invitation (7 days by default) and email verification (48 hours) lifetimes are not keys; a user invitation lifetime is chosen per invite (1h, 6h, 24h, 48h or 7d, default 7d).
 
 `AuthConfig` is assembled by the config loader from the merged layers:
 
@@ -9449,8 +9458,6 @@ type UsersAuthConfig struct {
     SessionTimeout           int
     // default: 86400 (24h)
     SessionIdleTimeout       int
-    // 604800; fixed at 7 days, not a config key
-    InviteExpiry             int
 }
 
 type RegistrationConfig struct {
