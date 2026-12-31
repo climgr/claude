@@ -16,9 +16,9 @@ CI derives the version from the channel (see CI/CD Version Precedence). `release
 - Never hardcode the version string anywhere else in source code
 - Optional: empty or missing means the devel rule
 - Only the Makefile reads it (local testing and debugging); CI/CD never reads it
-- Makefile: `VERSION ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || date -u +%Y%m%d%H%M; fi)`, followed by `VERSION := $(VERSION)` so it is evaluated once
+- Makefile: `VERSION ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || echo devel; fi)`
 - `?=` lets an explicitly set `VERSION` env var override it: `make build VERSION=1.3.1-rc1` (user only; AI never sets `VERSION`)
-- If `release.txt` is empty or missing, the devel rule applies: the short commit id, or outside a git checkout the UTC build time (`date -u +%Y%m%d%H%M`). The reported version (`--version`) is SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, the short commit id for a devel build, and the UTC build time `%Y%m%d%H%M` for a local build outside a git checkout with no `VERSION` or `release.txt`
+- If `release.txt` is empty or missing, the devel rule applies: the short commit id, or `devel` outside a git checkout. The reported version (`--version`) is SemVer for a release, `YYYYMMDDHHMMSS-beta` for a beta, and the short commit id for a devel build inside a git checkout; the word `devel` appears only for a local build outside a git checkout, and `dev` only when none of these apply Go, Rust, Blood and Android template projects instead use the UTC build time `%Y%m%d%H%M` outside git and evaluate `VERSION` once (`VERSION := $(VERSION)`).
 
 ---
 
@@ -149,7 +149,7 @@ Local builds (Makefile only — testing and debugging):
 
 1. `VERSION` environment variable, only when explicitly set by the user (AI never sets it)
 2. `release.txt`, when present and non-empty
-3. Otherwise the devel rule: short commit id, or outside a git checkout the UTC build time (`date -u +%Y%m%d%H%M`)
+3. Otherwise the devel rule: short commit id, or `devel` outside a git checkout (Go, Rust, Blood and Android template projects: the UTC build time `%Y%m%d%H%M`)
 
 ---
 

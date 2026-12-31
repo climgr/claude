@@ -735,7 +735,7 @@ A critical or high CVE in a direct dependency is a hard build failure — not a 
   run: |
     docker run --rm \
       -v /var/run/docker.sock:/var/run/docker.sock \
-      aquasec/trivy:latest image \
+      aquasec/trivy:0.70.0 image \
       --exit-code 1 --severity CRITICAL,HIGH {image}
 ```
 
@@ -743,19 +743,19 @@ A critical or high CVE in a direct dependency is a hard build failure — not a 
 # GitLab CI job
 image-scan:
   stage: security
-  image: aquasec/trivy:latest
+  image: aquasec/trivy:0.70.0
   script:
     - trivy image --exit-code 1 --severity CRITICAL,HIGH {image}
 ```
 
 ```groovy
 // Jenkins declarative pipeline step
-docker.image('aquasec/trivy:latest').inside('--entrypoint="" -v /var/run/docker.sock:/var/run/docker.sock') {
+docker.image('aquasec/trivy:0.70.0').inside('--entrypoint="" -v /var/run/docker.sock:/var/run/docker.sock') {
     sh 'trivy image --exit-code 1 --severity CRITICAL,HIGH {image}'
 }
 ```
 
-The `:latest` tag above is for readability: a project pins every third-party image in `.gitlab-ci.yml` and the `Jenkinsfile` (`docker run` images included) by digest (`name@sha256:{digest}`), kept current by Renovate `pinDigests`.
+Current stable Trivy version: **0.70.0**. Template projects write `aquasec/trivy:latest` in examples; a project pins every third-party image in `.gitlab-ci.yml` and the `Jenkinsfile` (`docker run` images included) by digest (`name@sha256:{digest}`), kept current by Renovate `pinDigests`.
 
 See `~/.claude/memory/security_conventions.md` for CVE database paths, pre-commit checks, and the full vulnerability scanning policy.
 

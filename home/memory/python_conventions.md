@@ -41,9 +41,7 @@ ifeq ($(PROJECT_ORG),)
 PROJECT_ORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
 endif
 
-VERSION    ?= $(shell cat release.txt 2>/dev/null || date -u +%Y%m%d%H%M)
-# Evaluated once, so every target of one run builds the same version
-VERSION := $(VERSION)
+VERSION    ?= $(shell cat release.txt 2>/dev/null || echo "devel")
 BUILD_DATE := $(shell date +"%a %b %d, %Y at %H:%M:%S %Z")
 COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 PLATFORMS  ?= linux/amd64,linux/arm64
@@ -229,9 +227,9 @@ def test_parse_version(version: str, expected: tuple[int, int, int]) -> None:
 | `--help` | `-h` | — | Print help and exit 0 |
 | `--version` | `-v` | — | Print version and exit 0 |
 | `--debug` | — | — | Enable debug output |
-| `--color` | — | `auto` (default) / `on` / `off` | Color output — `auto`: TTY detect; any truthy word forces on, any falsey word forces off |
+| `--color` | — | `auto` (default) / `yes` / `no` | Color output — `auto`: TTY detect; `yes`: force on; `no`: force off |
 
-- `--color auto` detects terminal capability (default); `on` (any truthy word) forces color on; `off` (any falsey word) disables it and removes emojis from output.
+- `--color auto` detects terminal capability (default); `yes` forces color on; `no` disables it and removes emojis from output.
 
 All flags must support both `--flag value` and `--flag=value` — argparse, typer, and click all handle this natively.
 
@@ -241,7 +239,7 @@ Use `argparse` (stdlib) for simple tools, `typer` (type-hint-driven) for complex
 
 Never use compound hyphenated flags (`--enable-tls`, `--disable-cache`). The flag takes the feature name as a required argument: `--enable tls`, `--disable cache`. Same for `--yes` and `--no`.
 
-**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color on`, `--color off`. There is no `--no-color` flag; `--color off` and the `NO_COLOR` env var both disable color.
+**Exception:** `--color` is the standard three-value enum — `--color auto`, `--color yes`, `--color no`. There is no `--no-color` flag; `--color no` and the `NO_COLOR` env var both disable color.
 
 ```python
 # argparse example

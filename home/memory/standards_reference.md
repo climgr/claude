@@ -260,13 +260,14 @@ Use `Cache-Control` on every response. Never rely on heuristic caching.
 
 | Resource type | Directive | Rationale |
 |---------------|-----------|-----------|
-| HTML pages (public) | `no-store` | Always fetched fresh; content changes with deploys |
+| HTML pages | `no-cache` | Always revalidate; content changes with deploys |
 | API responses (public, identical for every visitor) | `public, max-age=30` | Matches the 30 s API response cache TTL |
 | API responses (every other) | `private, no-store` | Per-user or per-request data, health endpoints included |
-| Static assets with a matching build stamp or hash in the URL | `public, max-age=31536000, immutable` | The URL changes every release |
-| Static assets without one (or a mismatched one), `/sw.js`, `/manifest.json` | `no-cache` + `ETag` | Always revalidated |
-| Error pages | `no-store` | Errors are never cached |
+| Versioned static assets (JS, CSS, images with hash in URL) | `public, max-age=31536000, immutable` | Hash in URL ensures cache-busting; safe to cache forever |
+| Non-versioned static assets | `public, max-age=3600` | Revalidated hourly |
 | Auth-gated resources | `private, no-store` | Must not be stored in shared caches |
+
+Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) differ: public HTML and error pages are `no-store`; unstamped static assets, `/sw.js` and `/manifest.json` are `no-cache` + `ETag`.
 
 Always include `Vary: Accept-Encoding` when serving compressed content.
 
@@ -296,7 +297,7 @@ Support conditional requests on cacheable resources to enable 304 Not Modified r
 ## WebSocket — RFC 6455
 
 - WebSocket upgrade is always over TLS (`wss://`) in production — never plain `ws://`
-- Authenticate the WebSocket connection at upgrade time (HTTP 101 handshake): `Authorization` header for token clients, or the session cookie with an `Origin` check for browsers — never a token in the URL
+- Authenticate the WebSocket connection at upgrade time (HTTP 101 handshake) via a short-lived token in the query string or an initial auth message — not via cookie alone (CSRF risk) Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) never put a token in the URL: they use the `Authorization` header, or the session cookie with an `Origin` check.
 - **Ping/Pong keepalive**: server sends a `Ping` frame every 30s; close the connection if no `Pong` is received within 10s
 - **Close codes** (RFC 6455 §7.4):
 

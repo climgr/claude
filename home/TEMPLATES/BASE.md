@@ -346,16 +346,12 @@ Default to **user scope**: user config, user data, user cache, per-user integrat
 
 On-disk paths use the stable pair `{internal_org}` and `{internal_name}` only — never the mutable `{project_org}` / `{project_name}`. This protects user data across project/org renames.
 
-User-scope paths:
-
-| Purpose | Linux | macOS | Windows |
-|---------|-------|-------|---------|
-| Config | `~/.config/{internal_org}/{internal_name}/` | `~/Library/Application Support/{internal_org}/{internal_name}/` | `%AppData%\{internal_org}\{internal_name}\` |
-| Data | `~/.local/share/{internal_org}/{internal_name}/` | `~/Library/Application Support/{internal_org}/{internal_name}/` | `%LocalAppData%\{internal_org}\{internal_name}\` |
-| Cache | `~/.cache/{internal_org}/{internal_name}/` | `~/Library/Caches/{internal_org}/{internal_name}/` | `%LocalAppData%\{internal_org}\{internal_name}\cache\` |
-| Logs | `~/.local/log/{internal_org}/{internal_name}/` | `~/Library/Logs/{internal_org}/{internal_name}/` | `%LocalAppData%\{internal_org}\{internal_name}\logs\` |
-
-System-scope and BSD paths are defined by the shape template.
+| Purpose | Linux / BSD | macOS | Windows |
+|---------|-------------|-------|---------|
+| Config | `~/.config/{internal_org}/{internal_name}/` | `~/Library/Application Support/{internal_name}/config/` | `%AppData%\{internal_org}\{internal_name}\config\` |
+| Data | `~/.local/share/{internal_org}/{internal_name}/` | `~/Library/Application Support/{internal_name}/data/` | `%LocalAppData%\{internal_org}\{internal_name}\data\` |
+| Cache | `~/.cache/{internal_org}/{internal_name}/` | `~/Library/Caches/{internal_name}/` | `%LocalAppData%\{internal_org}\{internal_name}\cache\` |
+| Logs | `~/.local/state/{internal_org}/{internal_name}/logs/` | `~/Library/Logs/{internal_name}/` | `%LocalAppData%\{internal_org}\{internal_name}\logs\` |
 
 The default listen address is `[::]` (dual-stack), falling back to `0.0.0.0` on IPv4-only hosts.
 
@@ -379,7 +375,7 @@ Config canon: `server.yml` (the base), `server.d/*.yml` drop-ins that override i
 
 1. `VERSION` environment variable, only when the user sets it; AI never sets it
 2. `release.txt`, when present and non-empty
-3. Otherwise the devel rule: the short commit id, or outside a git checkout the UTC build time (`date -u +%Y%m%d%H%M`)
+3. Otherwise the devel rule: the short commit id, or `devel` outside a git checkout
 
 ## `release.txt` (Optional)
 

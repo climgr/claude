@@ -8,7 +8,7 @@ type: user
 
 - **`.PHONY` is mandatory** — declare every non-file target; prevents collision with files of the same name
 - **Never hardcode `PROJECT_NAME` or `PROJECT_ORG`** — IDEA.md project variables, then the git remote, then the directory path
-- **`VERSION` for local builds only** — explicit `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id; outside git the UTC build time `%Y%m%d%H%M`); never hardcode; CI never uses the Makefile or `release.txt`; see `~/.claude/memory/version_conventions.md`
+- **`VERSION` for local builds only** — explicit `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id; outside git `devel`, or the UTC build time `%Y%m%d%H%M` in Go, Rust, Blood and Android template projects); never hardcode; CI never uses the Makefile or `release.txt`; see `~/.claude/memory/version_conventions.md`
 - **`@` prefix suppresses echo** — every recipe line that is not intentional debug output uses `@`
 - **`help` is the default goal** (`.DEFAULT_GOAL := help`) — `make` alone prints the help screen
 - **Never used in CI** — workflows run explicit commands with all env vars set; they do not call `make`
@@ -38,10 +38,9 @@ endif
 TMP_ROOT        ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
 PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
 
-# Local builds only: VERSION env (user override, AI never sets it) > non-empty release.txt > devel rule (short commit id, build time %Y%m%d%H%M outside git)
-VERSION       ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || date -u +%Y%m%d%H%M; fi)
-# Evaluated once, so every target of one run builds the same version
-VERSION := $(VERSION)
+# Local builds only: VERSION env (user override, AI never sets it) > non-empty release.txt > devel rule (short commit id; outside git "devel", template projects use the build time)
+VERSION       ?= $(shell v=; [ -r release.txt ] && v=$$(tr -d '[:space:]' < release.txt); if [ -n "$$v" ]; then echo "$$v"; else git rev-parse --short=7 HEAD 2>/dev/null || echo devel; fi)
+# Go, Rust, Blood and Android template projects replace "echo devel" with "date -u +%Y%m%d%H%M" and add: VERSION := $(VERSION)
 BUILD_EPOCH   := $(shell date -u +%s)
 BUILD_DATE    := $(shell date -u -d @$(BUILD_EPOCH) +"%Y-%m-%dT%H:%M:%SZ")
 COMMIT_ID     := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")

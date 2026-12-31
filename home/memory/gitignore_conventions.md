@@ -107,6 +107,9 @@ Add these for projects that use them:
 # Docker compose local override (auto-loaded by `docker compose`, may contain sensitive data)
 docker-compose.override.yml
 
+# rootfs build directory (root only; never ignore a committed docker/rootfs/)
+/rootfs
+
 # runtime volume data
 volumes/
 

@@ -242,7 +242,7 @@ Apply to: IPv6, onion addresses, API tokens, hashes, UUIDs, Base64 blobs.
 Every web UI footer uses this exact row order, centered, top to bottom:
 
 1. **Onion and I2P addresses** (one row each, only when that network is enabled and running): icon + the full `.onion` / `.b32.i2p` address in a monospace code pill + copy-to-clipboard button with visible "Copied!" feedback
-2. **Page links**: About • Privacy • Terms • Help • API • Docs (when a docs URL answers) • Preferences • current language name
+2. **Page links**: About • Privacy • Contact • Help (template projects: About • Privacy • Terms • Help • API • Docs • Preferences • language)
 3. **Branding**: Made with ❤️ • {project_version} — "Made with" links to `{PLATFORM_REPO_URL}` with `target="_blank"`
 4. **Build stamp**: `Last update: {build_datetime}` in human-readable format `%B %-d, %Y at %H:%M:%S %Z` (e.g. `December 4, 2025 at 13:05:13 EST`), linked to the health endpoint
 
@@ -279,7 +279,7 @@ Use the color block from the **Design Token System** section above in the root s
 
 - **Never bare `100vh`** — use `min-height: 100dvh` (or `height: 100dvh`) so mobile browser bars do not clip content; add `env(safe-area-inset-*)` padding on anything touching a screen edge (drawer, toast, banner, bottom actions)
 - **No-JS hamburger/drawer** — a checkbox (`.nav-checkbox`) toggles the drawer; hamburger below 768px, inline links from 768px; drawer `height: 100dvh; width: min(280px, 85vw)`; the scrim `<label>` closes it; while open, `body:has(.nav-checkbox:checked) { overflow: hidden }`; JavaScript (overflow detection, Esc, focus handling) is an enhancement only
-- **Single accent** — one brand color `branding.accent` (`#RRGGBB`) in `server.yml` or a `server.d/` drop-in under `{config_dir}` drives the primary interactive color, `--color-primary`
+- **Single accent** — one brand color (`#RRGGBB`; template projects: `branding.accent`) in `server.yml` or a `server.d/` drop-in under `{config_dir}` drives the primary interactive color, `--color-primary`
 - **Cookie-consent banner** — non-essential cookies and tracking are opt-in only: nothing non-essential runs until the visitor accepts; there is no opt-out mode
 
 ---

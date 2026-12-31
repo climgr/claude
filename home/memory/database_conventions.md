@@ -14,7 +14,7 @@ type: user
 | Application template project | SQLite — `{data_dir}/db/` | No database server; directory `0700`, files `0600` |
 | Library / package | None (caller provides) | Libraries must not own a database |
 
-SQLite is the default. A single instance may instead use ONE remote database (libsql/Turso, PostgreSQL, MySQL/MariaDB or MSSQL); clustering and database failover (`db.cluster`) are SERVER-template features. Document the choice in `{project_dir}/IDEA.md`.
+SQLite is the default. Switch to PostgreSQL only when multi-node cluster support is needed. Document the choice in `{project_dir}/IDEA.md`. Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) may instead use ONE remote database as a single instance; clustering and failover (`db.cluster`) are `SERVER`-template features.
 
 ---
 
@@ -46,13 +46,15 @@ func EnsureSchema(db *sql.DB) error {
 | Rule | Detail |
 |------|--------|
 | **Always idempotent** | Every statement is safe to run multiple times |
-| **Never destructive** | The schema step never drops a table, a column or user data |
-| **Add only** | Missing tables, columns and indexes; a new column has a `DEFAULT` or is `NULL`-able |
+| **Never destructive** | Never `DROP COLUMN`, `DROP TABLE`, or `DELETE` in schema updates |
+| **Add only** | Add columns, add tables, add indexes |
+| **Defaults required** | New columns must have `DEFAULT` or be `NULL`-able |
+| **No renames** | Applies to a project's own columns: add new column, migrate data in application code, leave old column — never drop it. |
 | **Comment the version** | Each schema update entry notes the version that introduced it |
 
-### No migrations (projects built from a server/API/hybrid/application template)
+### No migrations (Go/Rust/Blood `SERVER`, `API`, `HYBRID` and `APPLICATION` template projects only)
 
-Until the user declares that migrations start at a named specification version, the project carries none: no legacy key, column, table or renamed-file upgrade. Existing migration code, tools, backfills and their tests are deleted, every table is written in its final form, and a guarded `ADD COLUMN` stays only for a column added after the reset cutoff. A rename, type or constraint change, or data move raises the reset cutoff instead of adding conversion code: the reset acts only when the project's `SPEC.md` turns it on (`app_reset` under `## App reset`), and then deletes the install's data at startup step 0, only inside directories the application owns (a configured path elsewhere is left and named in a warning), keeping the database connection settings. While migrations are off the template has the AI add that override (marked `set_by: specification`) to `SPEC.md`; a line the user decided is never changed. Verifying a stored legacy password hash and rehashing it at sign-in, and switching database type between current schemas, are not migrations. The exact rules are the template's "No Migrations". Outside those templates, a project's own column is never renamed: add the new column and leave the old one.
+Until the user declares that migrations start at a named specification version, the project carries none: no legacy key, column, table or renamed-file upgrade. Existing migration code, tools, backfills and their tests are deleted, every table is written in its final form, and a guarded `ADD COLUMN` stays only for a column added after the reset cutoff. A rename, type or constraint change, or data move raises the reset cutoff instead of adding conversion code: the reset acts only when the project's `SPEC.md` turns it on (`app_reset` under `## App reset`), and then deletes the install's data at startup step 0, only inside directories the application owns (a configured path elsewhere is left and named in a warning), keeping the database connection settings. While migrations are off the template has the AI add that override (marked `set_by: specification`) to `SPEC.md`; a line the user decided is never changed. Verifying a stored legacy password hash and rehashing it at sign-in, and switching database type between current schemas, are not migrations. The exact rules are the template's "No Migrations". Every other project follows the schema update rules above.
 
 ### Cross-database "column already exists" handling
 
@@ -214,11 +216,11 @@ Fixes `database is locked` (`SQLITE_BUSY`). Applies to every SQLite file the app
 
 ## Connection Strings
 
-The database and cache each accept ONE full URL: `db.url` and `db.cache.url` (or the separate `db.*` / `db.cache.*` fields; a saved `url` wins).
+The database and cache each accept ONE full URL. Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) keep it in `db.url` and `db.cache.url` (or the separate `db.*` / `db.cache.*` fields; a saved `url` wins).
 
 - Remote drivers: `INTEGER` maps to `BIGINT`, never `INT` (year-2038 safe), and `TIMESTAMP` never maps to a MySQL/MariaDB `TIMESTAMP` column (`DATETIME`); unit tests round-trip the 64-bit epoch values `2147483647`, `2147483648`, `2208988800` and `253402207200` (`9999-12-30T22:00:00Z`, the largest instant every supported timestamp type holds), and `tests/database_compatibility.sh` checks each SQL driver quarterly and on a driver or schema change, on disposable local databases with no credentials, never from `run_tests.sh`
 - `DATABASE_URL`, `CACHE_URL`, the separate `DB_*` / `CACHE_*` variables (`DB_TOKEN` is the libSQL auth token, saved to `secrets.yml`, used only by `libsql`) are first-run (init-only) seeds and are ignored afterwards; the URL wins over the separate variables
-- The URL scheme picks the driver: `sqlite` (file path), `libsql`/`turso`, `postgres`, `mysql`/`mariadb` or `sqlserver`/`mssql` (API and HYBRID use at most one of them, single instance); cache: `valkey`/`redis`
+- The URL scheme picks the driver: `sqlite` (file path), `libsql`/`turso`, `postgres`, `mysql`/`mariadb` or `sqlserver`/`mssql` (template `API` and `HYBRID` projects use at most one of them, single instance); cache: `valkey`/`redis`
 - TLS is on only when the URL asks for it, then enabled automatically; the certificate is NOT verified by default (verification is opt-in)
 - Passwords are accepted as typed — the user does not encode them
 - A URL that carries a credential (userinfo, or a `password`, `pwd`, `token` or `authToken` query value) is saved to `secrets.yml`; a URL without one stays in `server.yml`

@@ -33,7 +33,7 @@ Default format is `apache` (Combined Log Format plus the request ID as a final q
 
 ### Protocol service logs
 
-A non-HTTP protocol service (DNS, mail, FTP, ...) logs to its own files in the format its RFC or ecosystem defines, never labelled as `access.log`, configured by `logging.protocol.{service_id}.{log_id}.file` (a plain name inside `logging.dir`) and `.format`. Secrets and personal values are redacted while the record keeps its field order. A routine transaction failure is logged and follows the protocol's retry rules; it never sends an email, webhook or alert per request.
+A non-HTTP protocol service (DNS, mail, FTP, ...) logs to its own files in the format its RFC or ecosystem defines, never labelled as `access.log`, with a configurable file name and format (template projects: `logging.protocol.{service_id}.{log_id}.file` and `.format`). Secrets and personal values are redacted while the record keeps its field order. A routine transaction failure is logged and follows the protocol's retry rules; it never sends an email, webhook or alert per request.
 
 ### security.log — Security and authentication events
 
@@ -111,9 +111,11 @@ Successful (2xx) health requests are never written to `access.log` or to the con
 | `access.log` | Every HTTP request/response | Request bodies, passwords, tokens |
 | `security.log` | Login attempts, token events, lockouts | Passwords, raw tokens, session keys |
 | `error.log` | Errors, warnings, panics, retries | Debug noise in production, PII |
-| `audit.log` | Security events (`ocsf` JSON by default, or `cef`) | Passwords, raw tokens, client addresses (except while `pci_dss` is enabled) |
+| `audit.log` | Security events (`json` only, machine-parseable) | Passwords, raw tokens |
 | `debug.log` | Debug output (dev mode; `text` or `json`) | Anything in production |
 | `server.log` | Startup, shutdown, config reload, background jobs | Verbose per-request debug in production |
+
+Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) write `audit.log` as `ocsf` JSON by default (or `cef`) and record no client address unless `pci_dss` is enabled.
 
 **Never log:** passwords, raw tokens, API keys, session cookies, credit card numbers, SSNs, or any credential. When the event itself must be recorded, **mask the value but preserve the key** — context stays, secret goes:
 
@@ -137,12 +139,14 @@ Follow XDG / OS conventions:
 
 | Context | Path |
 |---------|------|
-| System service | `/var/log/{internal_org}/{internal_name}/` |
-| User mode | `~/.local/log/{internal_org}/{internal_name}/` (app projects); `${XDG_STATE_HOME:-~/.local/state}/{project_name}/` (scripts) |
-| Docker container | stdout/stderr; a template project also writes its log files under `/data/log/{project_name}/` |
+| System service | `/var/log/{project_org}/{project_name}/` |
+| User-mode / XDG | `${XDG_STATE_HOME:-~/.local/state}/{project_name}/` |
+| Docker container | stdout/stderr (no file) — let the container runtime collect logs |
 | Scripts (one-off) | `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{internal_name}-XXXXXX/` (temp, not committed) |
 
-In Docker, other projects write to stdout (access, app) and stderr (errors) only, and the runtime collects and rotates. Template projects keep their own log files in the mounted log directory and rotate them themselves.
+In Docker: write to stdout (access, app) and stderr (errors) — never to a file inside the container. The runtime collects and rotates.
+
+Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) and `APPLICATION` projects use their template's own log directories and keep their log files in containers too (`/data/log/{project_name}/`), rotating them themselves.
 
 ## Log Levels — Default by Environment
 
@@ -182,6 +186,8 @@ When the container runtime is Kubernetes or a cloud log aggregator (CloudWatch, 
 ## Log Rotation
 
 Services rotate their own logs; no external `logrotate` is needed (go/rust shape templates):
+
+Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`):
 
 - `logging.rotate` (default `weekly,50MB`): `never`, `daily`, `weekly`, `monthly`, `yearly`, a size such as `50MB`, or a time and a size joined by a comma
 - `logging.retention` (default `0`): `0` deletes each file right after rotation, a bare number keeps that many files, `30d`/`4w`/`6mo`/`1y` keep by age, `forever` never deletes

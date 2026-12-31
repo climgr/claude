@@ -139,6 +139,8 @@ Placeholders in AI.md (e.g., `{project_name}`, `{PROJECT_ORG}`) are **reference 
 
 ## Template system
 
+**Template rules are scoped.** A claudemgr template binds only projects built from it: its language (Go, Rust, Blood, Android; `docker/` and `mgr/` for image, compose and script repositories) and its shape (`SERVER`, `API`, `HYBRID`, `APPLICATION`). A rule here that names a template key, path or behavior applies only to those projects, never to other languages or project types.
+
 - There are Go, Rust, Android and Blood project templates. When starting a new project, copy the appropriate template as `AI.md`
 - The copied `AI.md` is immediately read-only; project-specific values go in `IDEA.md`
 - `SPEC.md` is not created at setup — only when a rule must differ, an IDEA.md feature needs a technical contract, or the template directs an entry

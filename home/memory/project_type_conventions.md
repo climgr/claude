@@ -35,7 +35,7 @@ Applies to: HTTP servers, gRPC services, WebSocket servers, background daemons, 
 - **Timeouts everywhere** — every inbound request, outbound call, DB query, and subprocess wait must have an explicit timeout or deadline. No infinite waits.
 - **Graceful shutdown** — handle `SIGTERM` / `SIGINT`; drain in-flight requests before exit; configurable drain timeout (default 30 s).
 - **Health endpoint** — expose `GET /healthz` (or equivalent) returning `200 OK` with a JSON body; used by load balancers, Docker health checks, and Kubernetes liveness/readiness probes.
-- **Structured logging to stdout/stderr** — servers log to stdout (access/app) and stderr (errors); log files inside the container are written only by projects that manage their own log directory (see `~/.claude/memory/logging_conventions.md`).
+- **Structured logging to stdout/stderr** — servers always log to stdout (access/app) and stderr (errors). Never write to files inside the container (see `~/.claude/memory/logging_conventions.md`).
 - **Connection limits** — cap maximum concurrent connections and in-flight requests. Reject at the limit with `503 Service Unavailable`, not hang.
 - **Backpressure** — queues and channels must be bounded. An unbounded queue is a memory leak under load.
 - **Per-request context** — propagate a context/cancellation token through the entire call chain so timeouts and shutdown cancel all downstream work.

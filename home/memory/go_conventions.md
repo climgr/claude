@@ -149,6 +149,7 @@ Pre-installed tools:
 - `ko` — build container images from Go source without a Dockerfile
 - `air` — live-reload dev server
 - `buf`, `protoc` — protobuf toolchain; `protoc-gen-go`, `protoc-gen-go-grpc`
+- `goose` — present in the image; not used by template projects, which carry no migrations
 - `wire` — compile-time dependency injection
 - `mockgen` (uber/mock) — interface mock generator
 - `stringer` — `String()` method generator for iota types

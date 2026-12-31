@@ -31,7 +31,7 @@ Use `{api_version}` (project variable, default `v1`) — never hardcode the vers
 
 ### Unversioned aliases (exhaustive)
 
-The ONLY unversioned API-class paths are: `/api/swagger`, `/api/graphql`, `/api/healthz`, `/api/metrics`, `/api/mcp`, `/mcp` and `/api/autodiscover`, plus a third-party compatibility path IDEA.md declares. Any other unversioned `/api/...` route is a defect. Debug endpoints exist only at the root `/debug/*`, never under `/api/`. A HYBRID template project has ONE API form, REST with MCP over it: no OpenAPI/Swagger or GraphQL document, UI or alias anywhere in it.
+The ONLY unversioned API-class paths are: `/api/swagger`, `/api/graphql`, `/api/healthz`, `/api/metrics`, `/api/mcp`, `/api/debug/*`, `/mcp` and `/api/autodiscover`. Any other unversioned `/api/...` route is a defect. A HYBRID template project has ONE API form, REST with MCP over it: no OpenAPI/Swagger or GraphQL document, UI or alias anywhere in it. Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) have no `/api/debug/*` alias (debug lives only at `/debug/*`) and allow a third-party compatibility path IDEA.md declares.
 
 - Aliases mount the SAME handler as the canonical versioned route — never a redirect
 - Each alias has one parity test asserting the same status, headers and body as its canonical route
@@ -45,7 +45,7 @@ The ONLY unversioned API-class paths are: `/api/swagger`, `/api/graphql`, `/api/
 | `/server/healthz` | Frontend: content negotiation — HTML for browsers, JSON for API clients, text for CLI |
 | `/api/{api_version}/server/healthz` | API: JSON by default |
 | `/api/healthz` | Unversioned alias (see above) |
-| `/healthz` | Optional root alias, only when `healthz.root_alias: true` (default `false`); direct handler, never a redirect |
+| `/healthz` | Optional root alias, only when explicitly enabled (default off; template projects: `healthz.root_alias`); direct handler, never a redirect |
 
 ---
 
@@ -179,7 +179,7 @@ Notes:
 
 The API is the source of truth and works standalone. Every user-facing feature that exists in the API also has a working frontend route with full parity: the web form posts to its own web route (`POST /users/...`), which runs the same action as the API route. No user-facing feature is API-only.
 
-API-only (machine routes):
+API-only (machine routes; the last two exist in template projects):
 - Agent/CLI endpoints (`/api/{api_version}/*/agents/*`)
 - `/api/{api_version}/server/auth/check`, the MCP endpoint and `/api/autodiscover`
 - The cluster node join route
@@ -188,7 +188,7 @@ API-only (machine routes):
 
 ## Request Timeouts Follow the Class
 
-Every route declares a class (`standard` when none). No whole-server read or write timeout: each request's deadline comes from its class. `limit.timeout.read`, `limit.timeout.write` and `limit.max_body_size` apply to `standard` only; the header time applies to all. Header time (10s), stall time (60s) and per-client transfer limit (8) are fixed values the project sets, never config keys.
+Every route declares a class (`standard` when none). No whole-server read or write timeout: each request's deadline comes from its class. The read, write and body-size limits apply to `standard` only; the header time applies to all. Defaults: header time 10s, stall time 60s, per-client transfer limit 8. Template projects (Go/Rust/Blood `SERVER`, `API`, `HYBRID`) configure `limit.timeout.read`, `limit.timeout.write` and `limit.max_body_size`; header time, stall time and transfer limit are fixed values, never keys.
 
 | Class | For | Deadline |
 |---|---|---|
