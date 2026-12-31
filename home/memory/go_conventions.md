@@ -347,6 +347,8 @@ For Go, import `golang.org/x/sys/unix` or define sysexits constants locally — 
 
 ## CLI Flags — Standard Interface
 
+**Template application and hybrid projects:** the binary's own commands and global flags exist only when `IDEA.md` declares them (`## Business logic`, the commands and global flags tables); never invent, rename or remove one, and every one appears in help, completions and the man page.
+
 ### Standard flags (all Go TUI/CLI binaries)
 
 | Flag | Short | Values | Behavior |
