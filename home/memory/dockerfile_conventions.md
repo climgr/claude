@@ -154,7 +154,7 @@ ARG COMMIT_ID
 ARG LICENSE=GPL-3.0-or-later
 ```
 
-**No `LABEL` blocks in the Dockerfile.** Metadata is applied as OCI annotations at build time — see [OCI Annotations](#oci-annotations) below. `LABEL` applies only to the individual per-platform image layer; multiarch manifest indexes do not inherit labels, so they appear missing on multiarch pulls. Annotations are the correct mechanism for multiarch image metadata.
+**No `LABEL` blocks in the Dockerfile** (Docker image repositories under `dockersrc/*` and `casjaysdevdocker/*` follow their own `AI.md`, which uses `LABEL` and retires `base.name` and `schema-version`). Metadata is applied as OCI annotations at build time — see [OCI Annotations](#oci-annotations) below. `LABEL` applies only to the individual per-platform image layer; multiarch manifest indexes do not inherit labels, so they appear missing on multiarch pulls. Annotations are the correct mechanism for multiarch image metadata.
 
 ## OCI Annotations
 
@@ -547,7 +547,9 @@ networks:
 
 ### Deployment Compose (third-party services, e.g. composemgr)
 
-For deploying an external service rather than your own built image. **Three separate, standalone files — never one file with conditional network membership.** Each file is a complete compose stack a user runs on its own; they are deployment-mode alternatives, not layers meant to be combined with `-f`. Reference layout: `composemgr/template`.
+**A composemgr stack repository follows its own `AI.md` (`claudemgr/docker/COMPOSEMGR.md`) instead of this section:** one `docker-compose.yaml`, no `labels:` block unless asked for, a stack-private network, published ports from `63000`–`64999`, `app.env.sample`, no CI and no Dockerfile.
+
+For deploying an external service elsewhere (rather than your own built image). **Three separate, standalone files — never one file with conditional network membership.** Each file is a complete compose stack a user runs on its own; they are deployment-mode alternatives, not layers meant to be combined with `-f`. 
 
 | File | Reverse-proxy mode | Network | Labels | Port publish |
 |---|---|---|---|---|
