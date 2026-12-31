@@ -41,7 +41,9 @@ ifeq ($(PROJECT_ORG),)
 PROJECT_ORG := $(shell git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+$$|\1|' || basename "$$(dirname "$$(pwd)")")
 endif
 
-VERSION    ?= $(shell cat release.txt 2>/dev/null || echo "devel")
+VERSION    ?= $(shell cat release.txt 2>/dev/null || date -u +%Y%m%d%H%M)
+# Evaluated once, so every target of one run builds the same version
+VERSION := $(VERSION)
 BUILD_DATE := $(shell date +"%a %b %d, %Y at %H:%M:%S %Z")
 COMMIT_ID  := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 

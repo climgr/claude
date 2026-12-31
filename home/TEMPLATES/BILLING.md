@@ -1194,7 +1194,7 @@ Seller Details:
   - Legal business name
   - Address
   - Tax registration numbers
-  - Contact information (`server.contact.general.*`)
+  - Contact information (`contact.general.*`)
   
 Buyer Details:
   - Customer name
@@ -1453,7 +1453,7 @@ Error [❌]:
   - What went wrong
   - How to fix it
   - Alternative options
-  - Support contact (`server.contact.general.email`)
+  - Support contact (`contact.general.email`)
   
 Success [✓]:
   - What worked

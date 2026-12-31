@@ -279,7 +279,7 @@ Use the color block from the **Design Token System** section above in the root s
 
 - **Never bare `100vh`** — use `min-height: 100dvh` (or `height: 100dvh`) so mobile browser bars do not clip content; add `env(safe-area-inset-*)` padding on anything touching a screen edge (drawer, toast, banner, bottom actions)
 - **No-JS hamburger/drawer** — a checkbox (`.nav-checkbox`) toggles the drawer; hamburger below 768px, inline links from 768px; drawer `height: 100dvh; width: min(280px, 85vw)`; the scrim `<label>` closes it; while open, `body:has(.nav-checkbox:checked) { overflow: hidden }`; JavaScript (overflow detection, Esc, focus handling) is an enhancement only
-- **Single accent** — one brand color `web.ui.accent` (`#RRGGBB`) in `server.yml` or a `server.d/` drop-in under `{config_dir}` drives the primary interactive color, `--color-primary`
+- **Single accent** — one brand color `branding.accent` (`#RRGGBB`) in `server.yml` or a `server.d/` drop-in under `{config_dir}` drives the primary interactive color, `--color-primary`
 - **Cookie-consent banner** — non-essential cookies and tracking are opt-in only: nothing non-essential runs until the visitor accepts; there is no opt-out mode
 
 ---

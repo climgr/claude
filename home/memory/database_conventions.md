@@ -13,13 +13,13 @@ type: user
 | CLI tool (local state) | SQLite | Same zero-config advantage |
 | Library / package | None (caller provides) | Libraries must not own a database |
 
-SQLite is the default. Switch to PostgreSQL only when multi-node cluster support is needed. Document the choice in `{project_dir}/IDEA.md`.
+SQLite is the default. A single instance may instead use ONE remote database (libsql/Turso, PostgreSQL, MySQL/MariaDB or MSSQL); clustering and database failover (`db.cluster`) are SERVER-template features. Document the choice in `{project_dir}/IDEA.md`.
 
 ---
 
 ## Schema Management — No Migration Files
 
-Use `CREATE TABLE IF NOT EXISTS` and idempotent `ALTER TABLE` statements executed on every startup. No migration table, no version tracking, no migration files.
+Use `CREATE TABLE IF NOT EXISTS` and idempotent `ALTER TABLE` statements executed on every startup. No migration table, no schema version tracking, no migration files. The step runs in three phases: create missing tables (referenced tables first), add missing columns, then create missing indexes.
 
 ```go
 // EnsureSchema runs on startup — safe to run multiple times
@@ -45,11 +45,13 @@ func EnsureSchema(db *sql.DB) error {
 | Rule | Detail |
 |------|--------|
 | **Always idempotent** | Every statement is safe to run multiple times |
-| **Never destructive** | Never `DROP COLUMN`, `DROP TABLE`, or `DELETE` in schema updates |
-| **Add only** | Add columns, add tables, add indexes |
-| **Defaults required** | New columns must have `DEFAULT` or be `NULL`-able |
-| **No renames** | Applies to a project's own columns: add new column, migrate data in application code, leave old column — never drop it. Exception: a column the template renames to its canonical name (scheduler `task_id`→`id`, `task_name`→`name`, `ran_at`→`started_at`) is upgraded in place by a guarded, idempotent `ALTER TABLE ... RENAME COLUMN old TO new`, run only when the column list shows the old name and not the new one (`PRAGMA table_info` on SQLite/libSQL, `information_schema.columns` elsewhere; SQL Server uses `sp_rename`); data is kept, nothing is dropped, and a column missing afterward is added with plain `ADD COLUMN` |
+| **Never destructive** | The schema step never drops a table, a column or user data |
+| **Add only** | Missing tables, columns and indexes; a new column has a `DEFAULT` or is `NULL`-able |
 | **Comment the version** | Each schema update entry notes the version that introduced it |
+
+### No migrations (projects built from a server/API/hybrid/application template)
+
+Until the user declares that migrations start at a named specification version, the project carries none: no legacy key, column, table or renamed-file upgrade. Existing migration code, tools, backfills and their tests are deleted, every table is written in its final form, and a guarded `ADD COLUMN` stays only for a column added after the reset cutoff. A rename, type or constraint change, or data move raises the reset cutoff instead of adding conversion code: the reset acts only when the project's `SPEC.md` turns it on (`app_reset` under `## App reset`), and then deletes the install's data at startup step 0 while keeping the database connection settings. While migrations are off the template has the AI add that override (marked `set_by: specification`) to `SPEC.md`; a line the user decided is never changed. The exact rules are the template's "No Migrations". Outside those templates, a project's own column is never renamed: add the new column and leave the old one.
 
 ### Cross-database "column already exists" handling
 
@@ -153,7 +155,7 @@ return tx.Commit()
 ## Data Safety Rules
 
 - `DELETE FROM` without a `WHERE` is forbidden — always filter by at least one column
-- `DROP TABLE` / `DROP COLUMN` in application code is forbidden — schema changes are additive only (Android/Room is the exception: a numbered migration that removes a column rebuilds the table in one transaction, copying every retained column; never a destructive fallback)
+- `DROP TABLE` / `DROP COLUMN` in application code is forbidden — schema changes are additive only (the exceptions: the template reset at startup step 0 when `SPEC.md` turns it on, and Android/Room, where a numbered migration that removes a column rebuilds the table in one transaction, copying every retained column; never a destructive fallback)
 - Never `SELECT *` in application code — list columns explicitly; `*` breaks when schema evolves
 - Index every foreign key column and every column used in a `WHERE` clause in hot queries
 - Never store raw passwords — Argon2id only (see `sensitive_data.md`)
@@ -211,11 +213,11 @@ Fixes `database is locked` (`SQLITE_BUSY`). Applies to every SQLite file the app
 
 ## Connection Strings
 
-The database and cache each accept ONE full URL: `server.database.url` and `server.cache.url`.
+The database and cache each accept ONE full URL: `db.url` and `db.cache.url` (or the separate `db.*` / `db.cache.*` fields; a saved `url` wins).
 
 - Remote drivers: `INTEGER` maps to `BIGINT`, never `INT` (year-2038 safe), and `TIMESTAMP` never maps to a MySQL/MariaDB `TIMESTAMP` column (`DATETIME`); unit tests round-trip the 64-bit epoch values `2147483647`, `2147483648`, `2208988800` and `253402207200` (`9999-12-30T22:00:00Z`, the largest instant every supported timestamp type holds), and `tests/database_compatibility.sh` checks each SQL driver quarterly and on a driver or schema change, on disposable local databases with no credentials, never from `run_tests.sh`
-- `DATABASE_URL`, `CACHE_URL`, the separate `DB_*` / `CACHE_*` variables (`DB_TYPE` replaces the deprecated `DATABASE_DRIVER`; `DB_TOKEN` is the libSQL auth token, saved to `secrets.yml`, used only by `libsql`) are first-run (init-only) seeds and are ignored afterwards; the URL wins over the separate variables
-- The URL scheme picks the driver: `sqlite` (file path) or `libsql`/`turso` (remote) for API and HYBRID projects (single-instance scope: no PostgreSQL, MySQL or MongoDB); SERVER projects add the remote SQL drivers their template lists; cache: `valkey`/`redis`
+- `DATABASE_URL`, `CACHE_URL`, the separate `DB_*` / `CACHE_*` variables (`DB_TOKEN` is the libSQL auth token, saved to `secrets.yml`, used only by `libsql`) are first-run (init-only) seeds and are ignored afterwards; the URL wins over the separate variables
+- The URL scheme picks the driver: `sqlite` (file path), `libsql`/`turso`, `postgres`, `mysql`/`mariadb` or `sqlserver`/`mssql` (API and HYBRID use at most one of them, single instance); cache: `valkey`/`redis`
 - TLS is on only when the URL asks for it, then enabled automatically; the certificate is NOT verified by default (verification is opt-in)
 - Passwords are accepted as typed — the user does not encode them
 - A URL that carries a credential (userinfo, or a `password`, `pwd`, `token` or `authToken` query value) is saved to `secrets.yml`; a URL without one stays in `server.yml`

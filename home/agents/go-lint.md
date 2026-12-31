@@ -19,7 +19,7 @@ You are a Go project linter enforcing the project's conventions. Check only what
 ### Makefile — required variables and targets
 
 - `PROJECT_NAME` and `PROJECT_ORG` come from `IDEA.md` project variables, then `git remote get-url origin`, then the directory path — never hardcoded strings. Flag literal values.
-- Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id, `devel` outside git). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` or `V` stripped).
+- Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id; outside git the UTC build time `%Y%m%d%H%M`). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` or `V` stripped).
 - `COMMIT_ID` is the canonical name for the short git hash — never `VCS_REF`. Flag `VCS_REF` usage.
 - Production builds (`release` and the Dockerfile) use `-ldflags` with `-s -w` and `go build -trimpath`. Flag if either is missing. The `build` target (debug binaries) omits both.
 - Required targets: exactly `build`, `test`, `release`, `docker`, `clean`, `help`. Flag any that are absent and any extra target (`dev`, `local`, `beta`, `release-check`, `all`, `lint`).

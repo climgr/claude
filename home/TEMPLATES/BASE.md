@@ -375,7 +375,7 @@ Config canon: `server.yml` (the base), `server.d/*.yml` drop-ins that override i
 
 1. `VERSION` environment variable, only when the user sets it; AI never sets it
 2. `release.txt`, when present and non-empty
-3. Otherwise the devel rule: the short commit id, or `devel` outside a git checkout
+3. Otherwise the devel rule: the short commit id, or outside a git checkout the UTC build time (`date -u +%Y%m%d%H%M`)
 
 ## `release.txt` (Optional)
 

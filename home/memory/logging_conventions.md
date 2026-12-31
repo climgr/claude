@@ -33,7 +33,7 @@ Default format is `apache` (Combined Log Format plus the request ID as a final q
 
 ### Protocol service logs
 
-A non-HTTP protocol service (DNS, mail, FTP, ...) logs to its own files in the format its RFC or ecosystem defines, never labelled as `access.log`, configured by `log.protocol.{service_id}.{log_id}.file` (a plain name inside `log.dir`) and `.type`. Secrets and personal values are redacted while the record keeps its field order. A routine transaction failure is logged and follows the protocol's retry rules; it never sends an email, webhook or alert per request.
+A non-HTTP protocol service (DNS, mail, FTP, ...) logs to its own files in the format its RFC or ecosystem defines, never labelled as `access.log`, configured by `logging.protocol.{service_id}.{log_id}.file` (a plain name inside `logging.dir`) and `.format`. Secrets and personal values are redacted while the record keeps its field order. A routine transaction failure is logged and follows the protocol's retry rules; it never sends an email, webhook or alert per request.
 
 ### security.log — Security and authentication events
 
@@ -111,7 +111,7 @@ Successful (2xx) health requests are never written to `access.log` or to the con
 | `access.log` | Every HTTP request/response | Request bodies, passwords, tokens |
 | `security.log` | Login attempts, token events, lockouts | Passwords, raw tokens, session keys |
 | `error.log` | Errors, warnings, panics, retries | Debug noise in production, PII |
-| `audit.log` | Security events (`json` only, machine-parseable) | Passwords, raw tokens |
+| `audit.log` | Security events (`ocsf` JSON by default, or `cef`) | Passwords, raw tokens, client addresses (except while `pci_dss` is enabled) |
 | `debug.log` | Debug output (dev mode; `text` or `json`) | Anything in production |
 | `server.log` | Startup, shutdown, config reload, background jobs | Verbose per-request debug in production |
 
@@ -183,9 +183,10 @@ When the container runtime is Kubernetes or a cloud log aggregator (CloudWatch, 
 
 Services rotate their own logs; no external `logrotate` is needed (go/rust shape templates):
 
-- `log.rotate` (default `weekly,50MB`): `never`, `daily`, `weekly`, `monthly`, `yearly`, a size such as `50MB`, or a combination; `log.{name}.rotate` overrides it per log
-- `log.keep` (default `none`): `none` deletes each file right after rotation, `N` keeps N files, `Nd`/`Nw`/`Nm` keep by age, `forever` never deletes
-- The access log defaults to `monthly`, the audit log to `daily`; audit retention follows `log.audit.keep`
+- `logging.rotate` (default `weekly,50MB`): `never`, `daily`, `weekly`, `monthly`, `yearly`, a size such as `50MB`, or a time and a size joined by a comma
+- `logging.retention` (default `0`): `0` deletes each file right after rotation, a bare number keeps that many files, `30d`/`4w`/`6mo`/`1y` keep by age, `forever` never deletes
+- `logging.access_log.rotate` defaults to `monthly`, `logging.audit_log.rotate` to `daily`; audit retention follows `logging.audit_log.retention`
+- `logging.compress` (default `true`) gzips rotated files; live files are never compressed
 
 Ship a `logrotate` config at `docker/rootfs/etc/logrotate.d/{project_name}` only for a service that has no built-in rotation.
 

@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     ip_address  TEXT NOT NULL,
     user_agent  TEXT,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    -- Unix timestamp: the absolute expiry, created_at plus the role's max_age (admin 30 days); the idle timeout (`session.admin.idle_timeout` or `session.user.idle_timeout`) is enforced from last_active
+    -- Unix timestamp: the absolute expiry, created_at plus the role's session expiry (admin 30 days); the idle timeout (`session.admin.idle_timeout` or `session.user.idle_timeout`) is enforced from last_active
     expires_at  INTEGER NOT NULL,
     last_active INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
@@ -1282,7 +1282,7 @@ const USERNAME_BLOCKLIST: &[&str] = &[
 // Any username containing one of these is blocked too.
 const CRITICAL_TERMS: &[&str] = &["admin", "root", "system", "mod", "official", "verified"];
 
-// is_blocked_username checks the list on a normalized name; extra is user.username_blocklist_extra,
+// is_blocked_username checks the list on a normalized name; extra is user.reserved_names,
 // which extends the list and never replaces it. Server admin names are exempt.
 pub fn is_blocked_username(name: &str, extra: &[String]) -> bool {
     CRITICAL_TERMS.iter().any(|t| name.contains(t))
@@ -2156,7 +2156,7 @@ pub async fn require_account(
 ) -> Response {
     if bearer_token(&req).is_some() {
         require_token(state, req, next).await
-    } else if session_cookie(&req, "admin_session").is_some() {
+    } else if session_cookie(&req, "{internal_name}_admin_session").is_some() {
         require_admin(state, req, next).await
     } else {
         require_user(state, req, next).await
@@ -2192,7 +2192,7 @@ pub async fn require_admin(
         }
         return next.run(req).await;
     }
-    let Some(id) = session_cookie(&req, "admin_session") else {
+    let Some(id) = session_cookie(&req, "{internal_name}_admin_session") else {
         return unauthorized("Authentication required");
     };
     let now = chrono::Utc::now().timestamp();
@@ -2226,7 +2226,7 @@ pub async fn require_user(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
-    let Some(id) = session_cookie(&req, "user_session") else {
+    let Some(id) = session_cookie(&req, "{internal_name}_user_session") else {
         return unauthorized("Authentication required");
     };
     let now = chrono::Utc::now().timestamp();
@@ -2260,7 +2260,7 @@ pub async fn load_user(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
-    if let Some(id) = session_cookie(&req, "user_session") {
+    if let Some(id) = session_cookie(&req, "{internal_name}_user_session") {
         let now = chrono::Utc::now().timestamp();
         let id = crate::models::auth::hash_token(&id);
         let idle = or_default(state.cfg.server.auth.users.session_idle_timeout, SESSION_IDLE_TIMEOUT);
@@ -2273,7 +2273,7 @@ pub async fn load_user(
     next.run(req).await
 }
 
-// limit.auth_failures: failed authentications per IP, per token prefix and server-wide, in a 900 s window.
+// Failed authentications per IP (limit.rate.auth_failures.per_ip), per token prefix and server-wide, in 900 s.
 pub const AUTH_FAILURE_LIMIT: usize = 5;
 pub const AUTH_FAILURE_WINDOW: i64 = 900;
 pub const AUTH_FAILURE_PREFIX_LIMIT: usize = 20;
@@ -2447,56 +2447,155 @@ pub fn require_scope(
     }
 }
 
-// new_csrf_token generates a fresh 32-byte random CSRF token, hex-encoded.
-fn new_csrf_token() -> String {
-    let mut b = [0u8; 32];
-    use argon2::password_hash::rand_core::{OsRng, RngCore};
-    OsRng.fill_bytes(&mut b);
-    hex::encode(b)
+// Shared by no other app on the host.
+const CSRF_COOKIE: &str = "{project_name}_csrf";
+
+// The stored csrf_token_secret and, during the rotation grace period, its previous value. Set
+// once at startup; it is never generated per process.
+pub static CSRF_SECRET: std::sync::OnceLock<(Vec<u8>, Option<Vec<u8>>)> = std::sync::OnceLock::new();
+
+// Frontend paths a signed message or setup token protects instead: the setup-token form, SAML
+// ACS and SLO endpoints and declared cross-site callbacks.
+pub static CSRF_EXEMPT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+// Set at startup when this process terminates TLS itself.
+pub static SERVES_TLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+// TLS here or, from a trusted proxy, X-Forwarded-Proto: https.
+fn request_is_https(req: &Request<Body>) -> bool {
+    SERVES_TLS.get().copied().unwrap_or(false)
+        || (from_trusted_proxy(req) && header_text(req, "x-forwarded-proto").eq_ignore_ascii_case("https"))
 }
 
-// CsrfToken is the per-request token: the existing `csrf_token` cookie value
-// if present, otherwise a freshly generated one. Page handlers read it from
-// the request extensions and set it as `csrf_token` on the template data.
+fn from_trusted_proxy(req: &Request<Body>) -> bool {
+    req.extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|peer| crate::middlewares::rate_limit::trusted_proxy(peer.0.ip().to_canonical()))
+}
+
+fn header_text<'a>(req: &'a Request<Body>, name: &str) -> &'a str {
+    req.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default()
+}
+
+fn csrf_mac(secret: &[u8], nonce: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret) else {
+        return String::new();
+    };
+    mac.update(format!("csrf-v1|{nonce}").as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+fn valid_csrf_value(value: &str) -> bool {
+    let (Some((nonce, sum)), Some((current, previous))) = (value.split_once('.'), CSRF_SECRET.get()) else {
+        return false;
+    };
+    let signs = |secret: &[u8]| crate::models::auth::constant_time_eq_str(sum, &csrf_mac(secret, nonce));
+    signs(current) || previous.as_deref().is_some_and(signs)
+}
+
+// A signed {nonce}.{mac} value: 32 random bytes and their HMAC-SHA256.
+fn new_csrf_token(secret: &[u8]) -> String {
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    use base64::Engine;
+    let mut b = [0u8; 32];
+    OsRng.fill_bytes(&mut b);
+    let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+    let mac = csrf_mac(secret, &nonce);
+    format!("{nonce}.{mac}")
+}
+
+// Whether another site started the request; a missing or null Origin proves nothing.
+fn cross_site(req: &Request<Body>) -> bool {
+    match header_text(req, "sec-fetch-site") {
+        "cross-site" => return true,
+        "" => {}
+        _ => return false,
+    }
+    let origin = match header_text(req, "origin") {
+        "" | "null" => header_text(req, "referer"),
+        origin => origin,
+    };
+    let Ok(origin) = url::Url::parse(origin) else {
+        return false;
+    };
+    let Some(host) = origin.host_str() else {
+        return false;
+    };
+    let authority = origin.port().map_or_else(|| host.to_string(), |port| format!("{host}:{port}"));
+    let own = |name: &str| authority.eq_ignore_ascii_case(header_text(req, name));
+    !(own("host") || (from_trusted_proxy(req) && own("x-forwarded-host")))
+}
+
+// The Set-Cookie value of the CSRF cookie; a max_age of 0 removes it.
+pub fn csrf_cookie(token: &str, max_age: i64, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!("{CSRF_COOKIE}={token}; Path=/; Max-Age={max_age}; SameSite=Lax{secure}")
+}
+
+// Mount on the whole router: cookies lose Secure on a plain HTTP request, which would drop them.
+pub async fn secure_cookies(req: Request<Body>, next: Next) -> Response {
+    let https = request_is_https(&req);
+    let mut res = next.run(req).await;
+    if !https {
+        use axum::http::{header::SET_COOKIE, HeaderValue};
+        let cookies: Vec<HeaderValue> = res
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| HeaderValue::from_str(&v.replace("; Secure", "")).ok())
+            .collect();
+        res.headers_mut().remove(SET_COOKIE);
+        for cookie in cookies {
+            res.headers_mut().append(SET_COOKIE, cookie);
+        }
+    }
+    res
+}
+
+// The per-request token. Page handlers read it from the request extensions and set it as
+// `csrf_token` on the template data.
 #[derive(Debug, Clone)]
 pub struct CsrfToken(pub String);
 
-// csrf_double is a double-submit-cookie CSRF middleware: it issues a
-// `csrf_token` cookie (readable by JS, not HttpOnly) on GET/HEAD/OPTIONS
-// requests that don't already have one, and on state-changing methods
-// requires the `csrf_token` form field or `X-CSRF-Token` header to match the
-// cookie in constant time. Every HTML form must include a hidden
-// `<input type="hidden" name="csrf_token" value="{{ csrf_token }}">`, and
-// every page handler must set `csrf_token` from the request extension
-// `CsrfToken` when rendering the template.
+// The frontend CSRF middleware; mount it on the HTML route group only, never on /api. Every HTML
+// form carries `<input type="hidden" name="csrf_token" value="{{ csrf_token }}">` as its first
+// field. The cookie is rotated on logout only.
 pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
+    if is_api_request(&req)
+        || header_text(&req, "upgrade").eq_ignore_ascii_case("websocket")
+        || CSRF_EXEMPT.get().is_some_and(|paths| paths.iter().any(|p| p == req.uri().path()))
+    {
+        return next.run(req).await;
+    }
+    let Some((secret, _)) = CSRF_SECRET.get() else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     let client = CsrfClient::of(&req);
-    let existing = session_cookie(&req, "csrf_token");
-    let token = existing.clone().unwrap_or_else(new_csrf_token);
-    req.extensions_mut().insert(CsrfToken(token.clone()));
+    let held = session_cookie(&req, CSRF_COOKIE).filter(|v| valid_csrf_value(v));
 
     if matches!(
         req.method(),
         &axum::http::Method::GET | &axum::http::Method::HEAD | &axum::http::Method::OPTIONS
     ) {
+        let token = held.unwrap_or_else(|| new_csrf_token(secret));
+        let cookie = csrf_cookie(&token, 30 * 24 * 3600, request_is_https(&req));
+        req.extensions_mut().insert(CsrfToken(token));
         let mut res = next.run(req).await;
-        if existing.is_none() {
-            let cookie = format!("csrf_token={token}; Path=/; Secure; SameSite=Strict");
-            if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {
-                res.headers_mut().append(axum::http::header::SET_COOKIE, value);
-            }
+        if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {
+            res.headers_mut().append(axum::http::header::SET_COOKIE, value);
         }
         return res;
     }
 
-    // A Bearer request with no session cookie cannot be forged cross-site.
-    if is_api_request(&req)
-        && bearer_token(&req).is_some()
-        && session_cookie(&req, "admin_session").is_none()
-        && session_cookie(&req, "user_session").is_none()
-    {
-        return next.run(req).await;
+    let Some(held) = held else {
+        return csrf_failed(client);
+    };
+    if cross_site(&req) {
+        return csrf_failed(client);
     }
+    req.extensions_mut().insert(CsrfToken(held.clone()));
 
     let header_token = req
         .headers()
@@ -2524,7 +2623,7 @@ pub async fn csrf_double(mut req: Request<Body>, next: Next) -> Response {
     let Some(submitted) = submitted else {
         return csrf_failed(client);
     };
-    if !crate::models::auth::constant_time_eq_str(&submitted, &token) {
+    if !crate::models::auth::constant_time_eq_str(&submitted, &held) {
         return csrf_failed(client);
     }
     next.run(req).await
@@ -2676,7 +2775,7 @@ const CLIENT_IP_HEADERS: [&str; 6] =
     ["x-forwarded-for", "forwarded", "cf-connecting-ip", "true-client-ip", "x-real-ip", "x-client-ip"];
 
 // Loopback, private and link-local peers are always trusted.
-fn trusted_proxy(ip: IpAddr) -> bool {
+pub(crate) fn trusted_proxy(ip: IpAddr) -> bool {
     let local = match ip {
         IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local(),
         IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
@@ -2796,7 +2895,7 @@ Create `src/handlers/{feature}.rs` for each selected feature.
 - Validate inputs using model validators before any DB call
 - For login flows: **always call `check_password` even when the user is not found** (against `dummy_password_hash()`) — prevents timing oracle
 - Use identical error messages for "wrong password" and "no such user": `"Invalid credentials"`
-- Set session cookies: `HttpOnly; Secure; SameSite=Strict; Path=/`
+- Set session cookies: `HttpOnly; SameSite=Strict; Path=/`, `Secure` on HTTPS (`secure_cookies`)
 - JSON success: `{"ok":true,"data":{...}}` with status 200/201, via `axum::Json(body)` — no manual
   trailing newline (the Go auth-builder appends `\n` because it writes JSON manually with
   `fmt.Fprintf`/`json.Encoder`, which trails a newline by default; axum's `Json` extractor does
@@ -3317,7 +3416,7 @@ pub(crate) async fn finish_admin_login(
     );
     set_cookie(
         &mut res,
-        &session_cookie("admin_session", &session_id, &admin_cookie_path(state), timeout),
+        &session_cookie("{internal_name}_admin_session", &session_id, &admin_cookie_path(state), timeout),
     );
     res
 }
@@ -3366,19 +3465,20 @@ pub(crate) async fn finish_user_login(
 // whichever session the request carries (admin and/or user) and clears both cookies. The
 // admin cookie path is "/server", so it reaches this route.
 pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Some(id) = cookie_value(&headers, "admin_session") {
+    if let Some(id) = cookie_value(&headers, "{internal_name}_admin_session") {
         if state.db.delete_admin_session(&crate::models::auth::hash_token(&id)).await.is_err() {
             return server_error();
         }
     }
-    if let Some(id) = cookie_value(&headers, "user_session") {
+    if let Some(id) = cookie_value(&headers, "{internal_name}_user_session") {
         if state.db.delete_user_session(&crate::models::auth::hash_token(&id)).await.is_err() {
             return server_error();
         }
     }
     let mut res = ok_empty();
-    set_cookie(&mut res, &cleared_cookie("admin_session", &admin_cookie_path(&state)));
-    set_cookie(&mut res, &cleared_cookie("user_session", "/"));
+    set_cookie(&mut res, &cleared_cookie("{internal_name}_admin_session", &admin_cookie_path(&state)));
+    set_cookie(&mut res, &cleared_cookie("{internal_name}_user_session", "/"));
+    set_cookie(&mut res, &crate::middlewares::auth::csrf_cookie("", 0, true));
     res
 }
 
@@ -4223,7 +4323,7 @@ fn invalid_registration() -> Response {
 
 // Ties a challenge to the session cookie or bearer token that asked for it.
 fn request_binding(headers: &HeaderMap) -> String {
-    let session = cookie_value(headers, "admin_session").or_else(|| cookie_value(headers, "user_session"));
+    let session = cookie_value(headers, "{internal_name}_admin_session").or_else(|| cookie_value(headers, "{internal_name}_user_session"));
     let value = session.unwrap_or_else(|| {
         let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
         bearer.trim_start_matches("Bearer ").to_string()
@@ -4817,7 +4917,7 @@ const INVALID_CREDENTIALS: &str = "Invalid credentials";
 const INVITE_TOKEN_PREFIX: &str = "inv_";
 // Password reset links live for one hour, email verification links for a day.
 const PASSWORD_RESET_TTL: i64 = 3600;
-// user.registration.email_verify_ttl: 48 hours
+// fixed: 48 hours
 const EMAIL_VERIFY_TTL: i64 = 172_800;
 
 fn base_url(state: &AppState) -> String {
@@ -4862,7 +4962,7 @@ pub(crate) async fn start_user_session(
     };
     state.db.create_user_session(&session).await.ok()?;
     let _ = state.db.update_user_last_login(user_id, now, &ip).await;
-    Some(session_cookie("user_session", &session_id, "/", timeout))
+    Some(session_cookie("{internal_name}_user_session", &session_id, "/", timeout))
 }
 
 #[derive(Debug, Deserialize)]
@@ -5637,10 +5737,10 @@ pub async fn unlock_account(State(state): State<Arc<AppState>>, Path((kind, id))
 
 ### Password lifecycle (`src/handlers/password.rs`)
 
-SERVER.md "Password lifecycle" and "Forced-change flow". `security.password.max_age_days` above 0:
+SERVER.md "Password lifecycle" and "Forced-change flow". `security.password.max_age` above 0:
 a password expires that many days after `password_changed_at` (unknown counts as expired); the next
 login sets `must_change_password`, and `require_admin` / `require_user` / `require_token` then
-refuse everything else. `security.password.history_count` above 0: the last N hashes are kept in
+refuse everything else. `security.password.history` above 0: the last N hashes are kept in
 `password_history` and may not be reused. An admin never sets another account's password.
 
 Routes: `GET|POST /server/auth/password/change-required` (web; the GET renders
@@ -5760,9 +5860,9 @@ pub async fn change_required_password(
     }
     let mut res = ok(json!({"changed": true, "redirect": "/server/auth/login"}));
     let cleared = if kind == USER_TYPE_ADMIN {
-        crate::handlers::response::cleared_cookie("admin_session", "/server")
+        crate::handlers::response::cleared_cookie("{internal_name}_admin_session", "/server")
     } else {
-        crate::handlers::response::cleared_cookie("user_session", "/")
+        crate::handlers::response::cleared_cookie("{internal_name}_user_session", "/")
     };
     set_cookie(&mut res, &cleared);
     res
@@ -8141,8 +8241,8 @@ Routes, all behind `require_user`, once under `/api/{api_version}/users/domains`
 
 A custom domain is a web domain (email or DNS hosting are separate features). Verifying it covers
 every name under it: the owner adds such a name and it is created already verified, without its own
-TXT record and outside the domain limit (`features.custom_domains.max_domains_per_user` 5,
-`max_domains_per_org` 20, `0` unlimited), unless `cover_subdomains` is off. The most specific
+TXT record and outside the domain limit (`domains.max_per_user` 5,
+`domains.max_per_org` 20, `0` unlimited), unless `cover_subdomains` is off. The most specific
 verified domain wins. Each domain serves one target: the owner's main namespace, or a resource the
 project declares domain-targetable. `AppState` carries `targets: Option<Arc<dyn DomainTargets>>`
 (`None` when the project declares none). When such a resource is deleted or moved, the project calls
@@ -8635,8 +8735,8 @@ Verification only flips `verified`; certificates come from the SSL routes below.
 
 Certificates come from the project's ACME service behind `CertIssuer`; `AppState` carries it as
 `certs: Option<Arc<dyn CertIssuer>>` and `None` answers `503 SSL_UNAVAILABLE`. Credentials,
-certificate and key are stored encrypted. Schedule `renew_domain_certs` as the
-`custom_domain_ssl_renewal` task (daily at `0 4 * * *`).
+certificate and key are stored encrypted. Run `renew_domain_certs` from the built-in daily
+`ssl_renewal` task (no task key of its own).
 
 ```rust
 use async_trait::async_trait;
@@ -9677,19 +9777,20 @@ Config keys follow the template layout (durations are written like `30d`, `24h`;
 
 | Template key | `AuthConfig` field | Default |
 |--------------|--------------------|---------|
-| `session.admin.max_age` | admin session lifetime | `30d` |
+| `session.admin.expiry` | admin session lifetime | `30d` |
 | `session.admin.idle_timeout` | admin idle timeout | `24h` |
-| `security.mfa.enabled` | admin MFA required | `false` |
+| `mfa.admin_required` | admin MFA required | `false` |
 | `user.registration.mode` | registration mode (`open`, `private`) | `open` |
 | `user.registration.require_email_verification` | email verification | `true` |
-| `user.registration.invite_expiration` | invite link lifetime (1h, 6h, 24h, 48h, 7d) | `7d` |
-| `session.user.max_age` | user session lifetime | `7d` |
+| `session.user.expiry` | user session lifetime | `7d` |
 | `session.user.idle_timeout` | user idle timeout | `24h` |
 | `security.tokens.default_expiry` | expiry of a new token | `0` (never) |
-| `features.custom_domains.max_domains_per_user` | domains a user may verify | `5` |
-| `features.custom_domains.max_domains_per_org` | domains an organization may verify | `20` |
+| `domains.max_per_user` | domains a user may verify | `5` |
+| `domains.max_per_org` | domains an organization may verify | `20` |
+| `security.password.max_age` | forced password change age | `0` (never) |
+| `security.password.history` | old passwords refused | `0` |
 
-`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `limit.auth_failures.*` tunes the lockout and there is no `limit.auth.*`.
+`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `security.account_lockout.*` tunes account lockout and `limit.rate.auth_failures.per_ip` the per-IP lock. The partial session (5 minutes), invitation (7 days) and email verification (48 hours) lifetimes are fixed values, not keys.
 
 `AuthConfig` is assembled by the config loader from the merged layers (the code in Steps 8 and 14 reads it as `cfg.server.auth.{admin,users,tokens}`):
 
@@ -9701,7 +9802,7 @@ pub struct AuthConfig {
     pub admin: AdminAuthConfig,
     pub users: UsersAuthConfig,
     pub tokens: TokensAuthConfig,
-    // default: 300 (5m); seconds, 60-900: user.auth.partial_session_ttl
+    // 300; fixed at 5 minutes, not a config key
     pub partial_session_ttl: i64,
     // security.encryption_key, 32 bytes; encrypts TOTP secrets
     pub encryption_key: Vec<u8>,
@@ -9763,7 +9864,7 @@ pub struct UsersAuthConfig {
     pub session_timeout: i64,
     // default: 86400 (24h)
     pub session_idle_timeout: i64,
-    // default: 604800 (7d); seconds — invite/activation link TTL
+    // 604800; fixed at 7 days, not a config key
     pub invite_expiry: i64,
 }
 
@@ -9789,20 +9890,19 @@ server:
   admin_path: administration
 session:
   admin:
-    max_age: 30d
+    expiry: 30d
     idle_timeout: 24h
   user:
-    max_age: 7d
+    expiry: 7d
     idle_timeout: 24h
 user:
   registration:
     # open | private
     mode: open
     require_email_verification: true
-    invite_expiration: 7d
+mfa:
+  admin_required: false
 security:
-  mfa:
-    enabled: false
   tokens:
     default_expiry: 0
 ```
@@ -10036,7 +10136,7 @@ async fn admin_login_happy_path_sets_hardened_cookie() {
     assert_eq!(res.body["ok"], json!(true));
     assert_eq!(res.body["data"]["username"], json!("root"));
     let cookie = res.set_cookie().expect("session cookie");
-    assert!(cookie.starts_with("admin_session="));
+    assert!(cookie.starts_with("{internal_name}_admin_session="));
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("Secure"));
     assert!(cookie.contains("SameSite=Strict"));
@@ -10327,7 +10427,7 @@ async fn shared_login_redirects_by_account_type() {
     assert_eq!(admin.status, StatusCode::OK);
     assert_eq!(admin.body["data"]["account_type"], json!("admin"));
     assert_eq!(admin.body["data"]["redirect"], json!("/server/administration"));
-    assert!(admin.set_cookie().expect("cookie").starts_with("admin_session="));
+    assert!(admin.set_cookie().expect("cookie").starts_with("{internal_name}_admin_session="));
 
     let user = call(
         &app,
@@ -10337,7 +10437,7 @@ async fn shared_login_redirects_by_account_type() {
     assert_eq!(user.status, StatusCode::OK);
     assert_eq!(user.body["data"]["account_type"], json!("user"));
     assert_eq!(user.body["data"]["redirect"], json!("/users"));
-    assert!(user.set_cookie().expect("cookie").starts_with("user_session="));
+    assert!(user.set_cookie().expect("cookie").starts_with("{internal_name}_user_session="));
 
     let same_site = call(
         &app,
@@ -10398,7 +10498,7 @@ async fn register_happy_path_creates_session() {
     assert_eq!(res.body["ok"], json!(true));
     assert_eq!(res.body["data"]["username"], json!("alice"));
     let cookie = res.set_cookie().expect("session cookie");
-    assert!(cookie.starts_with("user_session="));
+    assert!(cookie.starts_with("{internal_name}_user_session="));
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("Secure"));
     assert!(cookie.contains("SameSite=Strict"));
@@ -10628,13 +10728,46 @@ async fn user_login_rate_limits_after_five_attempts() {
 // Pure unit check — the cookie builder every session path shares.
 #[test]
 fn session_cookie_carries_all_security_attributes() {
-    let cookie = session_cookie("user_session", "abc123", "/", 2592000);
+    let cookie = session_cookie("{internal_name}_user_session", "abc123", "/", 2592000);
     assert!(cookie.contains("user_session=abc123"));
     assert!(cookie.contains("Path=/"));
     assert!(cookie.contains("Max-Age=2592000"));
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("Secure"));
     assert!(cookie.contains("SameSite=Strict"));
+}
+
+// The signed cookie, the cross-site check and the backend exemption.
+#[tokio::test]
+async fn csrf_checks_frontend_posts_only() {
+    use axum::{middleware::from_fn, routing::post, Router};
+    use tower::ServiceExt;
+    use {project_name}::middlewares::auth::{csrf_double, CSRF_SECRET};
+
+    CSRF_SECRET.get_or_init(|| (b"test-secret".to_vec(), None));
+    let app = Router::new()
+        .route("/server/x", post(|| async {}).get(|| async {}))
+        .route("/api/v1/x", post(|| async {}))
+        .layer(from_fn(csrf_double));
+    let got = app.clone().oneshot(get_request("/server/x", None)).await.unwrap();
+    let cookie = got.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(cookie.contains("SameSite=Lax") && !cookie.contains("Secure"));
+    let value = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+    let send = |path: &str, held: &str, field: &str, site: &str| {
+        let req = Request::post(path)
+            .header("cookie", format!("{project_name}_csrf={held}"))
+            .header("x-csrf-token", field)
+            .header("sec-fetch-site", site)
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    assert_eq!(send("/server/x", &value, &value, "same-origin").await, StatusCode::OK);
+    assert_eq!(send("/server/x", &value, "other", "none").await, StatusCode::FORBIDDEN);
+    assert_eq!(send("/server/x", "forged", "forged", "none").await, StatusCode::FORBIDDEN);
+    assert_eq!(send("/server/x", &value, &value, "cross-site").await, StatusCode::FORBIDDEN);
+    assert_eq!(send("/api/v1/x", "", "", "cross-site").await, StatusCode::OK);
 }
 ```
 

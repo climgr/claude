@@ -195,7 +195,7 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     ip_address  TEXT NOT NULL,
     user_agent  TEXT,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    -- Unix timestamp: the absolute expiry, created_at plus the role's max_age (admin 30 days); the idle timeout (`session.admin.idle_timeout` or `session.user.idle_timeout`) is enforced from last_active
+    -- Unix timestamp: the absolute expiry, created_at plus the role's session expiry (admin 30 days); the idle timeout (`session.admin.idle_timeout` or `session.user.idle_timeout`) is enforced from last_active
     expires_at  INTEGER NOT NULL,
     last_active INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 );
@@ -1257,7 +1257,7 @@ var usernameBlocklist = strings.Fields(strings.Join([]string{
 // criticalTerms also block any username that contains them.
 var criticalTerms = []string{"admin", "root", "system", "mod", "official", "verified"}
 
-// ExtraBlockedUsernames holds user.username_blocklist_extra; set it at startup. It extends the list and never replaces it.
+// ExtraBlockedUsernames holds user.reserved_names; set it at startup. It extends the list and never replaces it.
 var ExtraBlockedUsernames []string
 
 // IsBlockedUsername reports whether name is on the username blocklist. Server admin names are exempt.
@@ -1818,13 +1818,16 @@ package middleware
 
 import (
     "context"
+    "crypto/hmac"
     crand "crypto/rand"
     "crypto/sha256"
     "crypto/subtle"
+    "encoding/base64"
     "encoding/hex"
     "fmt"
     "html"
     "net/http"
+    "net/url"
     "strings"
     "sync"
     "time"
@@ -1892,7 +1895,7 @@ func RequireAccount(db AuthDB) func(http.Handler) http.Handler {
             switch {
             case bearerToken(r) != "":
                 token.ServeHTTP(w, r)
-            case sessionCookie(r, "admin_session") != "":
+            case sessionCookie(r, "{internal_name}_admin_session") != "":
                 admin.ServeHTTP(w, r)
             default:
                 user.ServeHTTP(w, r)
@@ -1911,7 +1914,7 @@ func RequireAdmin(db AuthDB) func(http.Handler) http.Handler {
                 adminToken.ServeHTTP(w, r)
                 return
             }
-            id := sessionCookie(r, "admin_session")
+            id := sessionCookie(r, "{internal_name}_admin_session")
             if id == "" {
                 writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Authentication required"}`)
                 return
@@ -1956,7 +1959,7 @@ func requireAdminOwner(next http.Handler) http.Handler {
 func RequireUser(db AuthDB) func(http.Handler) http.Handler {
     return func(next http.Handler) http.Handler {
         return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-            id := sessionCookie(r, "user_session")
+            id := sessionCookie(r, "{internal_name}_user_session")
             if id == "" {
                 writeJSON(w, 401, `{"ok":false,"error":"UNAUTHORIZED","message":"Authentication required"}`)
                 return
@@ -1983,7 +1986,7 @@ func RequireUser(db AuthDB) func(http.Handler) http.Handler {
 func LoadUser(db AuthDB) func(http.Handler) http.Handler {
     return func(next http.Handler) http.Handler {
         return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-            if id := sessionCookie(r, "user_session"); id != "" {
+            if id := sessionCookie(r, "{internal_name}_user_session"); id != "" {
                 if userID, expiresAt, lastSeen, err := db.GetUserSession(r.Context(), sessionHash(id)); err == nil &&
                     sessionLive(expiresAt, lastSeen, UserSessionIdle) {
                     r = r.WithContext(context.WithValue(r.Context(), CtxUserID, userID))
@@ -1994,7 +1997,7 @@ func LoadUser(db AuthDB) func(http.Handler) http.Handler {
     }
 }
 
-// limit.auth_failures (set from config at startup): failed authentications per IP, per token prefix and server-wide.
+// Failed authentications per IP (limit.rate.auth_failures.per_ip), per token prefix and server-wide (fixed).
 var (
     AuthFailureLimit        = 5
     AuthFailureWindow int64 = 900
@@ -2188,64 +2191,130 @@ func sessionCookie(r *http.Request, name string) string {
     return c.Value
 }
 
-// NewCSRFToken generates a fresh 32-byte random CSRF token, hex-encoded.
+// csrfCookie is shared by no other app on the host.
+const csrfCookie = "{project_name}_csrf"
+
+// CSRFSecret is the stored csrf_token_secret and CSRFPreviousSecret its value during the rotation grace
+// period; set them at startup. It is never generated per process.
+var CSRFSecret, CSRFPreviousSecret []byte
+
+// CSRFExempt lists the frontend paths a signed message or setup token protects instead: the setup-token
+// form, SAML ACS and SLO endpoints and declared cross-site callbacks.
+var CSRFExempt = map[string]bool{}
+
+// RequestIsHTTPS reports TLS on this connection or, from a trusted proxy, X-Forwarded-Proto: https.
+func RequestIsHTTPS(r *http.Request) bool {
+    if r.TLS != nil {
+        return true
+    }
+    peer, ok := parseIP(r.RemoteAddr)
+    return ok && trustedProxy(peer) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func csrfMAC(secret []byte, nonce string) string {
+    mac := hmac.New(sha256.New, secret)
+    mac.Write([]byte("csrf-v1|" + nonce))
+    return hex.EncodeToString(mac.Sum(nil))
+}
+
+func validCSRFValue(v string) bool {
+    nonce, sum, ok := strings.Cut(v, ".")
+    if !ok {
+        return false
+    }
+    return ConstantTimeEqStr(sum, csrfMAC(CSRFSecret, nonce)) ||
+        (len(CSRFPreviousSecret) > 0 && ConstantTimeEqStr(sum, csrfMAC(CSRFPreviousSecret, nonce)))
+}
+
+// NewCSRFToken returns a signed {nonce}.{mac} value: 32 random bytes and their HMAC-SHA256.
 func NewCSRFToken() (string, error) {
     b := make([]byte, 32)
     if _, err := crand.Read(b); err != nil {
         return "", err
     }
-    return hex.EncodeToString(b), nil
+    nonce := base64.RawURLEncoding.EncodeToString(b)
+    return nonce + "." + csrfMAC(CSRFSecret, nonce), nil
 }
 
-// CSRFDouble is a double-submit-cookie CSRF middleware: it issues a
-// `csrf_token` cookie (readable by JS, HttpOnly false) on GET requests that
-// don't already have one, and on state-changing methods requires the
-// `csrf_token` form field or `X-CSRF-Token` header to match the cookie in
-// constant time. Every HTML form must include a hidden
-// `<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">`, and every
-// page handler must set `.CSRFToken` from the request's CSRF cookie (or a
-// freshly issued one) when rendering the template.
+// crossSite reports a request another site started; a missing or null Origin proves nothing.
+func crossSite(r *http.Request) bool {
+    switch r.Header.Get("Sec-Fetch-Site") {
+    case "cross-site":
+        return true
+    case "":
+    default:
+        return false
+    }
+    origin := r.Header.Get("Origin")
+    if origin == "" || origin == "null" {
+        origin = r.Referer()
+    }
+    u, err := url.Parse(origin)
+    if err != nil || u.Host == "" {
+        return false
+    }
+    if strings.EqualFold(u.Host, r.Host) {
+        return false
+    }
+    peer, ok := parseIP(r.RemoteAddr)
+    return !(ok && trustedProxy(peer) && strings.EqualFold(u.Host, r.Header.Get("X-Forwarded-Host")))
+}
+
+// CSRFDouble is the frontend CSRF middleware; mount it on the HTML route group only, never on /api.
+// Every HTML form carries `<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">` as its
+// first field, with .CSRFToken taken from CtxCSRFToken. The cookie is rotated on logout only.
 func CSRFDouble(next http.Handler) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        cookie, err := r.Cookie("csrf_token")
-        if err != nil || cookie.Value == "" {
-            token, genErr := NewCSRFToken()
-            if genErr != nil {
-                writeJSON(w, 500, `{"ok":false,"error":"SERVER_ERROR","message":"Failed to issue CSRF token"}`)
-                return
-            }
-            http.SetCookie(w, &http.Cookie{
-                Name: "csrf_token", Value: token, Path: "/",
-                Secure: true, SameSite: http.SameSiteStrictMode, HttpOnly: false,
-            })
-            r = r.WithContext(context.WithValue(r.Context(), CtxCSRFToken, token))
-            cookie = &http.Cookie{Value: token}
-        } else {
-            r = r.WithContext(context.WithValue(r.Context(), CtxCSRFToken, cookie.Value))
+        if strings.HasPrefix(r.URL.Path, "/api/") || r.Header.Get("Upgrade") == "websocket" || CSRFExempt[r.URL.Path] {
+            next.ServeHTTP(w, r)
+            return
         }
-
+        if len(CSRFSecret) == 0 {
+            writeJSON(w, 500, `{"ok":false,"error":"SERVER_ERROR","message":"CSRF secret is not set"}`)
+            return
+        }
+        var held string
+        if c, err := r.Cookie(csrfCookie); err == nil && validCSRFValue(c.Value) {
+            held = c.Value
+        }
         switch r.Method {
         case http.MethodGet, http.MethodHead, http.MethodOptions:
-            next.ServeHTTP(w, r)
+            token := held
+            if token == "" {
+                var err error
+                if token, err = NewCSRFToken(); err != nil {
+                    writeJSON(w, 500, `{"ok":false,"error":"SERVER_ERROR","message":"Failed to issue CSRF token"}`)
+                    return
+                }
+            }
+            http.SetCookie(w, &http.Cookie{
+                Name: csrfCookie, Value: token, Path: "/", MaxAge: 30 * 24 * 3600,
+                Secure: RequestIsHTTPS(r), SameSite: http.SameSiteLaxMode,
+            })
+            next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), CtxCSRFToken, token)))
             return
         }
-
-        // A Bearer request with no session cookie cannot be forged cross-site.
-        if strings.HasPrefix(r.URL.Path, "/api/") && bearerToken(r) != "" &&
-            sessionCookie(r, "admin_session") == "" && sessionCookie(r, "user_session") == "" {
-            next.ServeHTTP(w, r)
+        if crossSite(r) {
+            writeCSRFFailed(w, r)
             return
         }
-
         submitted := r.Header.Get("X-CSRF-Token")
         if submitted == "" {
             submitted = r.FormValue("csrf_token")
         }
-        if !ConstantTimeEqStr(submitted, cookie.Value) {
+        if held == "" || !ConstantTimeEqStr(submitted, held) {
             writeCSRFFailed(w, r)
             return
         }
-        next.ServeHTTP(w, r)
+        next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), CtxCSRFToken, held)))
+    })
+}
+
+// ClearCSRFCookie drops the CSRF cookie at logout, so the next page issues a new one.
+func ClearCSRFCookie(w http.ResponseWriter, r *http.Request) {
+    http.SetCookie(w, &http.Cookie{
+        Name: csrfCookie, Path: "/", MaxAge: -1,
+        Secure: RequestIsHTTPS(r), SameSite: http.SameSiteLaxMode,
     })
 }
 
@@ -2623,13 +2692,13 @@ const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA
 
 // Config fallbacks, applied when the YAML left a value at zero (Step 12).
 const (
-    // session.admin.max_age: 30 days
+    // session.admin.expiry: 30 days
     defaultAdminSessionTimeout = 2592000
-    // session.user.max_age: 7 days
+    // session.user.expiry: 7 days
     defaultUserSessionTimeout  = 604800
     defaultInviteExpiry        = 604800
     passwordResetTTL           = 3600
-    // user.registration.email_verify_ttl: 48 hours
+    // fixed: 48 hours
     emailVerificationTTL       = 172800
 )
 
@@ -2795,28 +2864,28 @@ func writeList[T any](w http.ResponseWriter, r *http.Request, items []T) {
     })
 }
 
-// setSessionCookie sets an auth cookie: HttpOnly; Secure; SameSite=Strict.
-func setSessionCookie(w http.ResponseWriter, name, value, path string, maxAge int) {
+// setSessionCookie sets an auth cookie: HttpOnly; SameSite=Strict; Secure when the request is HTTPS.
+func setSessionCookie(w http.ResponseWriter, r *http.Request, name, value, path string, maxAge int) {
     http.SetCookie(w, &http.Cookie{
         Name:     name,
         Value:    value,
         Path:     path,
         MaxAge:   maxAge,
         HttpOnly: true,
-        Secure:   true,
+        Secure:   middleware.RequestIsHTTPS(r),
         SameSite: http.SameSiteStrictMode,
     })
 }
 
 // clearSessionCookie expires an auth cookie with the attributes it was set with.
-func clearSessionCookie(w http.ResponseWriter, name, path string) {
+func clearSessionCookie(w http.ResponseWriter, r *http.Request, name, path string) {
     http.SetCookie(w, &http.Cookie{
         Name:     name,
         Value:    "",
         Path:     path,
         MaxAge:   -1,
         HttpOnly: true,
-        Secure:   true,
+        Secure:   middleware.RequestIsHTTPS(r),
         SameSite: http.SameSiteStrictMode,
     })
 }
@@ -3441,7 +3510,7 @@ func (h *Handler) finishAdminLogin(w http.ResponseWriter, r *http.Request, admin
         writeInternal(w)
         return
     }
-    setSessionCookie(w, "admin_session", sid, h.adminCookiePath(), ttl)
+    setSessionCookie(w, r, "{internal_name}_admin_session", sid, h.adminCookiePath(), ttl)
 
     if err := h.DB.UpdateAdminLogin(r.Context(), admin.ID, now, session.IP); err != nil {
         writeInternal(w)
@@ -3523,20 +3592,21 @@ func safeRedirect(target, fallback string) string {
 // It ends whichever session the request carries (admin and/or user) and clears both cookies.
 // The admin cookie path is "/server", so it reaches this route.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-    if c, err := r.Cookie("admin_session"); err == nil && c.Value != "" {
+    if c, err := r.Cookie("{internal_name}_admin_session"); err == nil && c.Value != "" {
         if err := h.DB.DeleteAdminSession(r.Context(), model.HashToken(c.Value)); err != nil {
             writeInternal(w)
             return
         }
     }
-    if c, err := r.Cookie("user_session"); err == nil && c.Value != "" {
+    if c, err := r.Cookie("{internal_name}_user_session"); err == nil && c.Value != "" {
         if err := h.DB.DeleteUserSession(r.Context(), model.HashToken(c.Value)); err != nil {
             writeInternal(w)
             return
         }
     }
-    clearSessionCookie(w, "admin_session", h.adminCookiePath())
-    clearSessionCookie(w, "user_session", "/")
+    clearSessionCookie(w, r, "{internal_name}_admin_session", h.adminCookiePath())
+    clearSessionCookie(w, r, "{internal_name}_user_session", "/")
+    middleware.ClearCSRFCookie(w, r)
     writeOK(w, http.StatusOK, nil)
 }
 
@@ -3923,7 +3993,7 @@ func (h *Handler) requireSecondFactor(w http.ResponseWriter, r *http.Request, us
         return true
     }
     if !isAPIRequest(r) {
-        setSessionCookie(w, partialCookie, raw, "/server/auth", ttl)
+        setSessionCookie(w, r, partialCookie, raw, "/server/auth", ttl)
     }
     writeOK(w, http.StatusOK, map[string]any{"requires_2fa": true, "partial_token": raw, "methods": methods})
     return true
@@ -3960,7 +4030,7 @@ func (h *Handler) completeLogin(w http.ResponseWriter, r *http.Request, hash, us
         return
     }
     if !isAPIRequest(r) {
-        clearSessionCookie(w, partialCookie, "/server/auth")
+        clearSessionCookie(w, r, partialCookie, "/server/auth")
     }
     if userType == model.UserTypeAdmin {
         admin, err := h.DB.GetAdminByID(r.Context(), id)
@@ -4409,7 +4479,7 @@ func randomID() (string, error) {
 
 // requestBinding ties a challenge to the session cookie or bearer token that asked for it.
 func requestBinding(r *http.Request) string {
-    for _, name := range []string{"admin_session", "user_session"} {
+    for _, name := range []string{"{internal_name}_admin_session", "{internal_name}_user_session"} {
         if c, err := r.Cookie(name); err == nil {
             return model.HashToken(c.Value)
         }
@@ -4915,7 +4985,7 @@ func (h *Handler) startUserSession(w http.ResponseWriter, r *http.Request, userI
     }); err != nil {
         return err
     }
-    setSessionCookie(w, "user_session", sid, "/", ttl)
+    setSessionCookie(w, r, "{internal_name}_user_session", sid, "/", ttl)
     return nil
 }
 
@@ -5680,10 +5750,10 @@ func (h *Handler) LockedAccountUnlock(w http.ResponseWriter, r *http.Request) {
 
 ### Password lifecycle (`src/handler/password.go`)
 
-SERVER.md "Password lifecycle" and "Forced-change flow". `security.password.max_age_days` above 0:
+SERVER.md "Password lifecycle" and "Forced-change flow". `security.password.max_age` above 0:
 a password expires that many days after `password_changed_at` (unknown counts as expired); the next
 login sets `must_change_password`, and `middleware.RequireAdmin` / `RequireUser` / `RequireToken`
-then refuse everything else. `security.password.history_count` above 0: the last N hashes are kept in
+then refuse everything else. `security.password.history` above 0: the last N hashes are kept in
 `password_history` and may not be reused. An admin never sets another account's password.
 
 Routes: `GET|POST /server/auth/password/change-required` (web; the GET renders
@@ -8582,8 +8652,8 @@ func writeTXTMissing(w http.ResponseWriter, domain string) {
 #### Custom-domain SSL (`src/handler/domain_ssl.go`)
 
 Certificates come from the project's ACME service behind `CertIssuer`. Credentials, certificate
-and key are stored encrypted. Schedule `RenewDomainCerts` as the `custom_domain_ssl_renewal`
-task (daily at `0 4 * * *`).
+and key are stored encrypted. Run `RenewDomainCerts` from the built-in daily `ssl_renewal`
+task (no task key of its own).
 
 ```go
 package handler
@@ -9307,20 +9377,20 @@ Config keys follow the template layout (durations are written like `30d`, `24h`;
 
 | Template key | `AuthConfig` field | Default |
 |--------------|--------------------|---------|
-| `session.admin.max_age` | admin session lifetime | `30d` |
+| `session.admin.expiry` | admin session lifetime | `30d` |
 | `session.admin.idle_timeout` | admin idle timeout | `24h` |
-| `security.mfa.enabled` | admin MFA required | `false` |
-| `user.auth.partial_session_ttl` | mid-login partial session (1m-15m) | `5m` |
+| `mfa.admin_required` | admin MFA required | `false` |
 | `user.registration.mode` | registration mode (`open`, `private`) | `open` |
 | `user.registration.require_email_verification` | email verification | `true` |
-| `user.registration.invite_expiration` | invite link lifetime (1h, 6h, 24h, 48h, 7d) | `7d` |
-| `session.user.max_age` | user session lifetime | `7d` |
+| `session.user.expiry` | user session lifetime | `7d` |
 | `session.user.idle_timeout` | user idle timeout | `24h` |
 | `security.tokens.default_expiry` | expiry of a new token | `0` (never) |
-| `features.custom_domains.max_domains_per_user` | domains a user may verify | `5` |
-| `features.custom_domains.max_domains_per_org` | domains an organization may verify | `20` |
+| `domains.max_per_user` | domains a user may verify | `5` |
+| `domains.max_per_org` | domains an organization may verify | `20` |
+| `security.password.max_age` | forced password change age | `0` (never) |
+| `security.password.history` | old passwords refused | `0` |
 
-`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `limit.auth_failures.*` tunes the lockout and there is no `limit.auth.*`.
+`server.admin_path` (default `administration`; `admin` is reserved) stays under `server`. The login, password-reset and registration limits are fixed; `security.account_lockout.*` tunes account lockout and `limit.rate.auth_failures.per_ip` the per-IP lock. The partial session (5 minutes), invitation (7 days) and email verification (48 hours) lifetimes are fixed values, not keys.
 
 `AuthConfig` is assembled by the config loader from the merged layers:
 
@@ -9329,7 +9399,7 @@ type AuthConfig struct {
     Admin   AdminAuthConfig
     Users   UsersAuthConfig
     Tokens  TokensAuthConfig
-    // default: 300 (5m); seconds, 60-900: user.auth.partial_session_ttl
+    // 300; fixed at 5 minutes, not a config key
     PartialSessionTTL int
     Domains           DomainsConfig
     // security.account_lockout; a zero value takes the default
@@ -9379,7 +9449,7 @@ type UsersAuthConfig struct {
     SessionTimeout           int
     // default: 86400 (24h)
     SessionIdleTimeout       int
-    // default: 604800 (7d); seconds — invite/activation link TTL
+    // 604800; fixed at 7 days, not a config key
     InviteExpiry             int
 }
 
@@ -9403,20 +9473,19 @@ server:
   admin_path: administration
 session:
   admin:
-    max_age: 30d
+    expiry: 30d
     idle_timeout: 24h
   user:
-    max_age: 7d
+    expiry: 7d
     idle_timeout: 24h
 user:
   registration:
     # open | private
     mode: open
     require_email_verification: true
-    invite_expiration: 7d
+mfa:
+  admin_required: false
 security:
-  mfa:
-    enabled: false
   tokens:
     default_expiry: 0
 ```
@@ -9794,11 +9863,11 @@ func TestWebForm(t *testing.T) {
         WebForm(h, page)(w, r)
         return w
     }
-    w := post(func(w http.ResponseWriter, _ *http.Request) {
-        setSessionCookie(w, "user_session", "v", "/", 60)
+    w := post(func(w http.ResponseWriter, r *http.Request) {
+        setSessionCookie(w, r, "{internal_name}_user_session", "v", "/", 60)
         writeOK(w, http.StatusOK, nil)
     })
-    if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/users" || cookieNamed(w, "user_session") == nil {
+    if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/users" || cookieNamed(w, "{internal_name}_user_session") == nil {
         t.Fatalf("status = %d, location = %q", w.Code, w.Header().Get("Location"))
     }
     if w := post(func(w http.ResponseWriter, _ *http.Request) { writeInvalidCredentials(w) }); w.Code != http.StatusOK || shown == "" {
@@ -10099,13 +10168,13 @@ func TestAdminLogin(t *testing.T) {
                 }
             }
 
-            cookie := cookieNamed(w, "admin_session")
+            cookie := cookieNamed(w, "{internal_name}_admin_session")
             if tc.wantCookie {
                 if cookie == nil {
                     t.Fatal("admin_session cookie was not set")
                 }
-                if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
-                    t.Fatalf("cookie attributes = HttpOnly:%v Secure:%v SameSite:%v, want true/true/Strict",
+                if !cookie.HttpOnly || cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
+                    t.Fatalf("cookie attributes = HttpOnly:%v Secure:%v SameSite:%v, want true/false/Strict over plain HTTP",
                         cookie.HttpOnly, cookie.Secure, cookie.SameSite)
                 }
                 if cookie.Path != h.adminCookiePath() {
@@ -10163,15 +10232,15 @@ func TestLoginRedirectByAccountType(t *testing.T) {
         wantCookie   string
     }{
         {name: "admin goes to the admin panel", path: "/server/auth/login", login: "root",
-            wantType: "admin", wantRedirect: "/server/{admin_path}", wantCookie: "admin_session"},
+            wantType: "admin", wantRedirect: "/server/{admin_path}", wantCookie: "{internal_name}_admin_session"},
         {name: "user goes to /users", path: "/server/auth/login", login: "alice",
-            wantType: "user", wantRedirect: "/users", wantCookie: "user_session"},
+            wantType: "user", wantRedirect: "/users", wantCookie: "{internal_name}_user_session"},
         {name: "user honours a same-site redirect", path: "/server/auth/login?redirect=/users/tokens", login: "alice",
-            wantType: "user", wantRedirect: "/users/tokens", wantCookie: "user_session"},
+            wantType: "user", wantRedirect: "/users/tokens", wantCookie: "{internal_name}_user_session"},
         {name: "user redirect to another host is dropped", path: "/server/auth/login?redirect=//evil.test", login: "alice",
-            wantType: "user", wantRedirect: "/users", wantCookie: "user_session"},
+            wantType: "user", wantRedirect: "/users", wantCookie: "{internal_name}_user_session"},
         {name: "admin ignores ?redirect=", path: "/server/auth/login?redirect=/users", login: "root",
-            wantType: "admin", wantRedirect: "/server/{admin_path}", wantCookie: "admin_session"},
+            wantType: "admin", wantRedirect: "/server/{admin_path}", wantCookie: "{internal_name}_admin_session"},
     }
     for _, tc := range tests {
         t.Run(tc.name, func(t *testing.T) {
@@ -10355,7 +10424,7 @@ func TestAdminTwoFactorFlow(t *testing.T) {
     login := func() string {
         w := postJSON(h.Login, "/server/auth/login", `{"username":"root","password":"`+password+`"}`)
         data, _ := decodeEnvelope(t, w)["data"].(map[string]any)
-        if data["requires_2fa"] != true || cookieNamed(w, "admin_session") != nil {
+        if data["requires_2fa"] != true || cookieNamed(w, "{internal_name}_admin_session") != nil {
             t.Fatalf("login must stop at the second factor: %q", w.Body.String())
         }
         return data["partial_token"].(string)
@@ -10367,7 +10436,7 @@ func TestAdminTwoFactorFlow(t *testing.T) {
     }
     code, _ = totp.GenerateCode(setup["secret"].(string), time.Now())
     w := postJSON(h.TwoFactor, "/server/auth/2fa", `{"partial_token":"`+token+`","code":"`+code+`"}`)
-    if w.Code != http.StatusOK || cookieNamed(w, "admin_session") == nil {
+    if w.Code != http.StatusOK || cookieNamed(w, "{internal_name}_admin_session") == nil {
         t.Fatalf("right code: status = %d (%q)", w.Code, w.Body.String())
     }
     if w := postJSON(h.TwoFactor, "/server/auth/2fa", `{"partial_token":"`+token+`","code":"`+code+`"}`); w.Code != http.StatusUnauthorized {
@@ -10768,12 +10837,12 @@ func TestUserLogin(t *testing.T) {
                 t.Fatalf("error = %v, want %q", env["error"], tc.wantCode)
             }
 
-            cookie := cookieNamed(w, "user_session")
+            cookie := cookieNamed(w, "{internal_name}_user_session")
             if tc.wantCookie {
                 if cookie == nil {
                     t.Fatal("user_session cookie was not set")
                 }
-                if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" {
+                if !cookie.HttpOnly || cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" {
                     t.Fatalf("cookie attributes = HttpOnly:%v Secure:%v SameSite:%v Path:%q",
                         cookie.HttpOnly, cookie.Secure, cookie.SameSite, cookie.Path)
                 }
@@ -10894,7 +10963,7 @@ func TestUserRegister(t *testing.T) {
             if !model.CheckPassword(created.PasswordHash, "correct-horse-battery-staple") {
                 t.Fatal("stored hash does not verify against the submitted password")
             }
-            if cookieNamed(w, "user_session") == nil {
+            if cookieNamed(w, "{internal_name}_user_session") == nil {
                 t.Fatal("registration did not start a session")
             }
         })
@@ -11035,7 +11104,7 @@ func TestPasswordChangeRequired(t *testing.T) {
         "/api/v1/server/auth/password/change-required": http.StatusOK,
     } {
         r := httptest.NewRequest(http.MethodGet, path, nil)
-        r.AddCookie(&http.Cookie{Name: "admin_session", Value: "raw"})
+        r.AddCookie(&http.Cookie{Name: "{internal_name}_admin_session", Value: "raw"})
         w := httptest.NewRecorder()
         RequireAdmin(db)(ok).ServeHTTP(w, r)
         if w.Code != want {
@@ -11362,7 +11431,7 @@ func TestSessionLookupByHashAndIdle(t *testing.T) {
         want     int
     }{{time.Now().Unix(), http.StatusOK}, {time.Now().Unix() - AdminSessionIdle - 1, http.StatusUnauthorized}} {
         r := httptest.NewRequest("GET", "/", nil)
-        r.AddCookie(&http.Cookie{Name: "admin_session", Value: "raw"})
+        r.AddCookie(&http.Cookie{Name: "{internal_name}_admin_session", Value: "raw"})
         w := httptest.NewRecorder()
         RequireAdmin(stubSessionDB{wantKey: sessionHash("raw"), lastSeen: tc.lastSeen})(ok).ServeHTTP(w, r)
         if w.Code != tc.want {
@@ -11383,6 +11452,41 @@ func TestAuthFailureLockout(t *testing.T) {
     }
     if !AuthLocked("198.51.100.7") || AuthLocked("198.51.100.8") {
         t.Fatal("only the failing address is locked")
+    }
+}
+
+// TestCSRF covers the signed cookie, the cross-site check and the backend exemption.
+func TestCSRF(t *testing.T) {
+    CSRFSecret = []byte("test-secret")
+    defer func() { CSRFSecret = nil }()
+    h := CSRFDouble(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+    rec := httptest.NewRecorder()
+    h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/server/x", nil))
+    cookie := rec.Result().Cookies()[0]
+    if cookie.Name != csrfCookie || cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
+        t.Fatalf("cookie = %+v", cookie)
+    }
+    post := func(path, value, field, site string) int {
+        req := httptest.NewRequest(http.MethodPost, path, nil)
+        req.AddCookie(&http.Cookie{Name: csrfCookie, Value: value})
+        req.Header.Set("X-CSRF-Token", field)
+        if site != "" {
+            req.Header.Set("Sec-Fetch-Site", site)
+        }
+        w := httptest.NewRecorder()
+        h.ServeHTTP(w, req)
+        return w.Code
+    }
+    for name, got := range map[string][2]int{
+        "valid":      {post("/server/x", cookie.Value, cookie.Value, "same-origin"), 200},
+        "mismatch":   {post("/server/x", cookie.Value, "other", ""), 403},
+        "unsigned":   {post("/server/x", "forged", "forged", ""), 403},
+        "cross-site": {post("/server/x", cookie.Value, cookie.Value, "cross-site"), 403},
+        "backend":    {post("/api/v1/x", "", "", "cross-site"), 200},
+    } {
+        if got[0] != got[1] {
+            t.Errorf("%s = %d, want %d", name, got[0], got[1])
+        }
     }
 }
 ```

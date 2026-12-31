@@ -45,7 +45,7 @@ The ONLY unversioned API-class paths are: `/api/swagger`, `/api/graphql`, `/api/
 | `/server/healthz` | Frontend: content negotiation — HTML for browsers, JSON for API clients, text for CLI |
 | `/api/{api_version}/server/healthz` | API: JSON by default |
 | `/api/healthz` | Unversioned alias (see above) |
-| `/healthz` | Optional root alias, only when `server.healthz.root.enabled: true` (default `false`); direct handler, never a redirect |
+| `/healthz` | Optional root alias, only when `healthz.root_alias: true` (default `false`); direct handler, never a redirect |
 
 ---
 
@@ -187,17 +187,17 @@ Exceptions (API-only by design):
 
 ## Request Timeouts Follow the Class
 
-Every route declares a class (`standard` when none). No whole-server read or write timeout: each request's deadline comes from its class. `limit.read_timeout`, `limit.write_timeout` and `limit.max_body_size` apply to `standard` only; `limit.read_header_timeout` (10s) applies to all.
+Every route declares a class (`standard` when none). No whole-server read or write timeout: each request's deadline comes from its class. `limit.timeout.read`, `limit.timeout.write` and `limit.max_body_size` apply to `standard` only; the header time applies to all. Header time (10s), stall time (60s) and per-client transfer limit (8) are fixed values the project sets, never config keys.
 
 | Class | For | Deadline |
 |---|---|---|
 | `standard` | pages, forms, API calls | read and write timeout |
-| `upload` | file uploads | none; `408` after `limit.stall_timeout` (60s) without bytes |
-| `download` | large files, exports | none; closed after `limit.stall_timeout` without progress |
+| `upload` | file uploads | none; `408` after the stall time without bytes |
+| `download` | large files, exports | none; closed after the stall time without progress |
 | `stream` | SSE, WebSocket, tailing | none; heartbeat or ping |
 | `job` | longer than a request | `202` with a status URL |
 
-Uploads stream to disk with the route's own size limit. One client holds at most `limit.max_transfers_per_client` (8) concurrent `upload`/`download`/`stream` requests (then `429` with `Retry-After`; allowlisted exempt), and a reverse proxy must not buffer or time them out. Outbound API calls have a total deadline (30s); downloads use a stall timeout and size cap. A CLI's `server.timeout` bounds ordinary calls only.
+Uploads stream to disk with the route's own size limit. One client holds at most the per-client transfer limit of concurrent `upload`/`download`/`stream` requests (then `429` with `Retry-After`; allowlisted exempt), and a reverse proxy must not buffer or time them out. Outbound API calls have a total deadline (30s); downloads use a stall timeout and size cap. A CLI's `server.timeout` bounds ordinary calls only.
 
 ## Committed API Snapshots
 

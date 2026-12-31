@@ -388,7 +388,7 @@ MAINTENANCE: Temporarily offline
 
 SMTP can be configured through these methods:
 
-1. **Configuration Files** (`server.yml` / `server.d/`, credentials in `secrets.yml`; the admin UI writes the file that supplies the key) under `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_password`, `notify.email.smtp_tls`, `notify.email.from_name` and `notify.email.from_email`
+1. **Configuration Files** (`server.yml` / `server.d/`, credentials in `secrets.yml`; the admin UI writes the file that supplies the key) under `notify.email.smtp.host`, `notify.email.smtp.port`, `notify.email.smtp.user`, `notify.email.smtp.password`, `notify.email.smtp.tls.mode`, `notify.email.from.name` and `notify.email.from.address`
 2. **Init-only Environment Variables** (`SMTP_*`; seed the files once on first run, then are ignored)
 3. **Auto-Detection** (local server detection; the detected `host:port` is held in memory for the process and never written to a configuration file)
 
@@ -1249,7 +1249,7 @@ Token Validation:
 #### Encryption
 ```yaml
 Storage:
-  - AES-256-GCM with the host template's single encryption key (`server.security.encryption_key`, stored values in the `enc:v1:` form)
+  - AES-256-GCM with the host template's single encryption key (`security.encryption_key`, stored values in the `enc:v1:` form)
   - No per-credential keys: rotation is the host's `--maintenance secret rotate encryption_key`
   
 Access:
@@ -1408,11 +1408,11 @@ function loadSMTPConfig() {
   // 1. Merge configuration files (server.yml, server.d/, secrets.yml); on the first run only,
   //    SMTP_* variables seed missing keys (password into secrets.yml) and are ignored afterwards
   const fileConfig = {
-    host: config.get('notify.email.smtp_host'),
-    port: config.get('notify.email.smtp_port'),
-    username: config.get('notify.email.smtp_username'),
-    password: config.get('notify.email.smtp_password'),
-    tls: config.get('notify.email.smtp_tls'),
+    host: config.get('notify.email.smtp.host'),
+    port: config.get('notify.email.smtp.port'),
+    username: config.get('notify.email.smtp.user'),
+    password: config.get('notify.email.smtp.password'),
+    tls: config.get('notify.email.smtp.tls.mode'),
   };
 
   if (fileConfig.host) {
