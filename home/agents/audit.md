@@ -221,7 +221,7 @@ Reading AI.md once during Pre-Flight and then working from memory/impression of 
 - `README.md` (not `readme.md`, `Readme.md`, etc.)
 - `LICENSE.md` (not `LICENSE`, `license.md`, etc.)
 - No `config/` directory at repo root
-- No `data/`, `logs/`, `tmp/`, `temp/`, `build/`, `dist/`, `out/`, `vendor/`, `node_modules/` at root
+- No `data/`, `logs/`, `tmp/`, `temp/`, `build/`, `dist/`, `out/`, `vendor/`, `node_modules/` at root (a gitignored, uncommitted output directory the language's conventions name, such as Node/Python `dist/`, is fine)
 
 ### AI and task tracking
 - `TODO.AI.md` used whenever there are 3+ pending tasks; completed items removed

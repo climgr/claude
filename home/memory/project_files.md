@@ -105,7 +105,7 @@ Writing any of these requires explicit user confirmation first, regardless of di
 | `logs/` in root | Logs go to OS log directory at runtime |
 | `tmp/`, `temp/` in root | Use `$PROJECT_TMP_DIR/runs/{run-id}/` under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` |
 | `test-data/` in root | Test data goes to temp directories |
-| `build/`, `dist/`, `out/` | Use `$PROJECT_TMP_DIR/{language}/build/` or the language output path; never create generated output in the checkout (Go/Rust: `$PROJECT_TMP_DIR/{go,rust}/bin` and `release`) |
+| `build/`, `dist/`, `out/` | Use `$PROJECT_TMP_DIR/{language}/build/` or the output path the language's conventions name (`dist/` for Node/TypeScript and Python: gitignored, never committed, never hand-written). Go/Rust: `$PROJECT_TMP_DIR/{go,rust}/bin` and `release` |
 | `vendor/` (language dependencies) | Use language module system (Go modules, Cargo.lock). Not forbidden: `src/vendor/` (a vendored or patched crate, `[patch.crates-io]` path) and `static/vendor/{name}/` with `static/vendor/VENDOR.md` (third-party web assets) |
 | `node_modules/` | Never committed |
 | `lib/`, `libs/` at repo root | Use proper language package structure; `lib/` nested under `src/` or similar is acceptable |
