@@ -11671,7 +11671,7 @@ make build
 make test
 
 # Confirm no raw tokens in DB (sanity)
-# Confirm no bcrypt imports (a legacy-hash verify-then-rehash path for imported users is the only allowed use)
+# Confirm no bcrypt imports (a legacy-hash verify-then-rehash path for stored legacy hashes is the only allowed use)
 grep -rn -- "golang.org/x/crypto/bcrypt" "{project_dir}/src" 2>/dev/null | grep -v "_test"
 # Should return nothing
 ```

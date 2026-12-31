@@ -11,6 +11,7 @@ type: user
 | Single-node server | **SQLite** — `{db_dir}/server.db` | Zero-config, embedded, no separate process |
 | Cluster / multi-node | **PostgreSQL** | Shared state across nodes requires remote DB |
 | CLI tool (local state) | SQLite | Same zero-config advantage |
+| Application template project | SQLite — `{data_dir}/db/` | No database server; directory `0700`, files `0600` |
 | Library / package | None (caller provides) | Libraries must not own a database |
 
 SQLite is the default. A single instance may instead use ONE remote database (libsql/Turso, PostgreSQL, MySQL/MariaDB or MSSQL); clustering and database failover (`db.cluster`) are SERVER-template features. Document the choice in `{project_dir}/IDEA.md`.
@@ -51,7 +52,7 @@ func EnsureSchema(db *sql.DB) error {
 
 ### No migrations (projects built from a server/API/hybrid/application template)
 
-Until the user declares that migrations start at a named specification version, the project carries none: no legacy key, column, table or renamed-file upgrade. Existing migration code, tools, backfills and their tests are deleted, every table is written in its final form, and a guarded `ADD COLUMN` stays only for a column added after the reset cutoff. A rename, type or constraint change, or data move raises the reset cutoff instead of adding conversion code: the reset acts only when the project's `SPEC.md` turns it on (`app_reset` under `## App reset`), and then deletes the install's data at startup step 0 while keeping the database connection settings. While migrations are off the template has the AI add that override (marked `set_by: specification`) to `SPEC.md`; a line the user decided is never changed. The exact rules are the template's "No Migrations". Outside those templates, a project's own column is never renamed: add the new column and leave the old one.
+Until the user declares that migrations start at a named specification version, the project carries none: no legacy key, column, table or renamed-file upgrade. Existing migration code, tools, backfills and their tests are deleted, every table is written in its final form, and a guarded `ADD COLUMN` stays only for a column added after the reset cutoff. A rename, type or constraint change, or data move raises the reset cutoff instead of adding conversion code: the reset acts only when the project's `SPEC.md` turns it on (`app_reset` under `## App reset`), and then deletes the install's data at startup step 0, only inside directories the application owns (a configured path elsewhere is left and named in a warning), keeping the database connection settings. While migrations are off the template has the AI add that override (marked `set_by: specification`) to `SPEC.md`; a line the user decided is never changed. Verifying a stored legacy password hash and rehashing it at sign-in, and switching database type between current schemas, are not migrations. The exact rules are the template's "No Migrations". Outside those templates, a project's own column is never renamed: add the new column and leave the old one.
 
 ### Cross-database "column already exists" handling
 

@@ -10787,7 +10787,7 @@ make build
 make test
 
 # Confirm no raw tokens in DB (sanity)
-# Confirm no bcrypt crate usage for password storage (a legacy-hash verify-then-rehash path for imported users is the only allowed use)
+# Confirm no bcrypt crate usage for password storage (a legacy-hash verify-then-rehash path for stored legacy hashes is the only allowed use)
 grep -rn -- "bcrypt::hash\|bcrypt::verify\|use bcrypt" "{project_dir}/src" 2>/dev/null | grep -v "_test"
 # Should return nothing
 ```
