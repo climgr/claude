@@ -42,7 +42,7 @@ default:
 
 **Trigger rules:**
 - Branch pushes: `rules: - if: $CI_COMMIT_BRANCH`
-- Tag releases: `rules: - if: $CI_COMMIT_TAG =~ /^v/`
+- Tag releases: `rules: - if: $CI_COMMIT_TAG =~ /^[vV]?[0-9]+\.[0-9]+\.[0-9]+$/`
 - MRs: `rules: - if: $CI_PIPELINE_SOURCE == "merge_request_event"`
 
 Never use `only:` / `except:` — they are deprecated. Always use `rules:`.
@@ -81,7 +81,7 @@ build-image:
   variables:
     SHORT_SHA: ${CI_COMMIT_SHA:0:7}
   script:
-    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - docker build -t "$CI_REGISTRY_IMAGE:$SHORT_SHA" .
     - docker push "$CI_REGISTRY_IMAGE:$SHORT_SHA"
 ```
@@ -91,11 +91,11 @@ build-image:
 release-image:
   stage: release
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?[0-9]+\.[0-9]+\.[0-9]+$/
   variables:
     SHORT_SHA: ${CI_COMMIT_SHA:0:7}
   script:
-    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - docker pull "$CI_REGISTRY_IMAGE:$SHORT_SHA"
     - docker tag "$CI_REGISTRY_IMAGE:$SHORT_SHA" "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"
     - docker tag "$CI_REGISTRY_IMAGE:$SHORT_SHA" "$CI_REGISTRY_IMAGE:latest"
@@ -107,7 +107,7 @@ Use `$SHORT_SHA` (7 chars, matches the standard used in Makefiles/GitHub Actions
 
 Never hardcode the registry URL — always use `$CI_REGISTRY` and `$CI_REGISTRY_IMAGE`.
 
-**Generated text is fully expanded:** GitLab keywords outside `script:` (`release:` name, description and assets, `artifacts:paths`) expand only `$VAR` / `${VAR}`, never `${VAR:0:7}` or `${VAR#v}`. Compute the value in an upstream job and pass it with a dotenv report (for the rolling devel release: `echo "RELEASE_VERSION=${COMMIT_ID}" > release.env` with `artifacts: reports: dotenv: release.env`, then `name: "Devel Build ${RELEASE_VERSION}"`). The `:devel` image job and the devel release run only on `$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"` plus the daily schedule; there is no `devel`/`dev` branch.
+**Generated text is fully expanded:** GitLab keywords outside `script:` (`release:` name, description and assets, `artifacts:paths`) expand only `$VAR` / `${VAR}`, never `${VAR:0:7}` or `${VAR#v}`. Compute the value in an upstream job and pass it with a dotenv report (for the rolling devel release: `echo "RELEASE_VERSION=${COMMIT_ID}" > release.env` with `artifacts: reports: dotenv: release.env`, then `name: "Devel Build ${RELEASE_VERSION}"`). The `:devel` image job and the devel release run only on `$CI_COMMIT_BRANCH == "main"` plus the daily schedule; there is no `devel`/`dev` branch.
 
 ---
 
@@ -212,7 +212,7 @@ SECURITY.md @{project_org}
 docker/ @{project_org}
 ```
 
-Enable in **Settings → Repository → Protected branches → Code owner approval**.
+Code-owner approval is not enabled as a protected-branch rule: it would block direct `gitcommit` pushes.
 
 ---
 
@@ -221,15 +221,15 @@ Enable in **Settings → Repository → Protected branches → Code owner approv
 Apply via GitLab API or UI. Equivalent to GitHub's branch protection:
 
 ```bash
-# Protect main branch — requires MR + passing CI
+# Protect main: maintainers push directly, no force-push
 curl -qsSf -X POST -H "PRIVATE-TOKEN: $GITLAB_TOKEN" \
   "https://gitlab.com/api/v4/projects/{id}/protected_branches" \
-  -d "name=main&push_access_level=0&merge_access_level=40&allow_force_push=false&code_owner_approval_required=true"
+  -d "name=main&push_access_level=40&merge_access_level=40&allow_force_push=false"
 ```
 
 Access levels: `0`=No one, `30`=Developer, `40`=Maintainer, `60`=Admin.
 
-Required status checks are enforced via **Settings → General → Merge requests → Pipelines must succeed**.
+Merge requests (forks and bots) are merged only when the pipeline passes: **Settings → General → Merge requests → Pipelines must succeed**.
 
 ---
 
@@ -240,7 +240,7 @@ release:
   stage: release
   image: alpine:latest
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?[0-9]+\.[0-9]+\.[0-9]+$/
   script:
     - |
       tag="$CI_COMMIT_TAG"

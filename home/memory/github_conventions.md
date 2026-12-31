@@ -9,10 +9,10 @@ type: user
 Every public repo must have `.github/CODEOWNERS`. Minimum template:
 
 ```
-# Global owners — review required for everything not covered below
+# Global owners — requested as reviewers on fork and bot pull requests
 * @{project_org}
 
-# Workflow changes require maintainer sign-off
+# Workflow files
 .github/ @{project_org}
 
 # Security-sensitive files
@@ -22,36 +22,25 @@ docker/ @{project_org}
 
 Rules:
 - `*` must always have at least one owner — no orphaned files
-- `.github/` always owner-gated — workflow modification by contributors requires review
-- CODEOWNERS is only enforced when branch protection has "Require review from Code Owners" enabled
+- `.github/` always has an explicit owner
+- Code-owner review is never a required branch rule: it would block direct `gitcommit` pushes
 
 ---
 
 ## Branch Protection
 
-The default branch (`main`) must be protected. Apply via `gh api` or the GitHub UI:
+The default branch (`main`) is protected against force-push and deletion only. Changes reach it through `gitcommit` pushes, so no pull request or review is required; pull requests come only from forks and bot branches.
 
 ```json
 {
-  "required_status_checks": {
-    "strict": true,
-    "contexts": ["build", "test", "security"]
-  },
+  "required_status_checks": null,
   "enforce_admins": false,
-  "required_pull_request_reviews": {
-    "required_approving_review_count": 1,
-    "dismiss_stale_reviews": true,
-    "require_code_owner_reviews": true
-  },
+  "required_pull_request_reviews": null,
   "restrictions": null,
   "allow_force_pushes": false,
   "allow_deletions": false
 }
 ```
-
-- `enforce_admins: false` — allows maintainer hotfix; emergency bypasses must be followed by a retrospective fix commit
-- All required checks must pass; never merge with a skipped check
-- Stale review dismissal on new push — fresh approval required after each change
 
 ---
 

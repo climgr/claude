@@ -4,6 +4,12 @@ description: Code standards, performance rules, and documentation requirements f
 type: user
 ---
 
+## Template repositories win
+
+A repository built from the claudemgr `mgr/SCRIPT.md` template (`scriptmgr/*`, its `AI.md`) follows that template wherever it differs from this file: `set -euo pipefail` (`set -eu` for POSIX sh), license `MIT or LICENSE.md`, exported and global variables prefixed `{NAME}_` in `install.sh`, and `--no-color` added when the service needs it.
+
+---
+
 ## Script Header Template
 
 The separator line is exactly: `# - - - - - - - - - - - - - - - - - - - - - - - -` (24 dashes, space-separated). Used between every logical block including after the shellcheck line.
@@ -36,7 +42,7 @@ The separator line is exactly: `# - - - - - - - - - - - - - - - - - - - - - - - 
 VERSION="YYYYMMDDHHMM-git"
 ```
 
-- **All scripts (bash, sh, zsh, fish, and any other shell) are licensed under WTFPL** — always set `# @@License : WTFPL` in the header; never MIT, Apache, or any other license for shell scripts
+- **All scripts (bash, sh, zsh, fish, and any other shell) are licensed under WTFPL** — always set `# @@License : WTFPL` in the header; never MIT, Apache, or any other license for shell scripts, except where a project template sets the license (see "Template repositories win")
 - `##@Version` uses double `#` — all other `@@` fields use single `#`
 - `@@Created` — full weekday + date + time + timezone: `Wednesday, May 13, 2026 10:58 EDT`
 - `@@Template` — template name if used; otherwise `shell/bash`, `shell/sh`, `shell/zsh`, `shell/fish`
@@ -759,7 +765,7 @@ fi
 
 `--color off` sets the same state as a non-empty `NO_COLOR`. Both must be checked; either disables color and emojis in output.
 
-All scripts and compiled binaries use `--color auto|on|off` (any truthy/falsey value such as `yes`/`no` is accepted). `--no-color` is not a valid flag anywhere — `--color off` covers it and is unambiguous.
+All scripts and compiled binaries use `--color auto|on|off` (any truthy/falsey value such as `yes`/`no` is accepted). `--no-color` is not a valid flag (except where a project template lists it) — `--color off` covers it and is unambiguous.
 
 ### Argument parsing — use the shell's native builtin parser
 

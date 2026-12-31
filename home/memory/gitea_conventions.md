@@ -149,7 +149,7 @@ Gitea has a built-in package registry supporting Docker, Go modules, npm, PyPI, 
 Login:
 
 ```bash
-docker login {gitea_host} -u {username} -p {token}
+printf '%s' "$TOKEN" | docker login {gitea_host} -u {username} --password-stdin
 ```
 
 In CI the registry rejects the job token (`secrets.GITHUB_TOKEN`), so the login uses an org secret `secrets.PKG_REGISTRY_TOKEN` (a package-scoped token) with `vars.PKG_REGISTRY_USER` (falls back to `github.actor`) against `vars.PKG_REGISTRY` (falls back to `github.server_url` without its scheme; inside jobs that is the runner bridge address). Secret and variable names the project defines must not start with `GITEA_` or `GITHUB_`:
@@ -162,14 +162,14 @@ In CI the registry rejects the job token (`secrets.GITHUB_TOKEN`), so the login 
   run: |
     docker login "${REGISTRY}" \
       -u "${REGISTRY_USER}" \
-      -p "${{ secrets.PKG_REGISTRY_TOKEN }}"
+      --password-stdin <<<"${{ secrets.PKG_REGISTRY_TOKEN }}"
 - name: Build and push
   env:
     CONTEXT_SERVER_URL: ${{ github.server_url }}
     CONTEXT_REPOSITORY: ${{ github.repository }}
     CONTEXT_SHA: ${{ github.sha }}
   run: |
-    IMAGE="${CONTEXT_SERVER_URL}/${CONTEXT_REPOSITORY}:${CONTEXT_SHA}"
+    IMAGE="$(printf '%s' "${CONTEXT_SERVER_URL#*://}/${CONTEXT_REPOSITORY}" | tr '[:upper:]' '[:lower:]'):${CONTEXT_SHA:0:7}"
     docker build -t "$IMAGE" .
     docker push "$IMAGE"
 ```
@@ -177,34 +177,22 @@ In CI the registry rejects the job token (`secrets.GITHUB_TOKEN`), so the login 
 **Go module proxy:** Gitea acts as a Go module proxy at `{host}/api/packages/{owner}/go`. Configure with:
 
 ```bash
-GONOSUMCHECK={gitea_host} GOFLAGS="-mod=mod" GOPROXY="https://{gitea_host}/api/packages/{owner}/go,direct"
+GONOSUMDB={gitea_host} GOFLAGS="-mod=mod" GOPROXY="https://{gitea_host}/api/packages/{owner}/go,direct"
 ```
 
 ---
 
 ## Branch Protection
 
-Via Gitea API (v1):
+Protect `main` against force-push and deletion only; `gitcommit` pushes reach it directly, so no pull request or approval is required. A protected branch refuses force-push and deletion by default.
 
 ```bash
-# Protect main — require PR + passing status checks
 curl -qsSf -X POST \
   -H "Authorization: token $GITEA_TOKEN" \
   -H "Content-Type: application/json" \
-  "{host}/api/v1/repos/{owner}/{repo}/branches/main/protection" \
-  -d '{
-    "branch_name": "main",
-    "enable_push": false,
-    "enable_push_whitelist": false,
-    "enable_status_check": true,
-    "status_check_contexts": ["build", "security"],
-    "required_approvals": 1,
-    "dismiss_stale_approvals": true,
-    "block_on_outdated_branch": true
-  }'
+  "{host}/api/v1/repos/{owner}/{repo}/branch_protections" \
+  -d '{"rule_name": "main", "enable_push": true}'
 ```
-
-Required status check context names must match the `name:` field of the job in the workflow.
 
 ---
 
@@ -246,7 +234,7 @@ SECURITY.md @{project_org}
 docker/ @{project_org}
 ```
 
-Enable in **Settings → Repository → Protected Branches → Require code owner review**.
+Code-owner review is not a required branch rule: it would block direct `gitcommit` pushes.
 
 ---
 
@@ -281,7 +269,7 @@ In workflow:
 ```yaml
 release:
   runs-on: ubuntu-latest
-  if: startsWith(github.ref, 'refs/tags/v')
+  if: github.ref_type == 'tag' && !endsWith(github.ref_name, '-beta')
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
     - name: Validate tag
@@ -343,7 +331,7 @@ renovate:
 ```json
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:base"],
+  "extends": ["config:recommended"],
   "platform": "gitea",
   "gitAuthor": "Renovate Bot <renovate@example.com>",
   "prCreation": "immediate",

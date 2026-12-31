@@ -28,7 +28,7 @@ The one definition for this user's projects; a project spec's own "Licensing Pol
 
 | Part of `LICENSE.md` | Covers | License |
 |----------------------|--------|---------|
-| `# 1. Source Code` | The repository's own files | MIT (standalone script projects: WTFPL) |
+| `# 1. Source Code` | The repository's own files | MIT (standalone script projects: WTFPL, unless the project template sets MIT) |
 | `# 2. Built Binaries` | Every binary (APK/AAB included) and every image, package and installer holding one | GPL-3.0-or-later; AGPL-3.0-or-later with an AGPL dependency |
 | `# 3. Attributions` | Third-party code, data, fonts, icons | Each its own |
 
@@ -297,7 +297,7 @@ Badges appear at the top of the README, immediately after the H1 title and descr
 
 **Required install section structure:**
 
-```markdown
+````markdown
 ## Install
 
 Download the latest release from [GitHub Releases](https://github.com/{org}/{project}/releases/latest).
@@ -341,7 +341,7 @@ Download and add to `%PATH%`.
 |------|--------|
 | amd64 | `{project_name}-freebsd-amd64` |
 | arm64 | `{project_name}-freebsd-arm64` |
-```
+````
 
 **Rules:**
 
