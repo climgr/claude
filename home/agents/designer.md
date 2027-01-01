@@ -101,7 +101,7 @@ The only override is `display.mode` (`auto`, `gui`, `tui`) in `cli.yml`; there i
 - TUI: `ratatui` + `crossterm`
 - Theme detection: Rust uses the freedesktop settings portal (`zbus` 6.9+), the Windows registry and `defaults read` on macOS, never `dark-light` or `mundy`; Go uses `adrg/xdg` + OS theme APIs
 - Go GUI toolkit: `gogpu/ui` (no BSD GUI backend)
-- The GUI is a separate `gui` artifact (`{project_name}-gui-{os}-{arch}`), never part of the static binary
+- Go and Rust template projects build a declared GUI into the one static binary, with `egui` (Rust) or `gogpu/ui` (Go) and no `x11-dl` or `dlopen` on Linux (`go_conventions.md` / `rust_conventions.md § Built-in GUI`)
 
 ### Assets
 - All assets embedded at build time — fonts, icons, theme data, default config, schemas, locales

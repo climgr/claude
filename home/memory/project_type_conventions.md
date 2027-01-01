@@ -90,7 +90,7 @@ Applies to: native windowed applications on Linux, macOS, Windows.
 - **Both X11 and Wayland are required as first-class backends** — not one as fallback of the other.
 - Auto-detect at runtime: prefer Wayland when `$WAYLAND_DISPLAY` is set; fall back to X11 when `$DISPLAY` is set; exit with a clear error if neither is available.
 - **Never auto-launch a GUI in SSH/MOSH/headless contexts** — check `$DISPLAY` / `$WAYLAND_DISPLAY` before initializing any display backend. Fall back to TUI or CLI when no display is available. MOSH is detected from `MOSH`, `MOSH_IP` or `MOSH_KEY`, SSH from `SSH_CLIENT`, `SSH_TTY` or `SSH_CONNECTION`.
-- No link-time hard dependency on a specific display library; use `dlopen`-style or pure-Rust display crates so the binary works on systems with either display server.
+- No link-time hard dependency on a specific display library; use `dlopen`-style or pure-Rust display crates so the binary works on systems with either display server. Go and Rust template projects are static and use neither `dlopen` nor OS libraries on Linux.
 
 ### GUI verification
 Never left open for lack of a desktop: start, layout, resize, input and theme are verified in a container (or Incus VM) on a virtual display, on both backends.
@@ -105,6 +105,8 @@ Never left open for lack of a desktop: start, layout, resize, input and theme ar
 | Linux/BSD | X11 + Wayland, runtime-selected |
 | macOS | Native Cocoa/AppKit or Metal via platform APIs |
 | Windows | Native Win32 or WinUI |
+
+Go, Rust and Blood template projects use the toolkit their template names instead of the native ones.
 
 ### Required features
 - Keyboard-navigable — all interactive elements reachable without a mouse.

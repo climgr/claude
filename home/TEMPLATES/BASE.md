@@ -322,7 +322,7 @@ The project MUST have a `Makefile` with at minimum these targets:
 | `make dev` | Quick single-platform build into a temp dir for local testing |
 | `make release` | Build release artifacts for all targets |
 
-**Go and Rust:** the `SERVER.md`, `API.md` and `HYBRID.md` templates define exactly six targets instead — `build`, `test`, `release`, `docker`, `clean`, `help` — and forbid adding more. There `test` runs lint, the vulnerability scan, unit tests with coverage and the binary checks; `release` never tags or publishes; `clean` removes only `$PROJECT_TMP_DIR/{go|rust}/bin/` and `$PROJECT_TMP_DIR/{go|rust}/release/`. See `~/.claude/memory/makefile_conventions.md`.
+**Go and Rust:** the `SERVER.md`, `API.md` and `HYBRID.md` templates define exactly seven targets instead — `build`, `test`, `lint`, `release`, `docker`, `clean`, `help` — and forbid adding more. There `test` runs lint, the vulnerability scan, unit tests with coverage and the binary checks; `release` never tags or publishes; `clean` removes only `$PROJECT_TMP_DIR/{go|rust}/bin/` and `$PROJECT_TMP_DIR/{go|rust}/release/`. See `~/.claude/memory/makefile_conventions.md`.
 
 ---
 

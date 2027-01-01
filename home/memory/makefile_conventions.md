@@ -73,7 +73,7 @@ All projects define these targets (when applicable). All are `.PHONY`.
 | `release` | Prepare release artifacts in `$PROJECT_TMP_DIR/{language}/release`; never tags or publishes (the stable SemVer tag (optional leading `v` or `V`), beta and devel releases and all publishing are CI/CD's job) |
 | `clean` | Remove build output — never source, `.git`, or base images |
 
-**Go and Rust projects (claudemgr templates) have exactly six targets: `build`, `test`, `release`, `docker`, `clean`, `help` — no `dev`, `local`, `beta`, `release-check`, `lint` or `all`.** Their `build` makes debug binaries and `release` production binaries; lint, secret and vulnerability scans are CI jobs (and part of `make test`), never targets. The table above applies to the other languages.
+**Go and Rust projects (claudemgr templates) have exactly seven targets: `build`, `test`, `lint`, `release`, `docker`, `clean`, `help` — no `dev`, `local`, `beta`, `release-check` or `all`.** Their `build` makes debug binaries and `release` production binaries; `lint` runs static analysis and format checks with no tests; lint, secret and vulnerability scans are also CI jobs and part of `make test`, and secret and vulnerability scans get no target. The table above applies to the other languages.
 
 ---
 

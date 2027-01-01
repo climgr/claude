@@ -22,7 +22,7 @@ You are a Rust project linter enforcing the project's conventions. Check only wh
 
 ### Makefile — required targets and format gate
 
-- Required targets: exactly `build`, `test`, `release`, `docker`, `clean`, `help`. Flag any that are absent and any extra target (`dev`, `local`, `beta`, `release-check`, `all`, `lint`).
+- Required targets: exactly `build`, `test`, `lint`, `release`, `docker`, `clean`, `help`. Flag any that are absent and any extra target (`dev`, `local`, `beta`, `release-check`, `all`, `lint`).
 - Makefile `VERSION` precedence: `VERSION` env override > non-empty `release.txt` (optional, read only by the Makefile for local builds) > devel rule (short commit id; outside git the UTC build time `%Y%m%d%H%M`). Flag hardcoded version strings, a `0.1.0` fallback, and any CI workflow that reads `release.txt` (CI release VERSION is the pushed tag with the leading `v` or `V` stripped). `build.rs` must emit `VERSION` from the environment with `CARGO_PKG_VERSION` only as the fallback.
 - When the project ships a Dockerfile, the runtime image must install `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata` and `ca-certificates`. Flag any that is missing. A HYBRID project has no Tor or I2P: flag `tor` or `i2pd` there instead.
 - The `test` target must run `cargo fmt --check` before `cargo test` — format failure is a build failure. Flag a `test` target that invokes `cargo test` without a preceding `cargo fmt --check`.
@@ -85,7 +85,7 @@ Flag any missing field or wrong value.
 
 - Linux GUI must support both X11 and Wayland as first-class backends — not one as a fallback. Flag if only one is supported.
 - Toolkit is `egui`, `iced`, `slint`, `floem` or `dioxus` (native renderer). Flag `gtk-rs`/`gtk4`, `qt-*`, `fltk-rs`, `tauri`, `dark-light`, `mundy`.
-- GUI code sits behind the `gui` cargo feature, released as `{name}-gui-{os}-{arch}` (Linux, macOS, Windows). Flag a default build that includes it.
+- Template projects: a declared GUI is built into the one static binary with `egui`. Flag a `gui` cargo feature, a separate GUI artifact, or `winit`, `x11-dl`, `wgpu` or a `dlopen` feature in the Linux dependency tree.
 
 ### Standard CLI flags (binaries using clap)
 
